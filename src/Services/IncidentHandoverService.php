@@ -9,11 +9,14 @@ use Illuminate\Support\Facades\Schema;
 use Throwable;
 
 /**
- * Topology-Aware Alert Correlation & Global Shift Handover Service:
- *  - Groups raw LibreNMS alerts per site & upstream parent dependency (`device_relationships`)
- *    into actionable Correlated Incidents while preserving all raw alerts.
- *  - Manages follow-the-sun Shift Handover notes (EMEA -> Americas -> APAC -> EMEA),
- *    active maintenance windows, and Markdown shift summary exports.
+ * Topology-Aware Alert Correlation, Honest Incident Lifecycle & Global Shift Handover.
+ *
+ * P0 Data Correctness guarantees:
+ *  - Incidents default to `new` (never hardcoded `investigating`) until acknowledged by an operator.
+ *  - Escalations from raw alert severity include an explicit `escalation_reason`.
+ *  - Single-device outages are labeled as `confirmed_symptom` with `probable_root_cause = null`
+ *    (root cause unknown) rather than falsely claiming the symptom is the root cause.
+ *  - Raw alerts are always preserved.
  */
 final class IncidentHandoverService
 {
@@ -24,20 +27,20 @@ final class IncidentHandoverService
     ];
 
     /**
-     * Build correlated incidents from active LibreNMS alerts without discarding raw alerts.
-     *
      * @param array<int, int>|null $allowedLocationIds
      * @return array{
      *   raw_alert_count: int,
      *   correlated_count: int,
      *   critical_count: int,
+     *   new_count: int,
+     *   investigating_count: int,
      *   incidents: array<int, array<string, mixed>>
      * }
      */
     public function getCorrelatedIncidents(?array $allowedLocationIds = null): array
     {
         if ($allowedLocationIds === []) {
-            return ['raw_alert_count' => 0, 'correlated_count' => 0, 'critical_count' => 0, 'incidents' => []];
+            return ['raw_alert_count' => 0, 'correlated_count' => 0, 'critical_count' => 0, 'new_count' => 0, 'investigating_count' => 0, 'incidents' => []];
         }
 
         try {
@@ -70,24 +73,27 @@ final class IncidentHandoverService
                 'r.severity',
             ])->map(static fn ($r): array => (array) $r)->all();
 
-            return self::correlateAlerts($raw);
+            return self::correlateAlerts($raw, null, $this->loadIncidentStates());
         } catch (Throwable) {
-            return ['raw_alert_count' => 0, 'correlated_count' => 0, 'critical_count' => 0, 'incidents' => []];
+            return ['raw_alert_count' => 0, 'correlated_count' => 0, 'critical_count' => 0, 'new_count' => 0, 'investigating_count' => 0, 'incidents' => []];
         }
     }
 
     /**
-     * Pure deterministic alert correlation grouping (also directly unit-testable).
+     * Pure deterministic alert correlation grouping (directly unit-testable).
      *
      * @param array<int, array<string, mixed>> $rawAlerts
+     * @param array<string, array{state:string, owner:?string, notes:?string}> $persistedStates
      * @return array{
      *   raw_alert_count: int,
      *   correlated_count: int,
      *   critical_count: int,
+     *   new_count: int,
+     *   investigating_count: int,
      *   incidents: array<int, array<string, mixed>>
      * }
      */
-    public static function correlateAlerts(array $rawAlerts, ?int $now = null): array
+    public static function correlateAlerts(array $rawAlerts, ?int $now = null, array $persistedStates = []): array
     {
         $tsNow = $now ?? time();
         $groups = [];
@@ -99,25 +105,32 @@ final class IncidentHandoverService
 
             if (! isset($groups[$key])) {
                 $groups[$key] = [
+                    'incident_key' => $key,
                     'incident_id' => 'INC-'.str_pad((string) ($locId > 0 ? $locId : abs(crc32($site)) % 9000 + 1000), 4, '0', STR_PAD_LEFT),
                     'location_id' => $locId,
                     'site_name' => $site,
+                    'raw_max_severity' => 'warning',
                     'severity' => 'warning',
+                    'escalation_reason' => null,
                     'started_at' => (string) ($a['timestamp'] ?? ''),
                     'raw_alerts' => [],
                     'devices' => [],
-                    'probable_root_device' => null,
+                    'down_devices' => [],
                 ];
             }
 
             $groups[$key]['raw_alerts'][] = $a;
             $devId = (int) ($a['device_id'] ?? 0);
             $hostname = (string) ($a['hostname'] ?? '');
-            $sev = strtolower((string) ($a['severity'] ?? 'warning'));
+            $rawSev = strtolower((string) ($a['severity'] ?? 'warning'));
             $isDown = ((int) ($a['device_status'] ?? 1)) === 0;
 
-            if ($sev === 'critical' || $isDown) {
+            if ($rawSev === 'critical') {
+                $groups[$key]['raw_max_severity'] = 'critical';
                 $groups[$key]['severity'] = 'critical';
+            } elseif ($isDown && $groups[$key]['severity'] !== 'critical') {
+                $groups[$key]['severity'] = 'critical';
+                $groups[$key]['escalation_reason'] = 'Escalated to Critical: monitored device unreachable (raw alert severity: '.$rawSev.')';
             }
 
             if ($devId > 0) {
@@ -127,34 +140,52 @@ final class IncidentHandoverService
                     'status' => (int) ($a['device_status'] ?? 1),
                     'type' => (string) ($a['device_type'] ?? ''),
                 ];
-            }
-
-            if ($groups[$key]['probable_root_device'] === null && $isDown) {
-                $groups[$key]['probable_root_device'] = $hostname;
+                if ($isDown) {
+                    $groups[$key]['down_devices'][$devId] = $hostname;
+                }
             }
         }
 
         $incidents = [];
         $critCount = 0;
+        $newCount = 0;
+        $invCount = 0;
 
         foreach ($groups as $g) {
             $deviceCount = count($g['devices']);
+            $downCount = count($g['down_devices']);
             $rawCount = count($g['raw_alerts']);
             $startedTs = $g['started_at'] !== '' ? strtotime($g['started_at']) : false;
             $durationMin = $startedTs !== false ? max(1, (int) floor(($tsNow - $startedTs) / 60)) : 0;
 
             $firstRule = (string) ($g['raw_alerts'][0]['rule_name'] ?? 'Active Alert');
-            $root = $g['probable_root_device'];
+            $firstDownHost = $downCount > 0 ? (string) reset($g['down_devices']) : null;
 
-            $title = $root !== null
-                ? ($deviceCount > 1 ? "Multi-device outage — {$g['site_name']}" : "{$root} unreachable — {$g['site_name']}")
+            $title = $firstDownHost !== null
+                ? ($downCount > 1 ? "Multiple devices unreachable ({$downCount}) — {$g['site_name']}" : "{$firstDownHost} unreachable — {$g['site_name']}")
                 : "{$firstRule} — {$g['site_name']}";
 
-            $probableCause = $root !== null
-                ? ($deviceCount > 1
-                    ? "Primary candidate {$root} unreachable; {$rawCount} alerts correlated across {$deviceCount} devices."
-                    : "Device {$root} is unreachable.")
-                : "{$rawCount} alert(s) active on {$deviceCount} device(s) in {$g['site_name']}.";
+            // Honest symptom vs probable root cause distinction
+            if ($downCount > 1) {
+                $confirmedSymptom = "{$downCount} monitored devices unreachable across {$g['site_name']}.";
+                $probableCause = "Possible common upstream switch, uplink, or power outage (earliest affected: {$firstDownHost}).";
+            } elseif ($firstDownHost !== null) {
+                $confirmedSymptom = "Device {$firstDownHost} is unreachable.";
+                $probableCause = null; // Root cause unknown without upstream/syslog evidence
+            } else {
+                $confirmedSymptom = "{$rawCount} alert(s) active on {$deviceCount} device(s): {$firstRule}.";
+                $probableCause = null;
+            }
+
+            $persisted = $persistedStates[$g['incident_key']] ?? null;
+            $state = $persisted ? (string) ($persisted['state'] ?? 'new') : 'new';
+            $owner = $persisted ? ($persisted['owner'] ?? null) : null;
+
+            if ($state === 'investigating') {
+                $invCount++;
+            } else {
+                $newCount++;
+            }
 
             $timeline = [];
             foreach (array_slice($g['raw_alerts'], 0, 6) as $ev) {
@@ -168,7 +199,7 @@ final class IncidentHandoverService
                 $timeline[] = [
                     'time' => gmdate('Y-m-d H:i:s', $tsNow),
                     'source' => 'Ops Hub',
-                    'message' => "{$rawCount} raw alerts correlated into 1 site incident.",
+                    'message' => "{$rawCount} raw alerts grouped into 1 site incident.",
                 ];
             }
 
@@ -177,17 +208,22 @@ final class IncidentHandoverService
             }
 
             $incidents[] = [
+                'incident_key' => $g['incident_key'],
                 'incident_id' => $g['incident_id'],
                 'location_id' => $g['location_id'],
                 'site_name' => $g['site_name'],
                 'title' => $title,
                 'severity' => $g['severity'],
-                'status' => 'investigating',
+                'raw_max_severity' => $g['raw_max_severity'],
+                'escalation_reason' => $g['escalation_reason'],
+                'status' => $state,
+                'owner' => $owner,
                 'raw_alert_count' => $rawCount,
                 'device_count' => $deviceCount,
                 'duration_minutes' => $durationMin,
                 'duration_human' => self::formatDuration($durationMin),
                 'started_at' => $g['started_at'],
+                'confirmed_symptom' => $confirmedSymptom,
                 'probable_root_cause' => $probableCause,
                 'devices' => array_values($g['devices']),
                 'timeline' => $timeline,
@@ -202,22 +238,47 @@ final class IncidentHandoverService
             'raw_alert_count' => count($rawAlerts),
             'correlated_count' => count($incidents),
             'critical_count' => $critCount,
+            'new_count' => $newCount,
+            'investigating_count' => $invCount,
             'incidents' => $incidents,
         ];
     }
 
     /**
-     * List active LibreNMS maintenance windows.
-     *
-     * @return array<int, array<string, mixed>>
+     * Update an incident's lifecycle state (`new` | `investigating` | `mitigated`) & owner.
      */
+    public function updateIncidentState(string $incidentKey, string $state, ?string $owner = null): void
+    {
+        $validState = in_array($state, ['new', 'investigating', 'mitigated'], true) ? $state : 'investigating';
+        $now = gmdate('Y-m-d H:i:s');
+
+        if ($this->hasIncidentStateTable()) {
+            DB::table('ops_hub_incident_states')->updateOrInsert(
+                ['incident_key' => mb_substr($incidentKey, 0, 96)],
+                [
+                    'state' => $validState,
+                    'owner' => $owner !== null ? mb_substr(trim($owner), 0, 120) : null,
+                    'updated_at' => $now,
+                    'created_at' => $now,
+                ]
+            );
+
+            return;
+        }
+
+        $path = (new SnapshotStore())->storageDirectory().'/incident_states.json';
+        $all = is_file($path) ? (json_decode((string) @file_get_contents($path), true) ?: []) : [];
+        $all[$incidentKey] = ['state' => $validState, 'owner' => $owner, 'notes' => null];
+        file_put_contents($path, json_encode($all, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) ?: '{}');
+    }
+
+    /** @return array<int, array<string, mixed>> */
     public function getActiveMaintenanceWindows(): array
     {
         try {
             if (! Schema::hasTable('alert_schedule')) {
                 return [];
             }
-
             $now = gmdate('Y-m-d H:i:s');
 
             return DB::table('alert_schedule')
@@ -268,7 +329,6 @@ final class IncidentHandoverService
         if ($note === '') {
             return;
         }
-
         $now = gmdate('Y-m-d H:i:s');
         $row = [
             'shift_direction' => in_array($input['shift_direction'] ?? '', self::SHIFT_DIRECTIONS, true)
@@ -305,7 +365,6 @@ final class IncidentHandoverService
 
             return;
         }
-
         $path = (new SnapshotStore())->storageDirectory().'/shift_handover.json';
         if (! is_file($path)) {
             return;
@@ -323,8 +382,6 @@ final class IncidentHandoverService
     }
 
     /**
-     * Generate a clean Markdown shift handover brief for Slack/Teams/Email/ServiceNow.
-     *
      * @param array<string, mixed> $incidentsData
      * @param array<int, array<string, mixed>> $notes
      * @param array<int, array<string, mixed>> $maint
@@ -337,7 +394,7 @@ final class IncidentHandoverService
             '',
             '## Operational Summary',
             sprintf('- **Critical incidents:** %d', (int) ($incidentsData['critical_count'] ?? 0)),
-            sprintf('- **Total correlated incidents:** %d (from %d raw alerts)', (int) ($incidentsData['correlated_count'] ?? 0), (int) ($incidentsData['raw_alert_count'] ?? 0)),
+            sprintf('- **Total correlated incidents:** %d (from %d raw alerts; %d new, %d investigating)', (int) ($incidentsData['correlated_count'] ?? 0), (int) ($incidentsData['raw_alert_count'] ?? 0), (int) ($incidentsData['new_count'] ?? 0), (int) ($incidentsData['investigating_count'] ?? 0)),
             sprintf('- **Active maintenance windows:** %d', count($maint)),
             '',
             '## Active Incidents',
@@ -348,14 +405,16 @@ final class IncidentHandoverService
             $lines[] = '- No active correlated incidents.';
         } else {
             foreach (array_slice($incs, 0, 15) as $inc) {
+                $detail = (string) ($inc['probable_root_cause'] ?: $inc['confirmed_symptom'] ?? '');
                 $lines[] = sprintf(
-                    '- **[%s] %s** (%s, %d alerts, %s) — %s',
+                    '- **[%s | %s] %s** (%s, %d alerts, %s) — %s',
                     strtoupper((string) ($inc['severity'] ?? 'warn')),
+                    strtoupper((string) ($inc['status'] ?? 'new')),
                     (string) ($inc['title'] ?? ''),
                     (string) ($inc['incident_id'] ?? ''),
                     (int) ($inc['raw_alert_count'] ?? 0),
                     (string) ($inc['duration_human'] ?? ''),
-                    (string) ($inc['probable_root_cause'] ?? '')
+                    $detail
                 );
             }
         }
@@ -399,10 +458,48 @@ final class IncidentHandoverService
         return $remH > 0 ? "{$days}d {$remH}h" : "{$days}d";
     }
 
+    /** @return array<string, array{state:string, owner:?string, notes:?string}> */
+    private function loadIncidentStates(): array
+    {
+        if ($this->hasIncidentStateTable()) {
+            try {
+                $out = [];
+                foreach (DB::table('ops_hub_incident_states')->get() as $r) {
+                    $out[(string) $r->incident_key] = [
+                        'state' => (string) $r->state,
+                        'owner' => $r->owner !== null ? (string) $r->owner : null,
+                        'notes' => $r->notes !== null ? (string) $r->notes : null,
+                    ];
+                }
+
+                return $out;
+            } catch (Throwable) {
+                // Fallback
+            }
+        }
+
+        $path = (new SnapshotStore())->storageDirectory().'/incident_states.json';
+        if (! is_file($path)) {
+            return [];
+        }
+        $decoded = json_decode((string) @file_get_contents($path), true);
+
+        return is_array($decoded) ? $decoded : [];
+    }
+
     private function hasHandoverTable(): bool
     {
         try {
             return class_exists(Schema::class) && Schema::hasTable('ops_hub_shift_handover');
+        } catch (Throwable) {
+            return false;
+        }
+    }
+
+    private function hasIncidentStateTable(): bool
+    {
+        try {
+            return class_exists(Schema::class) && Schema::hasTable('ops_hub_incident_states');
         } catch (Throwable) {
             return false;
         }

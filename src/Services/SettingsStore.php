@@ -27,8 +27,8 @@ final class SettingsStore
 
         $defaults = [
             'storage_driver' => self::cfg('storage_driver', 'auto'),
-            'site_snapshot_ttl' => (int) self::cfg('site_snapshot_ttl', 180),
-            'health_snapshot_ttl' => (int) self::cfg('health_snapshot_ttl', 90),
+            'site_snapshot_ttl' => (int) self::cfg('site_snapshot_ttl', 600),
+            'health_snapshot_ttl' => (int) self::cfg('health_snapshot_ttl', 360),
             'adapter_timeout_seconds' => (int) self::cfg('adapter_timeout_seconds', 4),
             'circuit_failure_threshold' => (int) self::cfg('circuit_failure_threshold', 3),
             'circuit_cooldown_seconds' => (int) self::cfg('circuit_cooldown_seconds', 60),

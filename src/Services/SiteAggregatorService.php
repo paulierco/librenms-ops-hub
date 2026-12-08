@@ -60,6 +60,14 @@ final class SiteAggregatorService
                 continue;
             }
             $this->snapshots->putSiteSnapshot($locId, $site);
+            $this->snapshots->appendSiteHealthHistory(
+                $locId,
+                isset($site['health_score']) && is_numeric($site['health_score']) ? (int) $site['health_score'] : null,
+                (string) ($site['status'] ?? 'healthy'),
+                (int) ($site['devices_online'] ?? 0),
+                (int) ($site['devices_down'] ?? 0),
+                (int) ($site['alerts_active'] ?? 0),
+            );
             $count++;
         }
 
@@ -186,6 +194,8 @@ final class SiteAggregatorService
         $weights = (array) (SettingsStore::all()['health_weights'] ?? SiteHealthScorer::DEFAULT_WEIGHTS);
         $eval = SiteHealthScorer::evaluate([
             'devices_monitored' => $devicesMonitored,
+            'devices_disabled' => $devicesDisabled,
+            'devices_ignored' => $devicesIgnored,
             'devices_down' => $devicesDown,
             'core_total' => $coreTotal,
             'core_down' => $coreDown,
@@ -276,6 +286,7 @@ final class SiteAggregatorService
             'saturated_ports' => $portStats['saturated_ports'],
             'current_issue' => $currentIssue,
             'topology' => $topology,
+            'health_history' => $this->snapshots->getSiteHealthHistory($locationId, 24),
             'custom_maps' => $customMaps,
             'all_custom_maps' => $allAvailableMaps,
             'devices' => $devices,
@@ -504,6 +515,8 @@ final class SiteAggregatorService
 
                 $eval = SiteHealthScorer::evaluate([
                     'devices_monitored' => $monitored,
+                    'devices_disabled' => $disabled,
+                    'devices_ignored' => $ignored,
                     'devices_down' => $down,
                     'alerts_active' => $activeAlerts,
                     'alerts_critical' => $critAlerts,
@@ -541,7 +554,7 @@ final class SiteAggregatorService
             }
 
             usort($out, static fn (array $a, array $b): int => self::statusSeverityRank($b['status']) <=> self::statusSeverityRank($a['status'])
-                ?: $a['health_score'] <=> $b['health_score']
+                ?: ((int) ($a['health_score'] ?? 101)) <=> ((int) ($b['health_score'] ?? 101))
                 ?: strcmp($a['location_name'], $b['location_name']));
 
             return $out;
@@ -912,10 +925,11 @@ final class SiteAggregatorService
     private static function statusSeverityRank(string $status): int
     {
         return match ($status) {
-            'critical' => 4,
-            'degraded' => 3,
-            'unknown' => 2,
-            'maintenance' => 1,
+            'critical' => 5,
+            'degraded' => 4,
+            'unknown' => 3,
+            'maintenance' => 2,
+            'unmonitored' => 1,
             default => 0,
         };
     }

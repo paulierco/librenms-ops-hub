@@ -38,11 +38,14 @@ final class SettingsController extends Controller
             abort(403);
         }
 
+        $intervalMin = max(1, min(60, (int) $request->input('schedule_interval_minutes', 5)));
+        $minTtl = $intervalMin * 60 + 60; // Always keep cache TTL >= refresh interval + 60s buffer
+
         SettingsStore::save([
             'storage_driver' => in_array($request->input('storage_driver'), ['auto', 'database', 'file'], true)
                 ? (string) $request->input('storage_driver') : 'auto',
-            'site_snapshot_ttl' => max(30, min(3600, (int) $request->input('site_snapshot_ttl', 180))),
-            'health_snapshot_ttl' => max(30, min(3600, (int) $request->input('health_snapshot_ttl', 90))),
+            'site_snapshot_ttl' => max($minTtl, min(3600, (int) $request->input('site_snapshot_ttl', 600))),
+            'health_snapshot_ttl' => max(60, min(3600, (int) $request->input('health_snapshot_ttl', 360))),
             'adapter_timeout_seconds' => max(1, min(30, (int) $request->input('adapter_timeout_seconds', 4))),
             'sot_compliance' => in_array($request->input('sot_compliance'), ['nautobot', 'semaphore', 'oxidized'], true)
                 ? (string) $request->input('sot_compliance') : 'nautobot',
@@ -56,7 +59,7 @@ final class SettingsController extends Controller
             'probe_verify_ssl' => $request->boolean('probe_verify_ssl', true),
             'probe_allow_private_ips' => $request->boolean('probe_allow_private_ips', true),
             'schedule_enabled' => $request->boolean('schedule_enabled', true),
-            'schedule_interval_minutes' => max(1, min(60, (int) $request->input('schedule_interval_minutes', 5))),
+            'schedule_interval_minutes' => $intervalMin,
             'mcp_gateway_url' => trim((string) $request->input('mcp_gateway_url', '')),
             'local_llm_url' => trim((string) $request->input('local_llm_url', '')),
             'oxidized_url' => trim((string) $request->input('oxidized_url', '')),

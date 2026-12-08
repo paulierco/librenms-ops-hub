@@ -10,10 +10,12 @@
         'maintenance' => 'oh-b-info',
         default => 'oh-b-ok',
     };
-    $score = (int) ($site['health_score'] ?? 100);
-    $ringColor = $st === 'critical' ? '#ef4444' : ($st === 'degraded' ? '#f59e0b' : ($st === 'unknown' ? '#64748b' : '#10b981'));
+    $hasScore = isset($site['health_score']) && is_numeric($site['health_score']);
+    $score = $hasScore ? (int) $site['health_score'] : 0;
+    $ringColor = $st === 'critical' ? '#ef4444' : ($st === 'degraded' ? '#f59e0b' : (in_array($st, ['unknown', 'unmonitored'], true) ? '#64748b' : '#10b981'));
     $circumference = 2 * M_PI * 44;
-    $dashOffset = $circumference * (1 - ($score / 100));
+    $dashOffset = $hasScore ? ($circumference * (1 - ($score / 100))) : $circumference;
+    $history = $site['health_history'] ?? [];
     $topo = $site['topology'] ?? ['wan' => ['label' => 'WAN / Internet', 'status' => 'healthy'], 'cores' => [], 'zones' => []];
     $customMaps = $site['custom_maps'] ?? [];
     $colorMap = [
@@ -60,18 +62,21 @@
                                 stroke-dasharray="{{ round($circumference, 2) }}"
                                 stroke-dashoffset="{{ round($dashOffset, 2) }}"
                                 stroke-linecap="round" transform="rotate(-90 55 55)" />
-                        <text x="55" y="54" text-anchor="middle" fill="currentColor" font-size="24" font-weight="700">{{ $score }}</text>
-                        <text x="55" y="70" text-anchor="middle" fill="#94a3b8" font-size="10">out of 100</text>
+                        <text x="55" y="54" text-anchor="middle" fill="currentColor" font-size="22" font-weight="700">{{ $hasScore ? $score : 'N/A' }}</text>
+                        <text x="55" y="70" text-anchor="middle" fill="#94a3b8" font-size="10">{{ $hasScore ? 'out of 100' : ucfirst($st) }}</text>
                     </svg>
                     <div style="flex:1;min-width:210px">
                         @foreach($site['dimensions'] ?? [] as $dim)
-                            @php $dc = $dim['pct'] >= 90 ? '#22c55e' : ($dim['pct'] >= 65 ? '#f59e0b' : '#ef4444'); @endphp
+                            @php
+                                $dp = $dim['pct'];
+                                $dc = $dp === null ? '#64748b' : ($dp >= 90 ? '#22c55e' : ($dp >= 65 ? '#f59e0b' : '#ef4444'));
+                            @endphp
                             <div style="margin-bottom:6px">
                                 <div style="display:flex;justify-content:space-between;font-size:11.5px">
                                     <span class="oh-muted">{{ $dim['label'] }} ({{ $dim['weight'] }}%)</span>
-                                    <strong>{{ $dim['pct'] }}%</strong>
+                                    <strong>{{ $dp !== null ? $dp.'%' : 'N/A' }}</strong>
                                 </div>
-                                <div class="oh-bar-track" style="height:5px;margin:2px 0"><div class="oh-bar-fill" style="width:{{ $dim['pct'] }}%;background:{{ $dc }}"></div></div>
+                                <div class="oh-bar-track" style="height:5px;margin:2px 0"><div class="oh-bar-fill" style="width:{{ $dp ?? 0 }}%;background:{{ $dc }}"></div></div>
                             </div>
                         @endforeach
                     </div>
@@ -131,6 +136,35 @@
         </div>
     </div>
 </div>
+
+{{-- Historical Site Health Trend Chart (24h) --}}
+@if(count($history) >= 2)
+@php
+    $hW = 720; $hH = 120; $pad = 12;
+    $pts = []; $nPts = count($history);
+    foreach ($history as $i => $hp) {
+        $x = $pad + ($i / max(1, $nPts - 1)) * ($hW - 2 * $pad);
+        $v = is_numeric($hp['health_score']) ? max(0, min(100, (int) $hp['health_score'])) : 0;
+        $y = $pad + ((100 - $v) / 100) * ($hH - 2 * $pad);
+        $pts[] = round($x, 1).','.round($y, 1);
+    }
+    $lineStr = implode(' ', $pts);
+    $areaStr = $pad.','.($hH - $pad).' '.$lineStr.' '.($hW - $pad).','.($hH - $pad);
+@endphp
+<div class="oh-card">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+        <h4 style="margin:0;font-weight:700">{{ $site['location_name'] }} — Health history (24h)</h4>
+        <span class="oh-muted" style="font-size:12px">{{ count($history) }} snapshots · Current: {{ $hasScore ? $score.'/100' : 'N/A' }}</span>
+    </div>
+    <svg viewBox="0 0 {{ $hW }} {{ $hH }}" style="width:100%;height:120px;display:block">
+        <line x1="{{ $pad }}" y1="{{ $pad }}" x2="{{ $hW - $pad }}" y2="{{ $pad }}" stroke="rgba(148,163,184,.18)" />
+        <line x1="{{ $pad }}" y1="{{ $hH / 2 }}" x2="{{ $hW - $pad }}" y2="{{ $hH / 2 }}" stroke="rgba(148,163,184,.18)" />
+        <line x1="{{ $pad }}" y1="{{ $hH - $pad }}" x2="{{ $hW - $pad }}" y2="{{ $hH - $pad }}" stroke="rgba(148,163,184,.18)" />
+        <polygon points="{{ $areaStr }}" fill="{{ $ringColor }}" fill-opacity="0.16" />
+        <polyline points="{{ $lineStr }}" fill="none" stroke="{{ $ringColor }}" stroke-width="2.5" stroke-linejoin="round" />
+    </svg>
+</div>
+@endif
 
 {{-- 4-Mode Topology Panel (LibreNMS Custom Maps | Logical Tier SVG | Discovered LLDP/CDP | Device Dependencies) --}}
 <div class="oh-card">

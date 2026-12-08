@@ -1,5 +1,26 @@
 # Changelog
 
+## v0.3.0 (2026-12-08)
+
+P0 data correctness hardening, 4-subtab Operations redesign, Event Deduplication, Historical Site Health & Unified Endpoint Finder:
+
+- **P0 Data Correctness ("Missing data is never healthy"):**
+  - Sites with `0` monitored devices (e.g., all disabled/ignored) now return status `Unmonitored` and score `N/A` (never `100/100 Healthy`).
+  - LAN Health modules distinguish missing telemetry (`N/A — No telemetry`) from zero findings (`0`).
+  - Default `site_snapshot_ttl` increased to `600s` (2× the 5-minute refresh interval) and Settings validates `TTL >= interval * 60 + 60` to prevent cache gaps.
+  - Incidents default to `New` (with persisted `Start Investigation` lifecycle button in `ops_hub_incident_states`), display explicit `escalation_reason`, and separate `Confirmed symptom` from `Probable root cause` (unknown for single-device outages).
+  - MySQL latency now displays 2-decimal precision (e.g., `0.42 ms` instead of `0 ms`) and Queue monitoring explicitly reports the active queue driver (`sync`/`database`/`redis`) rather than fake `0/0`.
+- **Overview KPI Refinement & Contrast Polish:**
+  - 6 operationally separated KPIs: **Registered sites** (`healthy / affected / unmonitored`), **Availability**, **Monitoring coverage** (`%` + disabled/ignored count), **Active incidents**, **LAN health findings** (excluding backups), and **Backup / Inventory findings**.
+  - Shows actual snapshot data age and improved contrast for secondary labels and inactive tabs.
+- **Operations 4-Subtab Redesign (`/plugin/ops-hub/operations`):**
+  - **LAN Health:** Clean 3-column card grid covering Uplinks, NAC, Flapping ports, PoE, Optical RX, STP, **LACP**, **Switch stacks**, **PSU redundancy**, and Backups — with click-to-inspect detection criteria & recommended actions.
+  - **Event & Change Timeline:** Deduplicated & grouped by default (preserving all raw events inside expandable groups + `Raw events` toggle + category/site/time filters).
+  - **Monitoring Infrastructure:** Dedicated full-width distributed poller, MySQL, queue, cache, disk & heartbeat view.
+  - **Unified Endpoint Finder:** Single-search IP/MAC locator across LibreNMS ARP, switch FDB (deprioritizing LLDP/CDP trunks), VLANs, and 802.1X NAC.
+- **Historical Site Health (`ops_hub_site_health_history`):**
+  - Records periodic site health snapshots during `ops-hub:refresh` (30-day retention) and renders a zero-CDN 24h SVG trend chart on Site 360°.
+
 ## v0.2.0 (2026-12-08)
 
 Major **NOC Command Center 2.0** redesign & live data accuracy fixes:

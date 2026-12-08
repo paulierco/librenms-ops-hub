@@ -54,13 +54,14 @@ final class HubController extends Controller
             }
         }
 
-        // Exact reconciled fleet counters
+        // Exact reconciled fleet counters (splitting operational health, monitoring coverage & unmonitored sites)
         $fleet = [
             'sites_total' => count($sites),
             'sites_healthy' => 0,
             'sites_degraded' => 0,
             'sites_critical' => 0,
             'sites_unknown' => 0,
+            'sites_unmonitored' => 0,
             'sites_affected' => 0,
             'devices_total' => 0,
             'devices_monitored' => 0,
@@ -69,11 +70,13 @@ final class HubController extends Controller
             'devices_disabled' => 0,
             'devices_ignored' => 0,
             'online_pct' => 100.0,
+            'coverage_pct' => 100.0,
             'alerts_active' => 0,
             'alerts_critical' => 0,
         ];
 
         $affectedSites = [];
+        $oldestRefreshTs = null;
         foreach ($sites as $s) {
             $st = (string) ($s['status'] ?? 'healthy');
             if ($st === 'critical') {
@@ -85,8 +88,17 @@ final class HubController extends Controller
             } elseif ($st === 'unknown') {
                 $fleet['sites_unknown']++;
                 $fleet['sites_affected']++;
+            } elseif ($st === 'unmonitored') {
+                $fleet['sites_unmonitored']++;
             } else {
                 $fleet['sites_healthy']++;
+            }
+
+            if (! empty($s['refreshed_at'])) {
+                $rts = strtotime((string) $s['refreshed_at']);
+                if ($rts !== false && ($oldestRefreshTs === null || $rts < $oldestRefreshTs)) {
+                    $oldestRefreshTs = $rts;
+                }
             }
 
             $total = (int) ($s['devices_total'] ?? 0);
@@ -105,7 +117,7 @@ final class HubController extends Controller
             $fleet['alerts_active'] += (int) ($s['alerts_active'] ?? 0);
             $fleet['alerts_critical'] += (int) ($s['alerts_critical'] ?? 0);
 
-            if ($st !== 'healthy' || (int) ($s['alerts_active'] ?? 0) > 0 || $down > 0) {
+            if (in_array($st, ['critical', 'degraded', 'unknown'], true) || (int) ($s['alerts_active'] ?? 0) > 0 || $down > 0) {
                 $affectedSites[] = $s;
             }
         }
@@ -113,6 +125,13 @@ final class HubController extends Controller
         if ($fleet['devices_monitored'] > 0) {
             $fleet['online_pct'] = round(($fleet['devices_online'] / $fleet['devices_monitored']) * 100, 1);
         }
+        if ($fleet['devices_total'] > 0) {
+            $fleet['coverage_pct'] = round(($fleet['devices_monitored'] / $fleet['devices_total']) * 100, 1);
+        }
+
+        $dataAgeHuman = $oldestRefreshTs !== null
+            ? IncidentHandoverService::formatDuration(max(0, (int) floor((time() - $oldestRefreshTs) / 60)))
+            : 'just now';
 
         $categories = array_values(array_unique(array_merge(
             array_map(static fn (array $t): string => (string) ($t['category'] ?? 'General'), $globalTools),
@@ -135,6 +154,7 @@ final class HubController extends Controller
             'userPrefs' => $userPrefs,
             'categories' => $categories,
             'updatedAt' => gmdate('H:i:s').' UTC',
+            'dataAgeHuman' => $dataAgeHuman,
         ]);
     }
 

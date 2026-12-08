@@ -3,44 +3,60 @@
 @section('ops_hub_content')
 @php
     $hs = $health['summary'] ?? [];
-    $healthyPct = $fleet['sites_total'] > 0 ? round(($fleet['sites_healthy'] / $fleet['sites_total']) * 100, 1) : 100;
-    $lanTotalIssues = array_sum(array_column($lanHealth['summary'] ?? [], 'count'));
+    $monitoredSites = max(1, $fleet['sites_total'] - $fleet['sites_unmonitored']);
+    $healthyPct = round(($fleet['sites_healthy'] / $monitoredSites) * 100, 1);
+    $lanOpTotal = (int) ($lanHealth['operational_total'] ?? 0);
+    $backupTotal = (int) ($lanHealth['backup_total'] ?? 0);
+    $covColor = $fleet['coverage_pct'] >= 90 ? '#10b981' : ($fleet['coverage_pct'] >= 70 ? '#f59e0b' : '#f97316');
 @endphp
 
-{{-- Context Bar --}}
+{{-- Context Bar with Actual Snapshot Age & Integrations Pill --}}
 <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px;font-size:12.5px">
-    <div style="display:flex;align-items:center;gap:8px">
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
         <strong>Global network</strong>
-        <a href="{{ route('ops_hub.sites.index') }}" class="oh-badge oh-b-muted" style="text-decoration:none">All regions</a>
         <a href="{{ route('ops_hub.sites.index') }}" class="oh-badge oh-b-muted" style="text-decoration:none">{{ number_format($fleet['sites_total']) }} sites</a>
+        <a href="{{ route('ops_hub.health.index') }}" class="oh-badge {{ ($hs['unavailable'] ?? 0) > 0 ? 'oh-b-crit' : (($hs['degraded'] ?? 0) > 0 ? 'oh-b-warn' : 'oh-b-ok') }}" style="text-decoration:none">
+            Integrations: {{ (int) ($hs['operational'] ?? 0) }}/{{ (int) ($hs['active_total'] ?? 0) }} active
+            @if(($hs['degraded'] ?? 0) > 0) · {{ (int) $hs['degraded'] }} degraded @endif
+        </a>
+        <a href="{{ route('ops_hub.operations.index', ['tab' => 'endpoint']) }}" class="oh-badge oh-b-info" style="text-decoration:none">
+            <i class="fa fa-crosshairs"></i> Endpoint Finder
+        </a>
     </div>
-    <div class="oh-muted">Updated {{ $updatedAt }}</div>
+    <div class="oh-muted">Data age: <strong>{{ $dataAgeHuman }}</strong> · Rendered {{ $updatedAt }}</div>
 </div>
 
-{{-- 6 Clickable KPI Cards --}}
+{{-- 6 Refined KPI Cards (Operational Health separated from Monitoring Coverage & Backups) --}}
 <div class="oh-kpi-grid">
     <a href="{{ route('ops_hub.sites.index') }}" class="oh-kpi-card">
-        <div class="oh-muted" style="font-size:12px">Monitored sites</div>
+        <div class="oh-muted" style="font-size:12px">Registered sites</div>
         <div class="oh-kpi-val">{{ number_format($fleet['sites_total']) }}</div>
         <div class="oh-bar-track"><div class="oh-bar-fill" style="width:{{ $healthyPct }}%;background:{{ $fleet['sites_critical'] > 0 ? '#ef4444' : ($fleet['sites_degraded'] > 0 ? '#f59e0b' : '#10b981') }}"></div></div>
-        <div style="font-size:12px" class="oh-muted">
+        <div style="font-size:11.5px" class="oh-muted">
             <span class="text-success">{{ $fleet['sites_healthy'] }} healthy</span>
             @if($fleet['sites_affected'] > 0) · <span class="text-warning">{{ $fleet['sites_affected'] }} affected</span> @endif
+            @if($fleet['sites_unmonitored'] > 0) · <span>{{ $fleet['sites_unmonitored'] }} unmonitored</span> @endif
         </div>
     </a>
 
     <a href="{{ route('ops_hub.sites.index') }}" class="oh-kpi-card">
-        <div class="oh-muted" style="font-size:12px">Devices online</div>
-        <div class="oh-kpi-val">{{ number_format($fleet['online_pct'], 1) }}%</div>
+        <div class="oh-muted" style="font-size:12px">Availability</div>
+        <div class="oh-kpi-val" style="color:{{ $fleet['devices_down'] > 0 ? ($fleet['online_pct'] < 95 ? '#ef4444' : '#f59e0b') : '#10b981' }}">
+            {{ $fleet['devices_monitored'] > 0 ? number_format($fleet['online_pct'], 1).'%' : 'N/A' }}
+        </div>
         <div style="font-size:12px">
             <span class="text-success">{{ number_format($fleet['devices_online']) }} online</span>
             @if($fleet['devices_down'] > 0) · <span class="text-danger">{{ number_format($fleet['devices_down']) }} down</span> @endif
         </div>
-        @if($fleet['devices_disabled'] > 0 || $fleet['devices_ignored'] > 0)
-            <div class="oh-muted" style="font-size:11px;margin-top:2px">
-                {{ number_format($fleet['devices_disabled']) }} disabled{{ $fleet['devices_ignored'] > 0 ? ' · '.$fleet['devices_ignored'].' ignored' : '' }} ({{ number_format($fleet['devices_total']) }} total)
-            </div>
-        @endif
+    </a>
+
+    <a href="{{ route('ops_hub.sites.index') }}" class="oh-kpi-card">
+        <div class="oh-muted" style="font-size:12px">Monitoring coverage</div>
+        <div class="oh-kpi-val" style="color:{{ $covColor }}">{{ number_format($fleet['coverage_pct'], 1) }}%</div>
+        <div class="oh-muted" style="font-size:12px">
+            {{ number_format($fleet['devices_disabled'] + $fleet['devices_ignored']) }} disabled/ignored
+            <span style="opacity:.8">({{ number_format($fleet['devices_monitored']) }}/{{ number_format($fleet['devices_total']) }})</span>
+        </div>
     </a>
 
     <a href="{{ route('ops_hub.incidents.index') }}" class="oh-kpi-card">
@@ -50,34 +66,20 @@
         </div>
         <div style="font-size:12px" class="oh-muted">
             <span class="{{ ($incidents['critical_count'] ?? 0) > 0 ? 'text-danger' : '' }}">{{ (int) ($incidents['critical_count'] ?? 0) }} critical</span> ·
-            {{ (int) ($incidents['raw_alert_count'] ?? 0) }} raw alerts
+            {{ (int) ($incidents['new_count'] ?? 0) }} new
         </div>
     </a>
 
-    <a href="{{ route('ops_hub.incidents.index') }}" class="oh-kpi-card">
-        <div class="oh-muted" style="font-size:12px">Active alerts</div>
-        <div class="oh-kpi-val" style="color:{{ $fleet['alerts_critical'] > 0 ? '#ef4444' : ($fleet['alerts_active'] > 0 ? '#f59e0b' : '#10b981') }}">
-            {{ number_format($fleet['alerts_active']) }}
-        </div>
-        <div style="font-size:12px" class="{{ $fleet['alerts_critical'] > 0 ? 'text-danger' : 'oh-muted' }}">
-            {{ number_format($fleet['alerts_critical']) }} critical
-        </div>
-    </a>
-
-    <a href="{{ route('ops_hub.operations.index') }}" class="oh-kpi-card">
+    <a href="{{ route('ops_hub.operations.index', ['tab' => 'lan']) }}" class="oh-kpi-card">
         <div class="oh-muted" style="font-size:12px">LAN health findings</div>
-        <div class="oh-kpi-val" style="color:{{ $lanTotalIssues > 0 ? '#f59e0b' : '#10b981' }}">{{ number_format($lanTotalIssues) }}</div>
-        <div class="oh-muted" style="font-size:12px">Uplinks, optics, NAC, PoE, STP</div>
+        <div class="oh-kpi-val" style="color:{{ $lanOpTotal > 0 ? '#f59e0b' : '#10b981' }}">{{ number_format($lanOpTotal) }}</div>
+        <div class="oh-muted" style="font-size:12px">Excluding backup findings</div>
     </a>
 
-    <a href="{{ route('ops_hub.health.index') }}" class="oh-kpi-card">
-        <div class="oh-muted" style="font-size:12px">Integrations</div>
-        <div class="oh-kpi-val">{{ (int) ($hs['operational'] ?? 0) }} / {{ max(1, (int) ($hs['active_total'] ?? 0)) }}</div>
-        <div style="font-size:12px" class="oh-muted">
-            @if(($hs['unavailable'] ?? 0) > 0)<span class="text-danger">{{ (int) $hs['unavailable'] }} down</span> · @endif
-            @if(($hs['degraded'] ?? 0) > 0)<span class="text-warning">{{ (int) $hs['degraded'] }} degraded</span>@else<span class="text-success">All active healthy</span>@endif
-            @if(($hs['disabled'] ?? 0) > 0) · {{ (int) $hs['disabled'] }} disabled @endif
-        </div>
+    <a href="{{ route('ops_hub.operations.index', ['tab' => 'lan']) }}" class="oh-kpi-card">
+        <div class="oh-muted" style="font-size:12px">Backup / Inventory findings</div>
+        <div class="oh-kpi-val" style="color:{{ $backupTotal > 0 ? '#f97316' : '#10b981' }}">{{ number_format($backupTotal) }}</div>
+        <div class="oh-muted" style="font-size:12px">Missing or outdated</div>
     </a>
 </div>
 
@@ -100,7 +102,7 @@
     @if(count($affectedSites) === 0)
         <div class="oh-sub" style="display:flex;align-items:center;gap:10px">
             <i class="fa fa-check-circle text-success" style="font-size:18px"></i>
-            <div><strong>All {{ number_format($fleet['sites_total']) }} monitored sites are healthy.</strong> <span class="oh-muted">No unreachable monitored devices or active critical alerts.</span></div>
+            <div><strong>All {{ number_format($fleet['sites_healthy']) }} monitored sites are healthy.</strong> <span class="oh-muted">No unreachable monitored devices or active critical alerts.</span></div>
         </div>
     @else
         <div class="table-responsive">
@@ -108,31 +110,25 @@
                 <thead>
                     <tr class="oh-muted">
                         <th>Site</th>
-                        <th>Status</th>
-                        <th>Primary issue</th>
-                        <th>Devices (monitored)</th>
+                        <th>Health</th>
+                        <th>Issue</th>
+                        <th>Monitored devices</th>
                         <th>Alerts</th>
-                        <th>Score</th>
-                        <th>Since</th>
+                        <th>Duration</th>
                     </tr>
                 </thead>
                 <tbody>
                     @foreach($affectedSites as $s)
                         @php
                             $st = (string) ($s['status'] ?? 'degraded');
-                            $bClass = match($st) {
-                                'critical' => 'oh-b-crit',
-                                'degraded' => 'oh-b-warn',
-                                'unknown' => 'oh-b-muted',
-                                'maintenance' => 'oh-b-info',
-                                default => 'oh-b-ok',
-                            };
+                            $bClass = match($st) { 'critical' => 'oh-b-crit', 'degraded' => 'oh-b-warn', 'unknown' => 'oh-b-muted', default => 'oh-b-info' };
                             $mon = (int) ($s['devices_monitored'] ?? ((int) ($s['devices_online'] ?? 0) + (int) ($s['devices_down'] ?? 0)));
                             $dis = (int) ($s['devices_disabled'] ?? 0);
+                            $scoreTxt = isset($s['health_score']) && is_numeric($s['health_score']) ? ((int) $s['health_score'].'/100') : 'N/A';
                         @endphp
                         <tr>
                             <td><a href="{{ route('ops_hub.sites.show', ['locationId' => (int) $s['location_id']]) }}"><strong>{{ $s['location_name'] }}</strong></a></td>
-                            <td><span class="oh-badge {{ $bClass }}">{{ ucfirst($st) }}</span></td>
+                            <td><span class="oh-badge {{ $bClass }}">{{ $scoreTxt }} · {{ ucfirst($st) }}</span></td>
                             <td>{{ $s['primary_issue'] ?: 'Attention needed' }}</td>
                             <td>
                                 {{ (int) ($s['devices_online'] ?? 0) }}/{{ $mon }}
@@ -140,7 +136,6 @@
                                 @if($dis > 0)<span class="oh-muted" style="font-size:11px">+{{ $dis }} dis</span>@endif
                             </td>
                             <td>{{ (int) ($s['alerts_active'] ?? 0) }} @if(($s['alerts_critical'] ?? 0) > 0)<span class="text-danger">({{ (int) $s['alerts_critical'] }} crit)</span>@endif</td>
-                            <td><strong>{{ (int) ($s['health_score'] ?? 100) }}</strong>/100</td>
                             <td class="oh-muted">{{ $s['since_human'] ?: '—' }}</td>
                         </tr>
                     @endforeach
@@ -149,7 +144,6 @@
         </div>
     @endif
 
-    {{-- Hidden by default healthy preview --}}
     <div id="ohHealthyPreview" style="display:none;margin-top:12px">
         <div class="oh-muted" style="font-size:11.5px;margin-bottom:6px;text-transform:uppercase">Healthy Sites (Sample)</div>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
@@ -163,32 +157,32 @@
     </div>
 </div>
 
-{{-- Second Row: AI Investigation / Correlated Incidents + LAN Operational Health --}}
+{{-- Second Row: Incident Center + LAN Health Preview --}}
 <div class="row">
     <div class="col-md-6">
         <div class="oh-card" style="height:calc(100% - 14px)">
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
                 <div style="display:flex;align-items:center;gap:8px">
                     <i class="fa fa-magic" style="color:#c084fc"></i>
-                    <h4 style="margin:0;font-weight:700">AI Investigation &amp; Incident Center</h4>
+                    <h4 style="margin:0;font-weight:700">Incident &amp; Investigation Center</h4>
                 </div>
-                <span class="oh-badge oh-b-purple">{{ (int) ($incidents['correlated_count'] ?? 0) }} findings</span>
+                <span class="oh-badge oh-b-purple">{{ (int) ($incidents['correlated_count'] ?? 0) }} active</span>
             </div>
 
             @if(empty($incidents['incidents']))
-                <div class="oh-sub oh-muted">No correlated site outages detected. All monitored sites are stable.</div>
+                <div class="oh-sub oh-muted">No correlated site outages detected.</div>
             @else
                 @foreach(array_slice($incidents['incidents'], 0, 2) as $inc)
                     <div class="oh-sub" style="margin-bottom:8px;border-left:3px solid {{ $inc['severity'] === 'critical' ? '#ef4444' : '#f59e0b' }}">
                         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
                             <strong>{{ $inc['title'] }}</strong>
-                            <span class="oh-muted" style="font-size:11.5px">{{ $inc['duration_human'] }}</span>
+                            <span class="oh-badge {{ $inc['status'] === 'new' ? 'oh-b-warn' : 'oh-b-info' }}">{{ ucfirst($inc['status']) }} · {{ $inc['duration_human'] }}</span>
                         </div>
-                        <div class="oh-muted" style="font-size:12px;margin:4px 0 6px">{{ $inc['probable_root_cause'] }}</div>
+                        <div class="oh-muted" style="font-size:12px;margin:4px 0 6px">{{ $inc['confirmed_symptom'] }}</div>
                         <div style="display:flex;gap:12px;font-size:12px">
                             <a href="{{ route('ops_hub.incidents.index') }}">Open investigation &rarr;</a>
                             @if(($inc['location_id'] ?? 0) > 0)
-                                <a href="{{ route('ops_hub.sites.show', ['locationId' => (int) $inc['location_id']]) }}">Open Site 360° &rarr;</a>
+                                <a href="{{ route('ops_hub.sites.show', ['locationId' => (int) $inc['location_id']]) }}">Site 360° &rarr;</a>
                             @endif
                         </div>
                     </div>
@@ -201,20 +195,23 @@
         <div class="oh-card" style="height:calc(100% - 14px)">
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
                 <h4 style="margin:0;font-weight:700"><i class="fa fa-sliders" style="color:#60a5fa"></i> LAN operational health</h4>
-                <a href="{{ route('ops_hub.operations.index') }}" style="font-size:12.5px">Details &rarr;</a>
+                <a href="{{ route('ops_hub.operations.index', ['tab' => 'lan']) }}" style="font-size:12.5px">Details &rarr;</a>
             </div>
-            @php $maxLan = max(1, ...array_map(static fn ($x): int => (int) $x['count'], $lanHealth['summary'] ?: [['count' => 1]])); @endphp
-            @foreach($lanHealth['summary'] ?? [] as $row)
-                @php
-                    $pct = $row['count'] > 0 ? max(8, (int) round(($row['count'] / $maxLan) * 100)) : 0;
-                    $barColor = $row['severity'] === 'critical' ? '#ef4444' : ($row['severity'] === 'warning' ? '#f59e0b' : '#10b981');
-                @endphp
-                <a href="{{ route('ops_hub.operations.index') }}#lan-{{ $row['key'] }}" style="display:grid;grid-template-columns:190px 1fr 38px;align-items:center;gap:10px;padding:4px 0;text-decoration:none;color:inherit;font-size:12.5px">
-                    <span><i class="fa {{ $row['icon'] }} oh-muted" style="width:16px"></i> {{ $row['label'] }}</span>
-                    <div class="oh-bar-track" style="margin:0"><div class="oh-bar-fill" style="width:{{ $pct }}%;background:{{ $barColor }}"></div></div>
-                    <strong style="text-align:right">{{ (int) $row['count'] }}</strong>
-                </a>
-            @endforeach
+            <div style="display:grid;grid-template-columns:repeat(3, 1fr);gap:8px">
+                @foreach(array_slice($lanHealth['summary'] ?? [], 0, 9) as $row)
+                    @php
+                        $hasTel = !empty($row['has_telemetry']);
+                        $col = !$hasTel ? '#64748b' : ($row['severity'] === 'critical' ? '#ef4444' : ($row['severity'] === 'warning' ? '#f59e0b' : '#10b981'));
+                    @endphp
+                    <a href="{{ route('ops_hub.operations.index', ['tab' => 'lan']) }}#lan-{{ $row['key'] }}" class="oh-sub" style="padding:8px 10px;text-decoration:none;color:inherit">
+                        <div style="display:flex;justify-content:space-between;align-items:center">
+                            <i class="fa {{ $row['icon'] }}" style="color:{{ $col }}"></i>
+                            <strong style="font-size:16px;color:{{ $col }}">{{ $hasTel ? (int) $row['count'] : 'N/A' }}</strong>
+                        </div>
+                        <div class="oh-muted" style="font-size:11.5px;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{ $row['label'] }}</div>
+                    </a>
+                @endforeach
+            </div>
         </div>
     </div>
 </div>
@@ -247,7 +244,6 @@
     </form>
 
     <div class="oh-tool-grid" id="ohToolGrid">
-        {{-- Installed LibreNMS Ecosystem Plugins as compact tiles --}}
         @foreach($plugins as $pKey => $p)
             @php
                 $ph = $pluginHealthStatus[$pKey] ?? null;
@@ -267,7 +263,6 @@
             </a>
         @endforeach
 
-        {{-- Admin-Curated External Tools (with uploaded pictures/logos) --}}
         @foreach($globalTools as $tool)
             @php
                 $probe = $toolProbeStatus[$tool['slug']] ?? null;
@@ -291,7 +286,6 @@
             </a>
         @endforeach
 
-        {{-- Personal Bookmarks --}}
         @foreach($userPrefs['bookmarks'] as $bm)
             <div class="oh-tool-card" data-search="{{ strtolower(($bm['name'] ?? '').' '.($bm['subtitle'] ?? '').' personal') }}">
                 <div class="oh-tool-icon" style="background:{{ $bm['accent_color'] ?? '#10b981' }}"><i class="fa fa-bookmark"></i></div>

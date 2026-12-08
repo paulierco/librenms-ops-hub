@@ -5,25 +5,14 @@ declare(strict_types=1);
 namespace LibreNMS\Plugins\OpsHub\Services;
 
 /**
- * Role-Weighted, Explainable Site Health Scoring Engine v2.0.
+ * Role-Weighted, Explainable Site Health Scoring Engine v2.1.
  *
- * Weights (configurable defaults, sum = 100):
- *   - Core & distribution device availability : 35%
- *   - Access device availability              : 20%
- *   - Critical and warning alerts             : 20%
- *   - Uplink health                           : 10%
- *   - Device resource health                  : 5%
- *   - Configuration and backup compliance     : 5%
- *   - Monitoring data freshness               : 5%
- *
- * Hard Operational Overrides:
- *   - Scheduled maintenance covering site     -> Maintenance
- *   - Monitoring unavailable / all stale      -> Unknown
- *   - Core / distribution switch down         -> Critical (score capped <= 55)
- *   - Both / all redundant uplinks down       -> Critical (score capped <= 55)
- *   - One redundant uplink down               -> Degraded (score capped <= 80)
- *   - Any active critical alert               -> at least Degraded (score capped <= 80)
- *   - Any monitored device down               -> at least Degraded (score capped <= 84)
+ * Core principle: Missing information must NEVER be interpreted as healthy infrastructure.
+ *   - 0 monitored devices -> status = 'unmonitored', score = null (N/A)
+ *   - Scheduled maintenance -> status = 'maintenance'
+ *   - All monitored devices stale -> status = 'unknown', score = null (N/A)
+ *   - Core/dist down or all redundant uplinks down -> status = 'critical' (score <= 55)
+ *   - Active critical alert or any monitored device down -> at least 'degraded' (score <= 80 / 84)
  */
 final class SiteHealthScorer
 {
@@ -44,11 +33,11 @@ final class SiteHealthScorer
      * @param array<string, mixed> $metrics
      * @param array<string, int|float> $customWeights
      * @return array{
-     *   score: int,
-     *   status: 'healthy'|'degraded'|'critical'|'unknown'|'maintenance',
+     *   score: ?int,
+     *   status: 'healthy'|'degraded'|'critical'|'unknown'|'maintenance'|'unmonitored',
      *   override: ?string,
      *   primary_issue: ?string,
-     *   dimensions: array<int, array{factor:string, label:string, pct:int, weight:int, penalty:float}>,
+     *   dimensions: array<int, array{factor:string, label:string, pct:?int, weight:int, penalty:float}>,
      *   drivers: array<int, array{factor:string, label:string, penalty:float, ratio:float}>,
      *   reasons: array<int, string>
      * }
@@ -56,6 +45,26 @@ final class SiteHealthScorer
     public static function evaluate(array $metrics, array $customWeights = []): array
     {
         $monitored = max(0, (int) ($metrics['devices_monitored'] ?? $metrics['devices_total'] ?? 0));
+        $disabled = max(0, (int) ($metrics['devices_disabled'] ?? 0));
+        $ignored = max(0, (int) ($metrics['devices_ignored'] ?? 0));
+
+        // P0 Fix: Never score a site with 0 monitored devices as 100/100 Healthy!
+        if ($monitored === 0) {
+            $reason = ($disabled + $ignored) > 0
+                ? sprintf('No actively monitored devices (%d disabled/ignored).', $disabled + $ignored)
+                : 'No devices assigned to this site.';
+
+            return [
+                'score' => null,
+                'status' => 'unmonitored',
+                'override' => 'No monitored devices',
+                'primary_issue' => 'Unmonitored site',
+                'dimensions' => [],
+                'drivers' => [],
+                'reasons' => [$reason],
+            ];
+        }
+
         $down = max(0, (int) ($metrics['devices_down'] ?? 0));
         $coreTotal = max(0, (int) ($metrics['core_total'] ?? 0));
         $coreDown = max(0, (int) ($metrics['core_down'] ?? 0));
@@ -74,9 +83,21 @@ final class SiteHealthScorer
         $compliancePct = isset($metrics['compliance_pct']) && is_numeric($metrics['compliance_pct'])
             ? (float) $metrics['compliance_pct'] : null;
 
-        // Calculate normalized penalty ratios in [0.0, 1.0]
+        // P0 Fix: All monitored devices stale -> Unknown (score = null, never Healthy)
+        if (! $inMaintenance && $staleDevices >= $monitored) {
+            return [
+                'score' => null,
+                'status' => 'unknown',
+                'override' => 'Monitoring data stale across all devices',
+                'primary_issue' => 'Monitoring unavailable',
+                'dimensions' => [],
+                'drivers' => [],
+                'reasons' => [sprintf('All %d monitored device(s) have stale polling data (>20 min old).', $monitored)],
+            ];
+        }
+
         $corePenalty = $coreTotal > 0 ? min(1.0, $coreDown / $coreTotal) : 0.0;
-        $accessPenalty = $accessTotal > 0 ? min(1.0, ($accessDown / $accessTotal) * 2.0) : ($monitored > 0 ? min(1.0, $down / $monitored) : 0.0);
+        $accessPenalty = $accessTotal > 0 ? min(1.0, ($accessDown / $accessTotal) * 2.0) : min(1.0, $down / $monitored);
         if ($accessDown > 0 && $accessPenalty < 0.35) {
             $accessPenalty = 0.35;
         }
@@ -91,7 +112,7 @@ final class SiteHealthScorer
 
         $resourcePenalty = min(1.0, $resourceIssues / 5.0);
         $compliancePenalty = $compliancePct !== null ? max(0.0, min(1.0, (100.0 - $compliancePct) / 100.0)) : 0.0;
-        $freshnessPenalty = $monitored > 0 ? min(1.0, $staleDevices / $monitored) : 0.0;
+        $freshnessPenalty = min(1.0, $staleDevices / $monitored);
 
         $penalties = [
             'core_dist_availability' => round($corePenalty, 4),
@@ -115,7 +136,9 @@ final class SiteHealthScorer
             $ratio = max(0.0, min(1.0, (float) ($penalties[$factor] ?? 0.0)));
             $penalty = round($normWeight * $ratio, 2);
             $totalPenalty += $penalty;
-            $healthPct = max(0, min(100, (int) round((1.0 - $ratio) * 100.0)));
+            $healthPct = ($factor === 'backup_compliance' && $compliancePct === null)
+                ? null
+                : max(0, min(100, (int) round((1.0 - $ratio) * 100.0)));
 
             $dimensions[] = [
                 'factor' => (string) $factor,
@@ -143,14 +166,11 @@ final class SiteHealthScorer
         $primaryIssue = null;
         $reasons = [];
 
-        // Build explainable reasons
         if ($coreDown > 0) {
             $reasons[] = sprintf('%d core/distribution switch%s unreachable.', $coreDown, $coreDown === 1 ? ' is' : 'es are');
         }
-        if ($accessDown > 0) {
-            $reasons[] = sprintf('%d of %d monitored device%s unreachable.', $down, max(1, $monitored), $down === 1 ? ' is' : 's are');
-        } elseif ($down > 0 && $coreDown === 0) {
-            $reasons[] = sprintf('%d of %d monitored device%s unreachable.', $down, max(1, $monitored), $down === 1 ? ' is' : 's are');
+        if ($down > 0) {
+            $reasons[] = sprintf('%d of %d monitored device%s unreachable.', $down, $monitored, $down === 1 ? ' is' : 's are');
         }
         if ($criticalAlerts > 0) {
             $reasons[] = sprintf('%d critical alert%s active (%d total alerts).', $criticalAlerts, $criticalAlerts === 1 ? '' : 's', $activeAlerts);
@@ -162,22 +182,17 @@ final class SiteHealthScorer
         } elseif ($errorPorts > 0) {
             $reasons[] = sprintf('Interface errors/discards detected on %d port%s.', $errorPorts, $errorPorts === 1 ? '' : 's');
         }
-        if ($staleDevices > 0 && $monitored > 0) {
+        if ($staleDevices > 0) {
             $reasons[] = sprintf('%d of %d device%s have stale polling data.', $staleDevices, $monitored, $staleDevices === 1 ? '' : 's');
         }
         if ($compliancePct !== null && $compliancePct < 100.0) {
             $reasons[] = sprintf('Configuration/backup compliance is %.0f%%.', $compliancePct);
         }
 
-        // Apply Hard Operational Overrides (priority order)
         if ($inMaintenance) {
             $status = 'maintenance';
             $override = 'Scheduled maintenance active';
             $primaryIssue = 'Scheduled maintenance';
-        } elseif ($monitored > 0 && $staleDevices >= $monitored) {
-            $status = 'unknown';
-            $override = 'Monitoring data stale across all devices';
-            $primaryIssue = 'Monitoring unavailable';
         } elseif ($coreDown > 0) {
             $status = 'critical';
             $score = min($score, 55);
@@ -213,7 +228,7 @@ final class SiteHealthScorer
             }
             $score = min($score, 84);
             $override = 'Monitored device unreachable';
-            $primaryIssue = $down === 1 ? '1 device down' : "{$down} devices down";
+            $primaryIssue = $down === 1 ? 'Device down' : "{$down} devices down";
         } elseif ($errorPorts > 0) {
             $primaryIssue = "Uplink errors ({$errorPorts} ports)";
         } elseif ($activeAlerts > 0) {
@@ -233,42 +248,6 @@ final class SiteHealthScorer
             'drivers' => $drivers,
             'reasons' => $reasons,
         ];
-    }
-
-    /**
-     * Backward-compatible helper for direct penalty-array scoring.
-     *
-     * @param array<string, float|int> $penalties
-     * @param array<string, int|float> $customWeights
-     * @return array{score:int, status:'healthy'|'degraded'|'critical', drivers:array<int, array{factor:string, label:string, penalty:float, ratio:float}>}
-     */
-    public static function score(array $penalties, array $customWeights = []): array
-    {
-        $weights = array_merge(self::DEFAULT_WEIGHTS, $customWeights);
-        $totalWeight = max(1.0, (float) array_sum($weights));
-        $totalPenalty = 0.0;
-        $drivers = [];
-
-        foreach ($weights as $factor => $w) {
-            $normWeight = ((float) $w / $totalWeight) * 100.0;
-            $ratio = max(0.0, min(1.0, (float) ($penalties[$factor] ?? 0.0)));
-            $penalty = round($normWeight * $ratio, 2);
-            $totalPenalty += $penalty;
-            if ($penalty > 0.0) {
-                $drivers[] = [
-                    'factor' => (string) $factor,
-                    'label' => self::labelFor((string) $factor),
-                    'penalty' => $penalty,
-                    'ratio' => round($ratio, 3),
-                ];
-            }
-        }
-
-        usort($drivers, static fn (array $a, array $b): int => $b['penalty'] <=> $a['penalty']);
-        $score = max(0, min(100, (int) round(100.0 - $totalPenalty)));
-        $status = $score >= 85 ? 'healthy' : ($score >= 60 ? 'degraded' : 'critical');
-
-        return ['score' => $score, 'status' => $status, 'drivers' => $drivers];
     }
 
     public static function labelFor(string $factor): string

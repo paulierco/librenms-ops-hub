@@ -28,15 +28,17 @@
                             'critical' => '#ef4444',
                             'degraded' => '#f59e0b',
                             'unknown' => '#64748b',
+                            'unmonitored' => '#475569',
                             'maintenance' => '#3b82f6',
                             default => '#22c55e',
                         };
                         $mon = (int) ($hs['devices_monitored'] ?? ((int) ($hs['devices_online'] ?? 0) + (int) ($hs['devices_down'] ?? 0)));
+                        $scoreDisp = isset($hs['health_score']) && is_numeric($hs['health_score']) ? ((int) $hs['health_score'].'/100') : 'N/A';
                     @endphp
                     <a href="{{ route('ops_hub.sites.show', ['locationId' => (int) $hs['location_id']]) }}"
                        class="oh-heat-tile"
                        style="background:{{ $bg }}"
-                       title="{{ $hs['location_name'] }} · {{ ucfirst($st) }} ({{ (int) ($hs['health_score'] ?? 100) }}/100) · {{ (int) ($hs['devices_online'] ?? 0) }}/{{ $mon }} online{{ !empty($hs['primary_issue']) ? ' · '.$hs['primary_issue'] : '' }}">
+                       title="{{ $hs['location_name'] }} · {{ ucfirst($st) }} ({{ $scoreDisp }}) · {{ (int) ($hs['devices_online'] ?? 0) }}/{{ $mon }} online{{ !empty($hs['primary_issue']) ? ' · '.$hs['primary_issue'] : '' }}">
                     </a>
                 @endforeach
             </div>
@@ -47,7 +49,7 @@
         <span><span class="oh-dot oh-dot-ok"></span> Healthy</span>
         <span><span class="oh-dot oh-dot-warn"></span> Degraded</span>
         <span><span class="oh-dot oh-dot-crit"></span> Critical</span>
-        <span><span class="oh-dot oh-dot-muted"></span> Unknown</span>
+        <span><span class="oh-dot oh-dot-muted"></span> Unknown / Unmonitored</span>
         <span><span class="oh-dot" style="background:#3b82f6"></span> Maintenance</span>
     </div>
 </div>
@@ -100,7 +102,7 @@
                     <tr data-st="{{ $st }}" data-name="{{ strtolower((string) ($s['location_name'] ?? '')) }}">
                         <td><a href="{{ route('ops_hub.sites.show', ['locationId' => (int) $s['location_id']]) }}"><strong>{{ $s['location_name'] }}</strong></a></td>
                         <td><span class="oh-badge {{ $bClass }}">{{ ucfirst($st) }}</span></td>
-                        <td><strong>{{ (int) ($s['health_score'] ?? 100) }}</strong>/100</td>
+                        <td><strong>{{ isset($s['health_score']) && is_numeric($s['health_score']) ? ((int) $s['health_score'].'/100') : 'N/A' }}</strong></td>
                         <td class="oh-muted">{{ $s['primary_issue'] ?: '—' }}</td>
                         <td>
                             {{ (int) ($s['devices_online'] ?? 0) }} / {{ $mon }}

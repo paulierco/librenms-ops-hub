@@ -64,6 +64,7 @@ final class SiteHealthScorerTest extends TestCase
             'stale_devices' => 10,
         ]);
         self::assertSame('unknown', $stale['status']);
+        self::assertNull($stale['score']);
 
         $maint = SiteHealthScorer::evaluate([
             'devices_monitored' => 10,
@@ -71,5 +72,18 @@ final class SiteHealthScorerTest extends TestCase
             'in_maintenance' => true,
         ]);
         self::assertSame('maintenance', $maint['status']);
+    }
+
+    public function testZeroMonitoredDevicesReturnsUnmonitoredAndNullScore(): void
+    {
+        // Regression test: Arad - Mokador (0/0 monitored, 21 disabled) must NEVER be 100/100 Healthy
+        $res = SiteHealthScorer::evaluate([
+            'devices_monitored' => 0,
+            'devices_disabled' => 21,
+        ]);
+
+        self::assertSame('unmonitored', $res['status']);
+        self::assertNull($res['score']);
+        self::assertSame('Unmonitored site', $res['primary_issue']);
     }
 }

@@ -18,11 +18,24 @@
             @forelse($incidents['incidents'] ?? [] as $inc)
                 <div class="oh-sub" style="margin-bottom:12px;border-left:3px solid {{ $inc['severity'] === 'critical' ? '#ef4444' : '#f59e0b' }}">
                     <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:6px">
-                        <div style="display:flex;align-items:center;gap:8px">
+                        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
                             <span class="oh-badge {{ $inc['severity'] === 'critical' ? 'oh-b-crit' : 'oh-b-warn' }}">{{ ucfirst($inc['severity']) }}</span>
                             <span class="oh-muted" style="font-size:12px">{{ $inc['incident_id'] }}</span>
+                            @if(!empty($inc['escalation_reason']))
+                                <span class="oh-badge oh-b-warn" title="Severity escalation">{{ $inc['escalation_reason'] }}</span>
+                            @endif
                         </div>
-                        <span class="oh-badge oh-b-info">Investigating</span>
+                        <div style="display:flex;align-items:center;gap:6px">
+                            <span class="oh-badge {{ $inc['status'] === 'new' ? 'oh-b-warn' : 'oh-b-info' }}">{{ ucfirst($inc['status']) }}{{ !empty($inc['owner']) ? ' · '.$inc['owner'] : '' }}</span>
+                            @if($inc['status'] === 'new')
+                                <form method="POST" action="{{ route('ops_hub.incidents.state') }}" style="margin:0">
+                                    @csrf
+                                    <input type="hidden" name="incident_key" value="{{ $inc['incident_key'] }}">
+                                    <input type="hidden" name="state" value="investigating">
+                                    <button type="submit" class="btn btn-xs btn-primary">Start Investigation</button>
+                                </form>
+                            @endif
+                        </div>
                     </div>
 
                     <h4 style="margin:4px 0 10px;font-weight:700">
@@ -40,8 +53,12 @@
                     </div>
 
                     <div style="margin-bottom:10px">
-                        <div class="oh-muted" style="font-size:11.5px;font-weight:700">Probable root cause</div>
-                        <div style="font-size:13px">{{ $inc['probable_root_cause'] }}</div>
+                        <div class="oh-muted" style="font-size:11.5px;font-weight:700">Confirmed symptom</div>
+                        <div style="font-size:13px">{{ $inc['confirmed_symptom'] }}</div>
+                        <div class="oh-muted" style="font-size:11.5px;font-weight:700;margin-top:6px">Probable root cause</div>
+                        <div style="font-size:12.5px" class="{{ empty($inc['probable_root_cause']) ? 'oh-muted' : '' }}">
+                            {{ $inc['probable_root_cause'] ?: 'Unknown — investigate upstream switch, logs, or power' }}
+                        </div>
                     </div>
 
                     @if(!empty($inc['devices']))

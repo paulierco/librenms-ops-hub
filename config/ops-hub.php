@@ -13,9 +13,9 @@ return [
     // Storage driver: 'auto' (uses MySQL tables when migrated, else JSON file), 'database', or 'file'
     'storage_driver' => (string) env('OPS_HUB_STORAGE_DRIVER', 'auto'),
 
-    // Cache TTLs (seconds) — tuned for 10,000 devices / 600 sites
-    'site_snapshot_ttl' => (int) env('OPS_HUB_SITE_SNAPSHOT_TTL', 180),
-    'health_snapshot_ttl' => (int) env('OPS_HUB_HEALTH_SNAPSHOT_TTL', 90),
+    // Cache TTLs (seconds) — always >= 2x refresh interval (default 5m = 300s) to avoid cache gaps
+    'site_snapshot_ttl' => (int) env('OPS_HUB_SITE_SNAPSHOT_TTL', 600),
+    'health_snapshot_ttl' => (int) env('OPS_HUB_HEALTH_SNAPSHOT_TTL', 360),
     'adapter_timeout_seconds' => (int) env('OPS_HUB_ADAPTER_TIMEOUT', 4),
 
     // Circuit breaker: open circuit after N consecutive failures for cooldown seconds

@@ -41,14 +41,16 @@ Route::middleware(['web', 'auth'])->prefix('/plugin/ops-hub')->name('ops_hub.')-
 
     // 3. Incidents — Topology-Aware Alert Correlation & Follow-the-Sun Shift Handover
     Route::get('/incidents', [IncidentsController::class, 'index'])->name('incidents.index');
+    Route::post('/incidents/state', [IncidentsController::class, 'updateState'])->name('incidents.state');
     Route::post('/incidents/handover', [IncidentsController::class, 'addNote'])->name('incidents.handover.store');
     Route::post('/incidents/handover/{noteId}/resolve', [IncidentsController::class, 'resolveNote'])
         ->whereNumber('noteId')
         ->name('incidents.handover.resolve');
     Route::get('/incidents/handover/export', [IncidentsController::class, 'exportMarkdown'])->name('incidents.handover.export');
 
-    // 4. Operations — LAN Health, Unified Change Timeline & Monitoring-the-Monitoring
+    // 4. Operations — LAN Health, Deduplicated Event Timeline, Monitoring Infra & Endpoint Finder
     Route::get('/operations', [OperationsController::class, 'index'])->name('operations.index');
+    Route::get('/endpoint-finder', [OperationsController::class, 'findEndpointApi'])->name('endpoint.find');
 
     // 5. Integrations — Integration Health 2.0 & Tool Catalog / Settings
     Route::get('/health', [HealthController::class, 'index'])->name('health.index');

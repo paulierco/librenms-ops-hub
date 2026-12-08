@@ -60,6 +60,20 @@ final class IncidentsController extends Controller
         return redirect()->route('ops_hub.incidents.index')->with('ops_hub_ok', 'Handover note resolved.');
     }
 
+    public function updateState(Request $request, IncidentHandoverService $service): RedirectResponse
+    {
+        $key = trim((string) $request->input('incident_key', ''));
+        $state = trim((string) $request->input('state', 'investigating'));
+        $user = $request->user();
+        $owner = trim((string) $request->input('owner', (string) ($user?->username ?? $user?->realname ?? 'operator')));
+
+        if ($key !== '') {
+            $service->updateIncidentState($key, $state, $owner);
+        }
+
+        return redirect()->route('ops_hub.incidents.index')->with('ops_hub_ok', 'Incident status updated to '.ucfirst($state).'.');
+    }
+
     public function exportMarkdown(Request $request, IncidentHandoverService $service): Response
     {
         $allowedLocs = AccessGuard::authorizedLocationIds($request->user());

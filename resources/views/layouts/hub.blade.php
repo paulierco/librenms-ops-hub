@@ -10,12 +10,12 @@
 .oh-card { background: var(--oh-card, #1c1f24); border: 1px solid var(--oh-border, #2c313a); border-radius: 10px; padding: 16px 18px; margin-bottom: 14px; color: var(--oh-text, #f1f5f9); }
 body:not(.dark-mode):not([data-theme="dark"]) .oh-wrap { --oh-card: #ffffff; --oh-border: #e2e8f0; --oh-text: #0f172a; --oh-muted: #64748b; --oh-sub: #f8fafc; --oh-hover: #f1f5f9; }
 .oh-sub { background: var(--oh-sub, #14171b); border: 1px solid var(--oh-border, #2c313a); border-radius: 8px; padding: 12px 14px; }
-.oh-muted { color: var(--oh-muted, #94a3b8); }
+.oh-muted { color: var(--oh-muted, #a8b5c8); }
 .oh-topbar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; padding-bottom: 12px; margin-bottom: 14px; border-bottom: 1px solid var(--oh-border, #2c313a); }
 .oh-brand { display: flex; align-items: center; gap: 10px; }
 .oh-brand h2 { margin: 0; font-size: 20px; font-weight: 700; color: var(--oh-text, #f1f5f9); }
 .oh-tabs { display: flex; gap: 4px; flex-wrap: wrap; align-items: center; }
-.oh-tab { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 7px; text-decoration: none !important; font-weight: 600; font-size: 13px; color: var(--oh-muted, #94a3b8); background: transparent; border: 1px solid transparent; transition: all .12s; }
+.oh-tab { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 7px; text-decoration: none !important; font-weight: 600; font-size: 13px; color: var(--oh-muted, #cbd5e1); background: transparent; border: 1px solid transparent; transition: all .12s; }
 .oh-tab:hover { color: var(--oh-text, #f1f5f9); background: var(--oh-hover, rgba(255,255,255,.05)); }
 .oh-tab.active { color: #60a5fa; background: rgba(59,130,246,.14); border-color: rgba(59,130,246,.35); }
 .oh-badge { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border-radius: 999px; font-size: 11.5px; font-weight: 600; white-space: nowrap; }

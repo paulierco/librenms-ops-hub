@@ -60,7 +60,7 @@ final class SnapshotStore
                     ['location_id' => $locationId],
                     [
                         'location_name' => (string) ($snapshot['location_name'] ?? 'Site #'.$locationId),
-                        'health_score' => (int) ($snapshot['health_score'] ?? 100),
+                        'health_score' => isset($snapshot['health_score']) && is_numeric($snapshot['health_score']) ? (int) $snapshot['health_score'] : 0,
                         'status' => (string) ($snapshot['status'] ?? 'healthy'),
                         'devices_total' => (int) ($snapshot['devices_total'] ?? 0),
                         'devices_online' => (int) ($snapshot['devices_online'] ?? 0),
@@ -87,8 +87,77 @@ final class SnapshotStore
             $this->putSiteSnapshotFile($locationId, $snapshot);
         }
 
-        $ttl = max(30, (int) (SettingsStore::all()['site_snapshot_ttl'] ?? 180));
+        $ttl = max(60, (int) (SettingsStore::all()['site_snapshot_ttl'] ?? 600));
         $this->cachePut('site:'.$locationId, $snapshot, $ttl);
+    }
+
+    /**
+     * Append a periodic site health data point for Historical Site Health trend charts (auto-pruned to 30 days).
+     */
+    public function appendSiteHealthHistory(
+        int $locationId,
+        ?int $healthScore,
+        string $status,
+        int $online,
+        int $down,
+        int $alerts,
+    ): void {
+        $now = gmdate('Y-m-d H:i:s');
+
+        try {
+            if (class_exists(Schema::class) && Schema::hasTable('ops_hub_site_health_history')) {
+                DB::table('ops_hub_site_health_history')->insert([
+                    'location_id' => $locationId,
+                    'health_score' => $healthScore,
+                    'status' => $status,
+                    'devices_online' => $online,
+                    'devices_down' => $down,
+                    'alerts_active' => $alerts,
+                    'recorded_at' => $now,
+                ]);
+                // Lightweight probabilistic prune (2% of calls) for 30-day retention
+                if (random_int(1, 50) === 1) {
+                    DB::table('ops_hub_site_health_history')
+                        ->where('recorded_at', '<', gmdate('Y-m-d H:i:s', time() - 30 * 86400))
+                        ->delete();
+                }
+
+                return;
+            }
+        } catch (Throwable) {
+            // Non-fatal fallback
+        }
+    }
+
+    /**
+     * Fetch historical site health points for the last N hours.
+     *
+     * @return array<int, array{health_score:?int, status:string, recorded_at:string}>
+     */
+    public function getSiteHealthHistory(int $locationId, int $hours = 24): array
+    {
+        try {
+            if (class_exists(Schema::class) && Schema::hasTable('ops_hub_site_health_history')) {
+                $since = gmdate('Y-m-d H:i:s', time() - max(1, min(720, $hours)) * 3600);
+
+                return DB::table('ops_hub_site_health_history')
+                    ->where('location_id', $locationId)
+                    ->where('recorded_at', '>=', $since)
+                    ->orderBy('recorded_at')
+                    ->limit(288)
+                    ->get(['health_score', 'status', 'recorded_at'])
+                    ->map(static fn ($r): array => [
+                        'health_score' => $r->health_score !== null ? (int) $r->health_score : null,
+                        'status' => (string) $r->status,
+                        'recorded_at' => (string) $r->recorded_at,
+                    ])
+                    ->all();
+            }
+        } catch (Throwable) {
+            // Non-fatal
+        }
+
+        return [];
     }
 
     /**
