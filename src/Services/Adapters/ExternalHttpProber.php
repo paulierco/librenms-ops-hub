@@ -89,7 +89,7 @@ final class ExternalHttpProber
         $error = curl_error($ch);
         $httpCode = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
         $certInfo = curl_getinfo($ch, CURLINFO_CERTINFO);
-        curl_close($ch);
+        unset($ch);
 
         $latencyMs = (int) round((microtime(true) - $start) * 1000);
         $tlsDays = $this->extractTlsDaysRemaining($certInfo);

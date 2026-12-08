@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.1.1 (2026-12-08)
+
+- **PHP 8.5 compatibility:** Removed deprecated `curl_close()` call in `ExternalHttpProber` (no-op since PHP 8.0, deprecated in PHP 8.5) and added PHP 8.5 to CI matrix.
+
 ## v0.1.0 (2026-12-08)
 
 Initial enterprise release of **LibreNMS Ops Hub** (`community/librenms-ops-hub`):
