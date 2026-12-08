@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.13.1 (2026-12-08)
+
+- **Async Background AI Investigations (Fixes Cloudflare / nginx 504 Gateway Timeouts):**
+  - `IncidentsController::runAiInvestigation()` now queues a `running` investigation row immediately (<100 ms HTTP response) and spawns a detached background CLI runner (`php artisan ops-hub:ai-investigate {id}`) so long-running local LLM + MCP investigations never hit Cloudflare's 100s or PHP-FPM/nginx's 60s HTTP timeout.
+  - Added RBAC-protected status polling endpoint `GET /plugin/ops-hub/incidents/ai-investigations/{id}/status` and live auto-refreshing "Running in Background (Read-Only)..." card in `partials/ai_investigation_card.blade.php` (works on both Incidents and Site 360°).
+
 ## v0.13.0 (2026-12-08)
 
 - **P0/P1 Correctness, Security & Architecture Hardening (Production Stabilization):**

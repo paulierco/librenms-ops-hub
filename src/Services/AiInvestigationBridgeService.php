@@ -53,6 +53,284 @@ final class AiInvestigationBridgeService
     ];
 
     /**
+     * Queue a read-only AI investigation for detached background CLI execution so web requests
+     * return in <100 ms and NEVER hit Cloudflare (100s) or nginx/PHP-FPM (60s) 504 Gateway Timeouts.
+     *
+     * @param array<string, mixed> $context
+     * @return array<string, mixed>
+     */
+    public function queueInvestigation(mixed $user, array $context): array
+    {
+        if (! Schema::hasTable(self::TABLE)) {
+            return $this->runInvestigation($user, $context);
+        }
+
+        $actor = (string) ($user?->username ?? $user?->realname ?? 'operator');
+        $incidentDbId = isset($context['incident_db_id']) && (int) $context['incident_db_id'] > 0
+            ? (int) $context['incident_db_id'] : null;
+        $incidentKey = trim((string) ($context['incident_key'] ?? ''));
+        $locationId = (int) ($context['location_id'] ?? 0);
+        $siteName = trim((string) ($context['site_name'] ?? 'Site'));
+        $scopeTitle = trim((string) ($context['title'] ?? ($siteName !== '' ? $siteName.' Investigation' : 'Network Investigation')));
+        $semaphoreUrl = $this->resolveSemaphoreUrl($locationId, (array) ($context['device_ids'] ?? []));
+
+        $contextDeviceIds = array_values(array_unique(array_filter(
+            array_map('intval', (array) ($context['device_ids'] ?? [])),
+            static fn (int $id): bool => $id > 0
+        )));
+
+        $pendingReport = [
+            'context_device_ids' => $contextDeviceIds,
+            'pending_context' => $context,
+            'queued_at' => gmdate('c'),
+            'governance' => [
+                'access_mode' => 'read_only',
+                'execution_policy' => 'Read-only AI investigation running asynchronously in background.',
+            ],
+        ];
+
+        $persisted = $this->persistInvestigation([
+            'incident_db_id' => $incidentDbId,
+            'incident_key' => $incidentKey,
+            'location_id' => $locationId,
+            'site_name' => $siteName,
+            'scope_title' => $scopeTitle,
+            'execution_mode' => 'read_only',
+            'engine' => 'librenms-ai',
+            'status' => 'running',
+            'confidence_level' => 'medium',
+            'confidence_pct' => 0,
+            'report' => $pendingReport,
+            'tools_used' => [],
+            'raw_reply' => '',
+            'requested_by' => $actor,
+            'semaphore_url' => $semaphoreUrl,
+        ]);
+
+        $id = (int) ($persisted['id'] ?? 0);
+        if ($id > 0 && $this->spawnBackgroundWorker($id)) {
+            return $persisted;
+        }
+
+        // Fallback to inline execution only if detached CLI spawn is unavailable
+        if ($id > 0) {
+            return $this->executeQueuedInvestigation($id, $user) ?? $persisted;
+        }
+
+        return $this->runInvestigation($user, $context);
+    }
+
+    /**
+     * Execute a previously queued `running` investigation record in the background CLI worker.
+     *
+     * @return array<string, mixed>|null
+     */
+    public function executeQueuedInvestigation(int $investigationId, mixed $user = null): ?array
+    {
+        if ($investigationId <= 0 || ! Schema::hasTable(self::TABLE)) {
+            return null;
+        }
+
+        try {
+            $row = DB::table(self::TABLE)->where('id', $investigationId)->first();
+            if ($row === null) {
+                return null;
+            }
+            $existing = self::hydrateRow((array) $row);
+            $context = is_array($existing['report']['pending_context'] ?? null)
+                ? $existing['report']['pending_context']
+                : [
+                    'incident_db_id' => $existing['incident_db_id'],
+                    'incident_key' => $existing['incident_key'],
+                    'location_id' => $existing['location_id'],
+                    'site_name' => $existing['site_name'],
+                    'title' => $existing['scope_title'],
+                    'device_ids' => (array) ($existing['report']['context_device_ids'] ?? []),
+                ];
+
+            $actor = (string) ($existing['requested_by'] ?: 'operator');
+            $effectiveUser = $user ?? (object) ['user_id' => 0, 'username' => $actor, 'realname' => $actor];
+            $outcome = $this->executeAiPipeline($effectiveUser, $context);
+
+            $now = gmdate('Y-m-d H:i:s');
+            DB::table(self::TABLE)->where('id', $investigationId)->update([
+                'engine' => $outcome['engine'],
+                'status' => $outcome['status'],
+                'confidence_level' => (string) ($outcome['report']['confidence']['level'] ?? 'medium'),
+                'confidence_pct' => (int) ($outcome['report']['confidence']['pct'] ?? 50),
+                'report_json' => (string) json_encode($outcome['report'], JSON_UNESCAPED_SLASHES),
+                'tools_used_json' => (string) json_encode($outcome['tools_used'], JSON_UNESCAPED_SLASHES),
+                'raw_reply' => mb_substr($outcome['raw_reply'], 0, 16000),
+                'updated_at' => $now,
+            ]);
+
+            $updated = $this->findById($investigationId);
+            if ($updated !== null && ! empty($updated['incident_db_id'])) {
+                $this->appendIncidentAuditEntry(
+                    (int) $updated['incident_db_id'],
+                    $actor,
+                    "Read-only AI investigation {$updated['investigation_ref']} ({$updated['engine']}) finished ({$updated['status']}) — Confidence: ".ucfirst((string) $updated['confidence_level'])." ({$updated['confidence_pct']}%)."
+                );
+            }
+
+            return $updated;
+        } catch (Throwable $e) {
+            try {
+                DB::table(self::TABLE)->where('id', $investigationId)->update([
+                    'status' => 'failed',
+                    'report_json' => (string) json_encode([
+                        'error' => mb_substr($e->getMessage(), 0, 260),
+                        'confirmed_facts' => [],
+                    ], JSON_UNESCAPED_SLASHES),
+                    'updated_at' => gmdate('Y-m-d H:i:s'),
+                ]);
+            } catch (Throwable) {
+                // Ignore
+            }
+
+            return $this->findById($investigationId);
+        }
+    }
+
+    /**
+     * Resolve the PHP CLI binary safely (PHP_BINARY under PHP-FPM points to php-fpm, not php CLI).
+     */
+    public static function resolvePhpCliBinary(): string
+    {
+        if (PHP_SAPI === 'cli' && defined('PHP_BINARY') && is_executable(PHP_BINARY)) {
+            return PHP_BINARY;
+        }
+        $candidates = [
+            defined('PHP_BINDIR') ? PHP_BINDIR.'/php' : '',
+            '/usr/bin/php',
+            '/usr/local/bin/php',
+        ];
+        foreach ($candidates as $bin) {
+            if ($bin !== '' && @is_executable($bin)) {
+                return $bin;
+            }
+        }
+
+        return 'php';
+    }
+
+    private function spawnBackgroundWorker(int $investigationId): bool
+    {
+        if (! function_exists('exec') || ! function_exists('base_path')) {
+            return false;
+        }
+        $artisan = base_path('artisan');
+        if (! is_file($artisan)) {
+            return false;
+        }
+        $php = self::resolvePhpCliBinary();
+        $cmd = sprintf(
+            'nohup %s %s ops-hub:ai-investigate %d >/dev/null 2>&1 &',
+            escapeshellarg($php),
+            escapeshellarg($artisan),
+            $investigationId
+        );
+        @exec($cmd, $out, $code);
+
+        return $code === 0;
+    }
+
+    /**
+     * Core read-only AI execution pipeline shared by synchronous and background runners.
+     *
+     * @param array<string, mixed> $context
+     * @return array{engine:string, status:string, raw_reply:string, tools_used:array<int, array{name:string, status:string}>, report:array<string, mixed>}
+     */
+    private function executeAiPipeline(mixed $user, array $context): array
+    {
+        $incidentDbId = isset($context['incident_db_id']) && (int) $context['incident_db_id'] > 0
+            ? (int) $context['incident_db_id'] : null;
+        $incidentKey = trim((string) ($context['incident_key'] ?? ''));
+        $locationId = (int) ($context['location_id'] ?? 0);
+        $siteName = trim((string) ($context['site_name'] ?? 'Site'));
+
+        $similarIncidents = $this->findPreviousSimilarIncidents(
+            $locationId,
+            (string) ($context['category'] ?? ''),
+            (array) ($context['device_ids'] ?? []),
+            $incidentDbId
+        );
+        $context['previous_similar_incidents'] = $similarIncidents;
+
+        $prompt = self::buildReadOnlyPrompt($context);
+        $pageContext = [
+            'source' => 'ops-hub',
+            'read_only_enforced' => true,
+            'location_id' => $locationId,
+            'site_name' => $siteName,
+            'incident_key' => $incidentKey,
+            'device_id' => ! empty($context['device_ids'][0]) ? (int) $context['device_ids'][0] : null,
+        ];
+
+        $aiClass = 'LibreNMS\\Plugins\\Ai\\Services\\AiAgentService';
+        $engine = 'librenms-ai';
+        $status = 'completed';
+        $rawReply = '';
+        $toolsUsed = [];
+        $errorMessage = null;
+        $toolLayerVerified = false;
+        $writeToolViolations = [];
+
+        if (! class_exists($aiClass)) {
+            $engine = 'librenms-ai-unavailable';
+            $status = 'unavailable';
+            $errorMessage = 'The `librenms-ai` plugin is not installed or enabled. Ops Hub delegates AI investigations to `librenms-ai` rather than duplicating an LLM engine.';
+        } else {
+            try {
+                $readOnlyUser = self::buildReadOnlyUserProxy($user);
+                /** @var object $agent */
+                $agent = $aiClass::fromSettingsForQuery(
+                    user: $readOnlyUser,
+                    question: $prompt,
+                    pageContext: $pageContext,
+                    modelProfileId: 'auto',
+                    userPrefs: ['response_style' => 'structured', 'read_only' => true],
+                    personaId: null,
+                    investigationMode: 'investigate',
+                );
+                self::assertAgentIsReadOnly($agent);
+                $toolLayerVerified = true;
+
+                $res = $agent->ask($prompt, [], $pageContext);
+                $rawReply = trim((string) ($res['reply'] ?? ''));
+                $toolsUsed = is_array($res['tools_used'] ?? null) ? $res['tools_used'] : [];
+                $writeToolViolations = self::detectWriteToolCalls($toolsUsed);
+                if ($writeToolViolations !== []) {
+                    $status = 'policy_violation';
+                    $errorMessage = 'Read-only policy violation detected: write-capable tool(s) invoked ('.implode(', ', $writeToolViolations).').';
+                } elseif ($rawReply === '') {
+                    $status = 'failed';
+                    $errorMessage = 'librenms-ai returned an empty response.';
+                }
+            } catch (Throwable $e) {
+                $status = 'failed';
+                $errorMessage = mb_substr($e->getMessage(), 0, 260);
+            }
+        }
+
+        $report = self::parseStructuredInvestigation($rawReply, $context, $toolsUsed, $errorMessage);
+        $report['context_device_ids'] = array_values(array_unique(array_filter(
+            array_map('intval', (array) ($context['device_ids'] ?? [])),
+            static fn (int $id): bool => $id > 0
+        )));
+        $report['tool_layer_read_only_verified'] = $toolLayerVerified;
+        $report['write_tool_violations'] = $writeToolViolations;
+
+        return [
+            'engine' => $engine,
+            'status' => $status,
+            'raw_reply' => $rawReply,
+            'tools_used' => self::summarizeToolsUsed($toolsUsed),
+            'report' => $report,
+        ];
+    }
+
+    /**
      * Run a strictly read-only structured AI investigation via `librenms-ai` for an incident or site.
      *
      * @param array<string, mixed> $context

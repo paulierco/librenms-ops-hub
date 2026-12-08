@@ -47,6 +47,9 @@ Route::middleware(['web', 'auth'])->prefix('/plugin/ops-hub')->name('ops_hub.')-
     Route::get('/incidents', [IncidentsController::class, 'index'])->name('incidents.index');
     Route::post('/incidents/state', [IncidentsController::class, 'updateState'])->name('incidents.state');
     Route::post('/incidents/ai-investigate', [IncidentsController::class, 'runAiInvestigation'])->name('incidents.ai_investigate');
+    Route::get('/incidents/ai-investigations/{investigationId}/status', [IncidentsController::class, 'aiInvestigationStatus'])
+        ->whereNumber('investigationId')
+        ->name('incidents.ai_status');
     Route::post('/incidents/ai-investigations/{investigationId}/review', [IncidentsController::class, 'reviewAiInvestigation'])
         ->whereNumber('investigationId')
         ->name('incidents.ai_review');

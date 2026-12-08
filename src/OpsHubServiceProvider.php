@@ -13,6 +13,7 @@ use LibreNMS\Plugins\OpsHub\Console\BenchmarkScaleCommand;
 use LibreNMS\Plugins\OpsHub\Console\CheckHealthCommand;
 use LibreNMS\Plugins\OpsHub\Console\PruneAndRollupHistoryCommand;
 use LibreNMS\Plugins\OpsHub\Console\RefreshSnapshotsCommand;
+use LibreNMS\Plugins\OpsHub\Console\RunAiInvestigationCommand;
 use LibreNMS\Plugins\OpsHub\Console\SyncCustomMapsCommand;
 use LibreNMS\Plugins\OpsHub\Hooks\OpsHubMenu;
 use LibreNMS\Plugins\OpsHub\Hooks\OpsHubSettingsHook;
@@ -22,7 +23,7 @@ use Throwable;
 final class OpsHubServiceProvider extends ServiceProvider
 {
     public const NAME = 'ops-hub';
-    public const VERSION = '0.13.0';
+    public const VERSION = '0.13.1';
 
     public function register(): void
     {
@@ -46,6 +47,7 @@ final class OpsHubServiceProvider extends ServiceProvider
         if ($this->app->runningInConsole()) {
             $this->commands([
                 RefreshSnapshotsCommand::class,
+                RunAiInvestigationCommand::class,
                 CheckHealthCommand::class,
                 SyncCustomMapsCommand::class,
                 PruneAndRollupHistoryCommand::class,

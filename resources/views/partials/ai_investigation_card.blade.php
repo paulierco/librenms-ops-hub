@@ -16,8 +16,43 @@
         default => 'oh-b-warn',
     };
     $tools = (array) ($inv['tools_used'] ?? []);
+    $isRunning = ((string) ($inv['status'] ?? '')) === 'running';
+    $invDbId = (int) ($inv['id'] ?? 0);
 @endphp
 
+@if($isRunning)
+<div class="oh-sub" id="oh-ai-running-{{ $invDbId }}" style="margin-top:10px;border-left:3px solid #a78bfa;background:rgba(167,139,250,.08)">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <i class="fa fa-spinner fa-spin" style="color:#a78bfa;font-size:15px"></i>
+            <strong style="font-size:12.5px;color:#a78bfa">{{ $inv['investigation_ref'] ?? 'AI Investigation' }} — Running in Background (Read-Only)…</strong>
+            <span class="oh-badge oh-b-info"><i class="fa fa-lock"></i> Read-Only AI</span>
+        </div>
+        <span class="oh-muted" style="font-size:11.5px">Querying <code>librenms-ai</code> &amp; MCP tools — page refreshes automatically when ready</span>
+    </div>
+</div>
+@if($invDbId > 0)
+<script>
+(function(){
+    var url = @json(route('ops_hub.incidents.ai_status', ['investigationId' => $invDbId]));
+    var attempts = 0;
+    var timer = setInterval(function(){
+        attempts++;
+        if (attempts > 120) { clearInterval(timer); return; }
+        fetch(url, {headers: {'Accept': 'application/json'}, credentials: 'same-origin'})
+            .then(function(r){ return r.ok ? r.json() : null; })
+            .then(function(d){
+                if (d && d.ok && d.status && d.status !== 'running') {
+                    clearInterval(timer);
+                    window.location.reload();
+                }
+            })
+            .catch(function(){});
+    }, 3000);
+})();
+</script>
+@endif
+@else
 <div class="oh-sub" style="margin-top:10px;border-left:3px solid #a78bfa;background:rgba(167,139,250,.05)">
     {{-- Header & Governance Bar --}}
     <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:10px">
@@ -187,3 +222,4 @@
         @endif
     </div>
 </div>
+@endif

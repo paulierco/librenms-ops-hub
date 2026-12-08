@@ -150,17 +150,43 @@ final class IncidentsController extends Controller
             abort(400, 'Specify an incident or site to investigate.');
         }
 
-        $result = $aiBridge->runInvestigation($user, $context);
+        $result = $aiBridge->queueInvestigation($user, $context);
 
         if ($request->expectsJson()) {
             return response()->json(['ok' => true, 'investigation' => $result]);
         }
 
-        $msg = $result['status'] === 'completed'
-            ? "Read-only AI investigation {$result['investigation_ref']} completed via {$result['engine']} (pending engineer review)."
-            : "AI investigation {$result['investigation_ref']} recorded with deterministic Ops Hub evidence ({$result['status']}).";
+        $msg = match ((string) ($result['status'] ?? '')) {
+            'running' => "Read-only AI investigation {$result['investigation_ref']} started in background. Results will appear automatically when ready.",
+            'completed' => "Read-only AI investigation {$result['investigation_ref']} completed via {$result['engine']} (pending engineer review).",
+            default => "AI investigation {$result['investigation_ref']} recorded with deterministic Ops Hub evidence ({$result['status']}).",
+        };
 
         return redirect()->back()->with('ops_hub_ok', $msg);
+    }
+
+    public function aiInvestigationStatus(
+        Request $request,
+        int $investigationId,
+        AiInvestigationBridgeService $aiBridge,
+    ): JsonResponse {
+        $existing = $aiBridge->findById($investigationId);
+        if ($existing === null) {
+            return response()->json(['ok' => false, 'error' => 'Not found'], 404);
+        }
+        $scope = AccessGuard::scopeFor($request->user());
+        if (! AiInvestigationBridgeService::canScopeAccessInvestigation($scope, $existing)) {
+            return response()->json(['ok' => false, 'error' => 'Forbidden'], 403);
+        }
+
+        return response()->json([
+            'ok' => true,
+            'id' => (int) ($existing['id'] ?? 0),
+            'investigation_ref' => (string) ($existing['investigation_ref'] ?? ''),
+            'status' => (string) ($existing['status'] ?? 'completed'),
+            'confidence_level' => (string) ($existing['confidence_level'] ?? 'medium'),
+            'confidence_pct' => (int) ($existing['confidence_pct'] ?? 0),
+        ]);
     }
 
     public function reviewAiInvestigation(
