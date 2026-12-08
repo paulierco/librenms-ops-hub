@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.3.3 (2026-12-08)
+
+- **Fixed LibreNMS Dark / Night Mode theming:**
+  - Switched theme detection to match LibreNMS 25.x/26.x's actual `html.dark` class + `window.siteStyle === 'dark'` + live luminance fallback with `MutationObserver` (previously `body:not(.dark-mode)` forced white cards in dark mode!).
+  - Explicitly themed all Bootstrap tables, hover rows, inputs, selects, buttons, tabs, code pills, links, and modals inside Ops Hub for crisp dark and light mode parity.
+
 ## v0.3.2 (2026-12-08)
 
 - **Daily Automated LibreNMS Custom Map Sync (`php artisan ops-hub:sync-custom-maps`):**
