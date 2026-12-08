@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.8.0 (2026-12-08)
+
+- **5.1 LAN Path Explorer (`LanPathExplorerService`, Operations → `LAN Path Explorer`, Site 360° → `Path Explorer`, `/operations/lan-path`):**
+  - Reconstructs the Layer 2 forwarding / LLDP-CDP topology path between any two endpoints (IPv4, IPv6, MAC, 802.1X username, or LibreNMS hostname) with optional Site and VRF filters and 1-click Source `⇄` Destination swap.
+  - Combines **FDB**, **ARP / IPv6 ND**, **LLDP/CDP** (`links`), **VLAN membership** (`ports_vlans`), **STP forwarding state** (`ports_stp`), **LACP / LAG bundle member health** (`ports_stack`), **interface utilization & errors/discards** (`ports` + `ports_statistics`), **optical RX dBm** (`sensors`), **802.1X NAC**, and optional **MTR** launch.
+  - Honestly distinguishes `Validated L2 forwarding path` (FDB + LLDP + STP) from `Inferred LLDP/CDP topology path` and `Cross-VLAN L3 boundary`, surfacing actionable **Potential Bottleneck** callout banners for degraded LAGs, STP blocks, errors/discards, high utilization, low optical RX, missing trunk VLANs, and NAC failures.
+
 ## v0.7.0 (2026-12-08)
 
 - **4.1 Global Overview Operational Workflow Refinement (`hub/index.blade.php`):**

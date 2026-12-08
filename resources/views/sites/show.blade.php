@@ -467,6 +467,7 @@
         <li class="active"><a href="#tab-devices" data-local="devices">Devices ({{ count($site['devices']) }})</a></li>
         <li><a href="#tab-lan" data-local="lan">LAN Health ({{ (int) ($siteLanHealth['operational_total'] ?? 0) }})</a></li>
         <li><a href="#tab-endpoints" data-local="endpoints"><i class="fa fa-crosshairs"></i> Endpoints</a></li>
+        <li><a href="#tab-path" data-local="path"><i class="fa fa-random"></i> Path Explorer</a></li>
         <li><a href="#tab-async" data-section="wan">WAN &amp; BGP</a></li>
         <li><a href="#tab-async" data-section="traffic">Traffic</a></li>
         <li><a href="#tab-async" data-section="compliance">Compliance &amp; Backups</a></li>
@@ -568,6 +569,17 @@
         <div id="ohSiteEpResults" class="oh-muted" style="font-size:12.5px">Search ARP, IPv6 ND, FDB, and 802.1X NAC scoped strictly to <strong>{{ $site['location_name'] }}</strong>.</div>
     </div>
 
+    {{-- In-Page Site-Locked LAN Path Explorer Tab (5.1) --}}
+    <div id="ohTabPath" style="display:none">
+        <form id="ohSitePathForm" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px">
+            <input type="text" id="ohSitePathSrc" class="form-control input-sm" style="flex:1;min-width:180px" placeholder="Source (IP, MAC, user, or host)" required>
+            <button type="button" class="btn btn-default btn-sm" onclick="const s=document.getElementById('ohSitePathSrc'),d=document.getElementById('ohSitePathDst'),t=s.value;s.value=d.value;d.value=t;">&#8644;</button>
+            <input type="text" id="ohSitePathDst" class="form-control input-sm" style="flex:1;min-width:180px" placeholder="Destination (IP, MAC, user, or host)" required>
+            <button type="submit" class="btn btn-primary btn-sm"><i class="fa fa-search"></i> Trace Path</button>
+        </form>
+        <div id="ohSitePathResults" class="oh-muted" style="font-size:12.5px">Reconstruct the Layer 2 forwarding / LLDP path between two endpoints inside <strong>{{ $site['location_name'] }}</strong> (checks LACP, STP, VLANs, errors &amp; optics).</div>
+    </div>
+
     <div id="ohTabAsync" style="display:none"><div id="ohAsyncBody"></div></div>
 </div>
 
@@ -614,6 +626,7 @@
     const devPane = document.getElementById('ohTabDevices');
     const lanPane = document.getElementById('ohTabLan');
     const epPane = document.getElementById('ohTabEndpoints');
+    const pathPane = document.getElementById('ohTabPath');
     const asyncPane = document.getElementById('ohTabAsync');
     const asyncBody = document.getElementById('ohAsyncBody');
     const cache = {};
@@ -801,10 +814,12 @@
         devPane.style.display = 'none';
         if (lanPane) lanPane.style.display = 'none';
         if (epPane) epPane.style.display = 'none';
+        if (pathPane) pathPane.style.display = 'none';
         asyncPane.style.display = 'none';
         if (localTab === 'devices' || (!localTab && !sec)) { devPane.style.display = ''; return; }
         if (localTab === 'lan' && lanPane) { lanPane.style.display = ''; return; }
         if (localTab === 'endpoints' && epPane) { epPane.style.display = ''; return; }
+        if (localTab === 'path' && pathPane) { pathPane.style.display = ''; return; }
         asyncPane.style.display = '';
         if (cache[sec]) { asyncBody.innerHTML = cache[sec]; return; }
         asyncBody.innerHTML = '<div class="oh-skel" style="width:60%"></div><div class="oh-skel"></div><div class="oh-skel" style="width:80%"></div>';
@@ -849,6 +864,37 @@
                 box.innerHTML = html + '</tbody></table></div>';
             })
             .catch(() => { box.innerHTML = '<div class="alert alert-danger" style="margin:0">Endpoint lookup failed.</div>'; });
+    });
+
+    // In-Page Site-Locked LAN Path Explorer AJAX handler
+    document.getElementById('ohSitePathForm')?.addEventListener('submit', function(e) {
+        e.preventDefault();
+        const src = (document.getElementById('ohSitePathSrc')?.value || '').trim();
+        const dst = (document.getElementById('ohSitePathDst')?.value || '').trim();
+        const box = document.getElementById('ohSitePathResults');
+        if (!src || !dst || !box) return;
+        box.innerHTML = '<div class="oh-skel" style="width:65%"></div><div class="oh-skel"></div><div class="oh-skel" style="width:80%"></div>';
+        const url = '{{ route('ops_hub.operations.lan_path') }}?location_id={{ (int) $site['location_id'] }}&src=' + encodeURIComponent(src) + '&dst=' + encodeURIComponent(dst);
+        fetch(url, { headers: { 'Accept': 'application/json' } })
+            .then(r => r.json())
+            .then(res => {
+                if (!res.ok) { box.innerHTML = '<div class="alert alert-warning" style="margin:0">' + esc(res.error || 'Path could not be reconstructed.') + '</div>'; return; }
+                const vCls = res.verification === 'validated_l2' ? 'oh-b-ok' : (res.verification === 'cross_vlan_l3' ? 'oh-b-info' : (res.verification === 'inferred_lldp' ? 'oh-b-warn' : 'oh-b-crit'));
+                let html = '<div class="oh-sub"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px"><div><strong>' + esc(res.source?.label || src) + '</strong> &harr; <strong>' + esc(res.destination?.label || dst) + '</strong></div><span class="oh-badge ' + vCls + '">' + esc(res.verification_label || '') + '</span></div>';
+                (res.hops || []).forEach((h, i) => {
+                    const last = i === (res.hops.length - 1);
+                    const dotCol = h.status === 'critical' ? '#ef4444' : (h.status === 'degraded' ? '#f59e0b' : '#1e3a5f');
+                    const bCls = h.status === 'critical' ? 'oh-b-crit' : (h.status === 'degraded' ? 'oh-b-warn' : 'oh-b-ok');
+                    const titleHtml = h.device_id ? devLink(h.device_id, h.title) : ('<strong>' + esc(h.title) + '</strong>');
+                    html += `<div style="display:flex;gap:10px"><div style="display:flex;flex-direction:column;align-items:center;width:22px"><div style="width:20px;height:20px;border-radius:50%;background:${dotCol};color:#fff;font-size:11px;font-weight:700;display:flex;align-items:center;justify-content:center">${Number(h.step)}</div>${last ? '' : '<div style="width:2px;flex:1;min-height:18px;background:var(--oh-border,#334155);margin:2px 0"></div>'}</div><div style="flex:1;padding-bottom:${last ? '2px' : '10px'}">${titleHtml} <span class="oh-badge ${bCls}">${esc(h.status_label || '')}</span>${h.subtitle ? '<div class="oh-muted" style="font-size:12px;margin-top:2px">' + esc(h.subtitle) + '</div>' : ''}</div></div>`;
+                });
+                (res.bottlenecks || []).forEach(b => {
+                    const col = b.severity === 'critical' ? '#ef4444' : (b.severity === 'info' ? '#3b82f6' : '#f59e0b');
+                    html += `<div style="margin-top:8px;padding:8px 10px;border-radius:7px;border:1px solid ${col}"><strong style="color:${col}">${esc(b.title)}</strong><div style="font-size:12px">${esc(b.detail)}</div></div>`;
+                });
+                box.innerHTML = html + '</div>';
+            })
+            .catch(() => { box.innerHTML = '<div class="alert alert-danger" style="margin:0">Path trace request failed.</div>'; });
     });
 })();
 </script>

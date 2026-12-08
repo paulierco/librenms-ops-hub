@@ -9,8 +9,10 @@ use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
 use Illuminate\View\View;
 use LibreNMS\Plugins\OpsHub\Services\AccessGuard;
+use LibreNMS\Plugins\OpsHub\Services\Adapters\PluginDiscovery;
 use LibreNMS\Plugins\OpsHub\Services\EndpointFinderService;
 use LibreNMS\Plugins\OpsHub\Services\LanOperationsService;
+use LibreNMS\Plugins\OpsHub\Services\LanPathExplorerService;
 use LibreNMS\Plugins\OpsHub\Services\SiteAggregatorService;
 use LibreNMS\Plugins\OpsHub\Services\SnapshotStore;
 
@@ -21,13 +23,15 @@ final class OperationsController extends Controller
         LanOperationsService $lanService,
         SiteAggregatorService $siteService,
         EndpointFinderService $endpointFinder,
+        LanPathExplorerService $pathExplorer,
+        PluginDiscovery $discovery,
         SnapshotStore $snapshots,
     ): View {
         $user = $request->user();
         $allowedLocs = AccessGuard::authorizedLocationIds($user);
         $allowedDevs = AccessGuard::authorizedDeviceIds($user);
 
-        $subTab = in_array($request->query('tab'), ['lan', 'timeline', 'infra', 'endpoint'], true)
+        $subTab = in_array($request->query('tab'), ['lan', 'timeline', 'infra', 'endpoint', 'path'], true)
             ? (string) $request->query('tab') : 'lan';
         $hours = max(1, min(168, (int) $request->query('hours', 24)));
         $category = (string) $request->query('category', 'all');
@@ -38,11 +42,23 @@ final class OperationsController extends Controller
         $epVlan = trim((string) $request->query('ep_vlan', ''));
         $epVrf = trim((string) $request->query('ep_vrf', ''));
 
+        $pathSrc = trim((string) $request->query('src', ''));
+        $pathDst = trim((string) $request->query('dst', ''));
+        $pathSite = (int) $request->query('path_site', 0);
+        $pathVrf = trim((string) $request->query('path_vrf', ''));
+
         $endpointResult = ($subTab === 'endpoint' && $endpointQuery !== '')
             ? $endpointFinder->find($endpointQuery, $allowedLocs, $allowedDevs, [
                 'location_id' => $epSite > 0 ? $epSite : null,
                 'vlan' => is_numeric($epVlan) ? (int) $epVlan : null,
                 'vrf' => $epVrf !== '' ? $epVrf : null,
+            ])
+            : null;
+
+        $pathResult = ($subTab === 'path' && $pathSrc !== '' && $pathDst !== '')
+            ? $pathExplorer->trace($pathSrc, $pathDst, $allowedLocs, $allowedDevs, [
+                'location_id' => $pathSite > 0 ? $pathSite : null,
+                'vrf' => $pathVrf !== '' ? $pathVrf : null,
             ])
             : null;
 
@@ -54,6 +70,7 @@ final class OperationsController extends Controller
             'timeline' => $lanService->getTimeline($allowedLocs, $locFilter > 0 ? $locFilter : null, $category, $hours),
             'infra' => $lanService->getInfrastructureHealth($snapshots),
             'sites' => $siteService->listSites($user),
+            'plugins' => $discovery->discover(),
             'hours' => $hours,
             'category' => $category,
             'locationFilter' => $locFilter,
@@ -63,6 +80,11 @@ final class OperationsController extends Controller
             'epVlan' => $epVlan,
             'epVrf' => $epVrf,
             'endpointResult' => $endpointResult,
+            'pathSrc' => $pathSrc,
+            'pathDst' => $pathDst,
+            'pathSite' => $pathSite,
+            'pathVrf' => $pathVrf,
+            'pathResult' => $pathResult,
         ]);
     }
 
@@ -76,6 +98,24 @@ final class OperationsController extends Controller
         return response()->json($finder->find($q, $allowedLocs, $allowedDevs, [
             'location_id' => $request->filled('location_id') ? (int) $request->query('location_id') : null,
             'vlan' => $request->filled('vlan') && is_numeric($request->query('vlan')) ? (int) $request->query('vlan') : null,
+            'vrf' => $request->filled('vrf') ? trim((string) $request->query('vrf')) : null,
+        ]));
+    }
+
+    public function traceLanPathApi(Request $request, LanPathExplorerService $explorer): JsonResponse
+    {
+        $user = $request->user();
+        if (! AccessGuard::can($user, AccessGuard::PERM_DIAGNOSTICS_EXECUTE)) {
+            return response()->json(['ok' => false, 'error' => 'Permission ops_hub.diagnostics.execute required.'], 403);
+        }
+
+        $src = trim((string) $request->query('src', ''));
+        $dst = trim((string) $request->query('dst', ''));
+        $allowedLocs = AccessGuard::authorizedLocationIds($user);
+        $allowedDevs = AccessGuard::authorizedDeviceIds($user);
+
+        return response()->json($explorer->trace($src, $dst, $allowedLocs, $allowedDevs, [
+            'location_id' => $request->filled('location_id') ? (int) $request->query('location_id') : null,
             'vrf' => $request->filled('vrf') ? trim((string) $request->query('vrf')) : null,
         ]));
     }

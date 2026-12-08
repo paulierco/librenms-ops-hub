@@ -15,6 +15,9 @@
     <a href="{{ route('ops_hub.operations.index', ['tab' => 'endpoint']) }}" class="oh-tab {{ $subTab === 'endpoint' ? 'active' : '' }}">
         <i class="fa fa-crosshairs"></i> Endpoint Finder
     </a>
+    <a href="{{ route('ops_hub.operations.index', ['tab' => 'path']) }}" class="oh-tab {{ $subTab === 'path' ? 'active' : '' }}">
+        <i class="fa fa-random"></i> LAN Path Explorer
+    </a>
 </div>
 
 {{-- SUBTAB 1: LAN HEALTH (3-Column Telemetry-Aware Card Grid + Interactive Detail Drawer) --}}
@@ -395,6 +398,123 @@ function loadLanPage(key, delta) {
                     </table>
                 </div>
             @endforeach
+        @endif
+    @endif
+</div>
+@endif
+
+{{-- SUBTAB 5: LAN PATH EXPLORER (5.1) --}}
+@if($subTab === 'path')
+<div class="oh-card" style="max-width:960px">
+    <h4 style="margin:0 0 4px;font-weight:700"><i class="fa fa-random" style="color:#60a5fa"></i> LAN Path Explorer</h4>
+    <div class="oh-muted" style="font-size:12.5px;margin-bottom:14px">
+        Reconstruct the Layer 2 forwarding &amp; LLDP/CDP topology path between two endpoints — combining FDB, ARP/ND, LLDP/CDP, VLAN membership, STP state, LACP bundle health, optical RX dBm, and interface error counters.
+    </div>
+
+    <form method="GET" action="{{ route('ops_hub.operations.index') }}" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:16px">
+        <input type="hidden" name="tab" value="path">
+        <input type="text" id="ohPathSrc" name="src" value="{{ $pathSrc ?? '' }}" class="form-control" style="flex:1;min-width:190px" placeholder="Source (IP, MAC, user, or host)" required>
+        <button type="button" class="btn btn-default" title="Swap Source and Destination" onclick="const s=document.getElementById('ohPathSrc'),d=document.getElementById('ohPathDst'),t=s.value;s.value=d.value;d.value=t;">&#8644;</button>
+        <input type="text" id="ohPathDst" name="dst" value="{{ $pathDst ?? '' }}" class="form-control" style="flex:1;min-width:190px" placeholder="Destination (IP, MAC, user, or host)" required>
+        <select name="path_site" class="form-control" style="width:165px">
+            <option value="0">All sites</option>
+            @foreach($sites as $s)
+                <option value="{{ (int) $s['location_id'] }}" {{ (int) ($pathSite ?? 0) === (int) $s['location_id'] ? 'selected' : '' }}>{{ $s['location_name'] }}</option>
+            @endforeach
+        </select>
+        <input type="text" name="path_vrf" value="{{ $pathVrf ?? '' }}" class="form-control" style="width:110px" placeholder="VRF">
+        <button type="submit" class="btn btn-primary"><i class="fa fa-search"></i> Trace Path</button>
+    </form>
+
+    @if($pathResult !== null)
+        @if(empty($pathResult['ok']))
+            <div class="alert alert-warning" style="margin:0">{{ $pathResult['error'] ?? 'Could not reconstruct path.' }}</div>
+        @else
+            @php
+                $vType = (string) ($pathResult['verification'] ?? 'inferred_lldp');
+                $vBadge = match($vType) {
+                    'validated_l2' => 'oh-b-ok',
+                    'cross_vlan_l3' => 'oh-b-info',
+                    'inferred_lldp' => 'oh-b-warn',
+                    default => 'oh-b-crit',
+                };
+            @endphp
+            <div class="oh-sub" style="padding:16px">
+                <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:14px;padding-bottom:10px;border-bottom:1px solid var(--oh-border, #2c313a)">
+                    <div>
+                        <span class="oh-muted" style="font-size:11.5px">Source</span>
+                        <strong style="font-size:15px;margin:0 8px 0 4px">{{ $pathResult['source']['label'] ?? $pathSrc }}</strong>
+                        <span class="oh-muted">&harr;</span>
+                        <span class="oh-muted" style="font-size:11.5px;margin-left:8px">Destination</span>
+                        <strong style="font-size:15px;margin-left:4px">{{ $pathResult['destination']['label'] ?? $pathDst }}</strong>
+                    </div>
+                    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                        <span class="oh-badge {{ $vBadge }}">{{ $pathResult['verification_label'] ?? $vType }}</span>
+                        @if(!empty($plugins['mtr']['enabled']) && !empty($pathResult['destination']['ip']))
+                            <a href="{{ ($plugins['mtr']['url'] ?? '/plugin/mtr').'?target='.urlencode((string) $pathResult['destination']['ip']) }}" class="btn btn-xs btn-default">
+                                <i class="fa fa-exchange"></i> Run MTR &rarr;
+                            </a>
+                        @endif
+                    </div>
+                </div>
+
+                {{-- Vertical Step-by-Step Hop Chain --}}
+                <div style="padding-left:6px">
+                    @foreach($pathResult['hops'] ?? [] as $idx => $hop)
+                        @php
+                            $hSt = (string) ($hop['status'] ?? 'ok');
+                            $hBadge = match($hSt) { 'critical' => 'oh-b-crit', 'degraded' => 'oh-b-warn', default => 'oh-b-ok' };
+                            $isLast = $idx === count($pathResult['hops']) - 1;
+                        @endphp
+                        <div style="display:flex;gap:12px">
+                            <div style="display:flex;flex-direction:column;align-items:center;width:24px;flex-shrink:0">
+                                <div style="width:22px;height:22px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;background:{{ $hSt === 'critical' ? '#ef4444' : ($hSt === 'degraded' ? '#f59e0b' : '#1e3a5f') }};color:#fff">
+                                    {{ (int) $hop['step'] }}
+                                </div>
+                                @if(!$isLast)
+                                    <div style="width:2px;flex:1;min-height:24px;background:var(--oh-border, #334155);margin:3px 0"></div>
+                                @endif
+                            </div>
+                            <div style="flex:1;padding-bottom:{{ $isLast ? '4px' : '14px' }}">
+                                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                                    @if(!empty($hop['device_id']))
+                                        <a href="javascript:void(0)" onclick="window.openOpsHubDeviceActions({{ (int) $hop['device_id'] }})" style="font-weight:700;font-size:14px">{{ $hop['title'] }}</a>
+                                    @else
+                                        <strong style="font-size:14px">{{ $hop['title'] }}</strong>
+                                    @endif
+                                    <span class="oh-badge {{ $hBadge }}">{{ $hop['status_label'] }}</span>
+                                    @if(!empty($hop['device_id']) && !empty($hop['port_id']))
+                                        <a href="/device/{{ (int) $hop['device_id'] }}/tab=port/port={{ (int) $hop['port_id'] }}" class="oh-muted" style="font-size:11.5px">Port graph &nearr;</a>
+                                    @endif
+                                </div>
+                                @if(!empty($hop['subtitle']))
+                                    <div class="oh-muted" style="font-size:12.5px;margin-top:3px">{{ $hop['subtitle'] }}</div>
+                                @endif
+                            </div>
+                        </div>
+                    @endforeach
+                </div>
+
+                {{-- Potential Bottlenecks & Anomalies --}}
+                @if(!empty($pathResult['bottlenecks']))
+                    <div style="margin-top:12px;display:flex;flex-direction:column;gap:8px">
+                        @foreach($pathResult['bottlenecks'] as $bn)
+                            @php
+                                $bCol = ($bn['severity'] ?? '') === 'critical' ? '#ef4444' : (($bn['severity'] ?? '') === 'info' ? '#3b82f6' : '#f59e0b');
+                                $bBg = ($bn['severity'] ?? '') === 'critical' ? 'rgba(239,68,68,.12)' : (($bn['severity'] ?? '') === 'info' ? 'rgba(59,130,246,.12)' : 'rgba(245,158,11,.12)');
+                            @endphp
+                            <div style="padding:10px 12px;border-radius:8px;border:1px solid {{ $bCol }};background:{{ $bBg }}">
+                                <div style="font-weight:700;color:{{ $bCol }};font-size:13px">{{ $bn['title'] }}</div>
+                                <div style="font-size:12.5px;margin-top:2px">{{ $bn['detail'] }}</div>
+                            </div>
+                        @endforeach
+                    </div>
+                @else
+                    <div class="text-success" style="margin-top:12px;font-size:12.5px">
+                        <i class="fa fa-check-circle"></i> No LACP degradation, STP blocks, high utilization, low optical RX, or interface errors detected along this path.
+                    </div>
+                @endif
+            </div>
         @endif
     @endif
 </div>

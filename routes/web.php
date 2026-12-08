@@ -51,11 +51,12 @@ Route::middleware(['web', 'auth'])->prefix('/plugin/ops-hub')->name('ops_hub.')-
         ->name('incidents.handover.resolve');
     Route::get('/incidents/handover/export', [IncidentsController::class, 'exportMarkdown'])->name('incidents.handover.export');
 
-    // 4. Operations — LAN Health, Deduplicated Event Timeline, Monitoring Infra & Endpoint Finder
+    // 4. Operations — LAN Health, Deduplicated Event Timeline, Monitoring Infra, Endpoint Finder & LAN Path Explorer
     Route::get('/operations', [OperationsController::class, 'index'])->name('operations.index');
     Route::get('/operations/lan-module/{module}', [OperationsController::class, 'lanModuleApi'])
         ->where('module', '[a-z]+')
         ->name('operations.lan_module');
+    Route::get('/operations/lan-path', [OperationsController::class, 'traceLanPathApi'])->name('operations.lan_path');
     Route::get('/endpoint-finder', [OperationsController::class, 'findEndpointApi'])->name('endpoint.find');
 
     // 5. Integrations — Integration Health 2.0 & Tool Catalog / Settings
