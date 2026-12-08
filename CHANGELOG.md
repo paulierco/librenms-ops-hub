@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.5.0 (2026-12-08)
+
+- **P1 — Uncapped LAN Findings Totals & Drill-Down Pagination (`LanOperationsService` + `/operations/lan-module/{module}`):**
+  - Every LAN Health module now returns `{total, returned, has_more, page, per_page, items}` so KPI cards and Overview counters always report the **real uncapped total** (e.g., 350 flapping interfaces instead of capping at 40), with server-backed Prev/Next drill-down pagination.
+- **P1 — Multi-Signal Topology-Aware Incident Correlation (`IncidentCorrelator`):**
+  - Replaced naïve `loc:ID` site-level alert grouping with Union-Find multi-signal correlation using **time proximity**, **alert category** (`availability`, `optical_physical`, `power_hardware`, `security_nac`, `routing_wan`, `performance`), **device dependencies** (`device_relationships`), **LLDP/CDP adjacency** (`links`), **common stack/chassis prefix**, and **shared-infrastructure bursts**.
+  - Simultaneous unrelated events at the same site (e.g. access switch power loss + optical RX degradation + RADIUS/NAC failures) now stay cleanly separated into distinct incidents with explainable `correlation_reasons`.
+- **P0 — Independent Incident Identity & Full 7-State Lifecycle (`ops_hub_incidents` migration):**
+  - New `ops_hub_incidents` table stores independent auto-increment incident IDs (`INC-000001`), `fingerprint`, `location_id`, `first_occurrence_at`, `last_occurrence_at`, `acknowledged_by`, `assigned_engineer`, `servicenow_ticket`, `related_alert_ids`, append-only `investigation_history`, `resolved_at`, `archived_at`, and `reopened_count` / `reopened_at`.
+  - Full 7-state lifecycle: `New` → `Acknowledged` → `Investigating` → `Mitigated` → `Monitoring recovery` (can loop back to `Investigating`) → `Resolved` → `Archived` (plus explicit `Reopen`).
+  - Closed (`resolved` / `archived`) incidents NEVER bleed state or ownership into unrelated future outages at the same site, and updates never overwrite `created_at` or `first_occurrence_at`.
+
 ## v0.4.0 (2026-12-08)
 
 - **P0 — Unified Canonical Site Health Scoring across ALL Views (`SiteAggregatorService::evaluateCanonicalSite`):**

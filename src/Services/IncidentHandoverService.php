@@ -9,14 +9,20 @@ use Illuminate\Support\Facades\Schema;
 use Throwable;
 
 /**
- * Topology-Aware Alert Correlation, Honest Incident Lifecycle & Global Shift Handover.
+ * Multi-Signal Topology-Aware Alert Correlation, Independent Incident Identity,
+ * 7-State Incident Lifecycle & Global Follow-the-Sun Shift Handover.
  *
- * P0 Data Correctness guarantees:
- *  - Incidents default to `new` (never hardcoded `investigating`) until acknowledged by an operator.
- *  - Escalations from raw alert severity include an explicit `escalation_reason`.
- *  - Single-device outages are labeled as `confirmed_symptom` with `probable_root_cause = null`
- *    (root cause unknown) rather than falsely claiming the symptom is the root cause.
- *  - Raw alerts are always preserved.
+ * Lifecycle states:
+ *   new -> acknowledged -> investigating -> mitigated -> monitoring_recovery -> resolved -> archived
+ *                                 ^                            |
+ *                                 +---- (recurrence loop) -----+
+ *   (resolved can also be explicitly reopened back to investigating with reopened_count++)
+ *
+ * Guarantees:
+ *  - Independent auto-increment incident ID (`INC-000001`), never tied to `loc:ID`.
+ *  - Resolved / archived incidents are NEVER inherited by unrelated future outages at the same site.
+ *  - `created_at` and `first_occurrence_at` are set once on creation and never overwritten on update.
+ *  - Multi-signal topology correlation keeps unrelated same-site failures separated.
  */
 final class IncidentHandoverService
 {
@@ -26,6 +32,46 @@ final class IncidentHandoverService
         'APAC -> EMEA',
     ];
 
+    public const STATE_NEW = 'new';
+    public const STATE_ACKNOWLEDGED = 'acknowledged';
+    public const STATE_INVESTIGATING = 'investigating';
+    public const STATE_MITIGATED = 'mitigated';
+    public const STATE_MONITORING_RECOVERY = 'monitoring_recovery';
+    public const STATE_RESOLVED = 'resolved';
+    public const STATE_ARCHIVED = 'archived';
+
+    /** @var array<int, string> */
+    public const VALID_STATES = [
+        self::STATE_NEW,
+        self::STATE_ACKNOWLEDGED,
+        self::STATE_INVESTIGATING,
+        self::STATE_MITIGATED,
+        self::STATE_MONITORING_RECOVERY,
+        self::STATE_RESOLVED,
+        self::STATE_ARCHIVED,
+    ];
+
+    /** @var array<int, string> */
+    public const CLOSED_STATES = [
+        self::STATE_RESOLVED,
+        self::STATE_ARCHIVED,
+    ];
+
+    /**
+     * Allowed forward/recovery transitions per state (enforcing the 7-state lifecycle).
+     *
+     * @var array<string, array<int, string>>
+     */
+    public const ALLOWED_TRANSITIONS = [
+        self::STATE_NEW => [self::STATE_ACKNOWLEDGED, self::STATE_INVESTIGATING, self::STATE_RESOLVED],
+        self::STATE_ACKNOWLEDGED => [self::STATE_INVESTIGATING, self::STATE_MITIGATED, self::STATE_RESOLVED],
+        self::STATE_INVESTIGATING => [self::STATE_MITIGATED, self::STATE_MONITORING_RECOVERY, self::STATE_RESOLVED],
+        self::STATE_MITIGATED => [self::STATE_MONITORING_RECOVERY, self::STATE_INVESTIGATING, self::STATE_RESOLVED],
+        self::STATE_MONITORING_RECOVERY => [self::STATE_RESOLVED, self::STATE_INVESTIGATING],
+        self::STATE_RESOLVED => [self::STATE_ARCHIVED, self::STATE_INVESTIGATING],
+        self::STATE_ARCHIVED => [],
+    ];
+
     /**
      * @param array<int, int>|null $allowedLocationIds
      * @return array{
@@ -33,14 +79,18 @@ final class IncidentHandoverService
      *   correlated_count: int,
      *   critical_count: int,
      *   new_count: int,
+     *   acknowledged_count: int,
      *   investigating_count: int,
-     *   incidents: array<int, array<string, mixed>>
+     *   mitigated_count: int,
+     *   monitoring_recovery_count: int,
+     *   incidents: array<int, array<string, mixed>>,
+     *   recent_closed: array<int, array<string, mixed>>
      * }
      */
     public function getCorrelatedIncidents(?array $allowedLocationIds = null): array
     {
         if ($allowedLocationIds === []) {
-            return ['raw_alert_count' => 0, 'correlated_count' => 0, 'critical_count' => 0, 'new_count' => 0, 'investigating_count' => 0, 'incidents' => []];
+            return $this->emptyCorrelatedResult();
         }
 
         try {
@@ -73,203 +123,436 @@ final class IncidentHandoverService
                 'r.severity',
             ])->map(static fn ($r): array => (array) $r)->all();
 
-            return self::correlateAlerts($raw, null, $this->loadIncidentStates());
+            $deviceIds = array_values(array_unique(array_filter(array_map(static fn (array $r): int => (int) ($r['device_id'] ?? 0), $raw))));
+            $topology = $this->loadTopologyForDevices($deviceIds);
+
+            $openPersisted = $this->loadOpenIncidents($allowedLocationIds);
+            $correlated = self::correlateAlerts($raw, null, $openPersisted, $topology);
+
+            // Sync active clusters with independent persistent incident rows (without inheriting closed outages!)
+            $correlated['incidents'] = $this->syncActiveIncidents($correlated['incidents']);
+            $correlated['recent_closed'] = $this->listRecentClosedIncidents($allowedLocationIds, 15);
+
+            return $correlated;
         } catch (Throwable) {
-            return ['raw_alert_count' => 0, 'correlated_count' => 0, 'critical_count' => 0, 'new_count' => 0, 'investigating_count' => 0, 'incidents' => []];
+            return $this->emptyCorrelatedResult();
         }
     }
 
     /**
-     * Pure deterministic alert correlation grouping (directly unit-testable).
+     * Pure deterministic multi-signal alert correlation + lifecycle binding (directly unit-testable).
      *
      * @param array<int, array<string, mixed>> $rawAlerts
-     * @param array<string, array{state:string, owner:?string, notes:?string}> $persistedStates
-     * @return array{
-     *   raw_alert_count: int,
-     *   correlated_count: int,
-     *   critical_count: int,
-     *   new_count: int,
-     *   investigating_count: int,
-     *   incidents: array<int, array<string, mixed>>
-     * }
+     * @param array<int|string, array<string, mixed>> $openPersistedIncidents Only OPEN persisted incidents (closed ones are ignored).
+     * @param array{parents_by_child?:array<int, array<int, int>>, lldp_neighbors?:array<int, array<int, int>>} $topology
+     * @return array<string, mixed>
      */
-    public static function correlateAlerts(array $rawAlerts, ?int $now = null, array $persistedStates = []): array
-    {
+    public static function correlateAlerts(
+        array $rawAlerts,
+        ?int $now = null,
+        array $openPersistedIncidents = [],
+        array $topology = [],
+    ): array {
         $tsNow = $now ?? time();
-        $groups = [];
+        $clusters = IncidentCorrelator::cluster($rawAlerts, $topology);
 
-        foreach ($rawAlerts as $a) {
-            $locId = (int) ($a['location_id'] ?? 0);
-            $site = trim((string) ($a['site_name'] ?? '')) ?: 'Unassigned Site';
-            $key = $locId > 0 ? 'loc:'.$locId : 'site:'.$site;
-
-            if (! isset($groups[$key])) {
-                $groups[$key] = [
-                    'incident_key' => $key,
-                    'incident_id' => 'INC-'.str_pad((string) ($locId > 0 ? $locId : abs(crc32($site)) % 9000 + 1000), 4, '0', STR_PAD_LEFT),
-                    'location_id' => $locId,
-                    'site_name' => $site,
-                    'raw_max_severity' => 'warning',
-                    'severity' => 'warning',
-                    'escalation_reason' => null,
-                    'started_at' => (string) ($a['timestamp'] ?? ''),
-                    'raw_alerts' => [],
-                    'devices' => [],
-                    'down_devices' => [],
-                ];
+        // Index open persisted incidents by fingerprint (ignore any resolved/archived record!)
+        $openByFingerprint = [];
+        $openByAlertId = [];
+        foreach ($openPersistedIncidents as $key => $rec) {
+            if (! is_array($rec)) {
+                continue;
             }
-
-            $groups[$key]['raw_alerts'][] = $a;
-            $devId = (int) ($a['device_id'] ?? 0);
-            $hostname = (string) ($a['hostname'] ?? '');
-            $rawSev = strtolower((string) ($a['severity'] ?? 'warning'));
-            $isDown = ((int) ($a['device_status'] ?? 1)) === 0;
-
-            if ($rawSev === 'critical') {
-                $groups[$key]['raw_max_severity'] = 'critical';
-                $groups[$key]['severity'] = 'critical';
-            } elseif ($isDown && $groups[$key]['severity'] !== 'critical') {
-                $groups[$key]['severity'] = 'critical';
-                $groups[$key]['escalation_reason'] = 'Escalated to Critical: monitored device unreachable (raw alert severity: '.$rawSev.')';
+            $st = strtolower((string) ($rec['state'] ?? self::STATE_NEW));
+            if (in_array($st, self::CLOSED_STATES, true)) {
+                continue; // Closed incidents NEVER bleed into new outages!
             }
-
-            if ($devId > 0) {
-                $groups[$key]['devices'][$devId] = [
-                    'device_id' => $devId,
-                    'hostname' => $hostname,
-                    'status' => (int) ($a['device_status'] ?? 1),
-                    'type' => (string) ($a['device_type'] ?? ''),
-                ];
-                if ($isDown) {
-                    $groups[$key]['down_devices'][$devId] = $hostname;
-                }
+            $fp = (string) ($rec['fingerprint'] ?? (is_string($key) ? $key : ''));
+            if ($fp !== '') {
+                $openByFingerprint[$fp] = $rec;
+            }
+            foreach ((array) ($rec['related_alert_ids'] ?? []) as $aid) {
+                $openByAlertId[(int) $aid] = $rec;
             }
         }
 
         $incidents = [];
         $critCount = 0;
-        $newCount = 0;
-        $invCount = 0;
+        $counts = [
+            self::STATE_NEW => 0,
+            self::STATE_ACKNOWLEDGED => 0,
+            self::STATE_INVESTIGATING => 0,
+            self::STATE_MITIGATED => 0,
+            self::STATE_MONITORING_RECOVERY => 0,
+        ];
 
-        foreach ($groups as $g) {
-            $deviceCount = count($g['devices']);
-            $downCount = count($g['down_devices']);
-            $rawCount = count($g['raw_alerts']);
-            $startedTs = $g['started_at'] !== '' ? strtotime($g['started_at']) : false;
-            $durationMin = $startedTs !== false ? max(1, (int) floor(($tsNow - $startedTs) / 60)) : 0;
+        foreach ($clusters as $idx => $cl) {
+            $alerts = $cl['raw_alerts'];
+            $rawCount = count($alerts);
+            $locId = (int) $cl['location_id'];
+            $site = (string) $cl['site_name'];
+            $category = (string) $cl['category'];
+            $fingerprint = (string) $cl['fingerprint'];
 
-            $firstRule = (string) ($g['raw_alerts'][0]['rule_name'] ?? 'Active Alert');
-            $firstDownHost = $downCount > 0 ? (string) reset($g['down_devices']) : null;
+            $devices = [];
+            $downDevices = [];
+            $alertIds = [];
+            $rawMaxSev = 'warning';
+            $severity = 'warning';
+            $escalationReason = null;
+            $firstTs = null;
+            $lastTs = null;
+            $firstAt = '';
+            $lastAt = '';
+
+            foreach ($alerts as $a) {
+                $aid = (int) ($a['alert_id'] ?? 0);
+                if ($aid > 0) {
+                    $alertIds[] = $aid;
+                }
+                $tsStr = (string) ($a['timestamp'] ?? '');
+                $ts = $tsStr !== '' ? strtotime($tsStr) : false;
+                if ($ts !== false) {
+                    if ($firstTs === null || $ts < $firstTs) {
+                        $firstTs = $ts;
+                        $firstAt = $tsStr;
+                    }
+                    if ($lastTs === null || $ts > $lastTs) {
+                        $lastTs = $ts;
+                        $lastAt = $tsStr;
+                    }
+                }
+
+                $devId = (int) ($a['device_id'] ?? 0);
+                $hostname = (string) ($a['hostname'] ?? '');
+                $rawSev = strtolower((string) ($a['severity'] ?? 'warning'));
+                $isDown = ((int) ($a['device_status'] ?? 1)) === 0;
+
+                if ($rawSev === 'critical') {
+                    $rawMaxSev = 'critical';
+                    $severity = 'critical';
+                } elseif ($isDown && $severity !== 'critical') {
+                    $severity = 'critical';
+                    $escalationReason = 'Escalated to Critical: monitored device unreachable (raw alert severity: '.$rawSev.')';
+                }
+
+                if ($devId > 0) {
+                    $devices[$devId] = [
+                        'device_id' => $devId,
+                        'hostname' => $hostname,
+                        'status' => (int) ($a['device_status'] ?? 1),
+                        'type' => (string) ($a['device_type'] ?? ''),
+                    ];
+                    if ($isDown) {
+                        $downDevices[$devId] = $hostname;
+                    }
+                }
+            }
+
+            $deviceCount = count($devices);
+            $downCount = count($downDevices);
+            $firstRule = (string) ($alerts[0]['rule_name'] ?? 'Active Alert');
+            $firstDownHost = $downCount > 0 ? (string) reset($downDevices) : null;
+            $rootHost = $cl['root_hostname'];
 
             $title = $firstDownHost !== null
-                ? ($downCount > 1 ? "Multiple devices unreachable ({$downCount}) — {$g['site_name']}" : "{$firstDownHost} unreachable — {$g['site_name']}")
-                : "{$firstRule} — {$g['site_name']}";
+                ? ($downCount > 1
+                    ? ($rootHost ? "{$rootHost} + ".($downCount - 1)." downstream unreachable — {$site}" : "Multiple devices unreachable ({$downCount}) — {$site}")
+                    : "{$firstDownHost} unreachable — {$site}")
+                : "{$firstRule} — {$site}";
 
-            // Honest symptom vs probable root cause distinction
-            if ($downCount > 1) {
-                $confirmedSymptom = "{$downCount} monitored devices unreachable across {$g['site_name']}.";
+            if ($rootHost !== null && $downCount > 1) {
+                $confirmedSymptom = "{$downCount} monitored devices unreachable across {$site}.";
+                $probableCause = "Upstream dependency {$rootHost} is impacted; ".($downCount - 1).' downstream device(s) affected ('.implode(', ', $cl['correlation_reasons']).').';
+            } elseif ($downCount > 1) {
+                $confirmedSymptom = "{$downCount} monitored devices unreachable across {$site}.";
                 $probableCause = "Possible common upstream switch, uplink, or power outage (earliest affected: {$firstDownHost}).";
             } elseif ($firstDownHost !== null) {
                 $confirmedSymptom = "Device {$firstDownHost} is unreachable.";
-                $probableCause = null; // Root cause unknown without upstream/syslog evidence
+                $probableCause = null;
             } else {
                 $confirmedSymptom = "{$rawCount} alert(s) active on {$deviceCount} device(s): {$firstRule}.";
-                $probableCause = null;
+                $probableCause = $deviceCount > 1 && $cl['correlation_reasons'] !== []
+                    ? 'Correlated across '.$deviceCount.' devices via '.implode(', ', $cl['correlation_reasons']).'.'
+                    : null;
             }
 
-            $persisted = $persistedStates[$g['incident_key']] ?? null;
-            $state = $persisted ? (string) ($persisted['state'] ?? 'new') : 'new';
-            $owner = $persisted ? ($persisted['owner'] ?? null) : null;
+            // Match ONLY an existing OPEN incident by fingerprint or overlapping active alert_id
+            $persisted = $openByFingerprint[$fingerprint] ?? null;
+            if ($persisted === null) {
+                foreach ($alertIds as $aid) {
+                    if (isset($openByAlertId[$aid])) {
+                        $persisted = $openByAlertId[$aid];
+                        break;
+                    }
+                }
+            }
 
-            if ($state === 'investigating') {
-                $invCount++;
-            } else {
-                $newCount++;
+            $dbId = $persisted !== null && ! empty($persisted['id']) ? (int) $persisted['id'] : null;
+            $state = $persisted !== null ? self::normalizeState((string) ($persisted['state'] ?? self::STATE_NEW)) : self::STATE_NEW;
+            if (in_array($state, self::CLOSED_STATES, true)) {
+                $state = self::STATE_NEW;
+                $persisted = null;
+                $dbId = null;
+            }
+
+            $owner = $persisted ? ($persisted['assigned_engineer'] ?? $persisted['owner'] ?? null) : null;
+            $ackBy = $persisted ? ($persisted['acknowledged_by'] ?? null) : null;
+            $ackAt = $persisted ? ($persisted['acknowledged_at'] ?? null) : null;
+            $snowTicket = $persisted ? ($persisted['servicenow_ticket'] ?? null) : null;
+            $reopenedCount = $persisted ? (int) ($persisted['reopened_count'] ?? 0) : 0;
+            $reopenedAt = $persisted ? ($persisted['reopened_at'] ?? null) : null;
+            $history = $persisted && is_array($persisted['investigation_history'] ?? null) ? $persisted['investigation_history'] : [];
+
+            $effectiveFirstAt = ($persisted && ! empty($persisted['first_occurrence_at']))
+                ? (string) $persisted['first_occurrence_at']
+                : ($firstAt ?: gmdate('Y-m-d H:i:s', $tsNow));
+            $effectiveLastAt = $lastAt ?: gmdate('Y-m-d H:i:s', $tsNow);
+            $effectiveStartTs = strtotime($effectiveFirstAt);
+            $durationMin = $effectiveStartTs !== false ? max(1, (int) floor(($tsNow - $effectiveStartTs) / 60)) : 0;
+
+            if (isset($counts[$state])) {
+                $counts[$state]++;
+            }
+            if ($severity === 'critical') {
+                $critCount++;
             }
 
             $timeline = [];
-            foreach (array_slice($g['raw_alerts'], 0, 6) as $ev) {
+            foreach (array_slice($alerts, 0, 6) as $ev) {
                 $timeline[] = [
                     'time' => (string) ($ev['timestamp'] ?? ''),
                     'source' => 'LibreNMS',
                     'message' => ((string) ($ev['hostname'] ?? '')).': '.((string) ($ev['rule_name'] ?? 'Alert')),
                 ];
             }
-            if ($rawCount > 1) {
+            if ($rawCount > 1 && $cl['correlation_reasons'] !== []) {
                 $timeline[] = [
                     'time' => gmdate('Y-m-d H:i:s', $tsNow),
-                    'source' => 'Ops Hub',
-                    'message' => "{$rawCount} raw alerts grouped into 1 site incident.",
+                    'source' => 'Correlator',
+                    'message' => sprintf('%d raw alerts correlated (%s).', $rawCount, implode('; ', $cl['correlation_reasons'])),
+                ];
+            }
+            foreach (array_slice($history, -5) as $h) {
+                $timeline[] = [
+                    'time' => (string) ($h['at'] ?? ''),
+                    'source' => (string) ($h['actor'] ?? 'Operator'),
+                    'message' => trim(((string) ($h['action'] ?? 'Updated')).(! empty($h['note']) ? ': '.$h['note'] : '')),
                 ];
             }
 
-            if ($g['severity'] === 'critical') {
-                $critCount++;
-            }
+            $incidentCode = $dbId !== null
+                ? self::formatIncidentId($dbId)
+                : 'INC-'.strtoupper(substr(md5($fingerprint.'|'.$idx), 0, 6));
 
             $incidents[] = [
-                'incident_key' => $g['incident_key'],
-                'incident_id' => $g['incident_id'],
-                'location_id' => $g['location_id'],
-                'site_name' => $g['site_name'],
+                'id' => $dbId,
+                'incident_id' => $incidentCode,
+                'incident_key' => $fingerprint,
+                'fingerprint' => $fingerprint,
+                'location_id' => $locId,
+                'site_name' => $site,
+                'category' => $category,
+                'category_label' => self::categoryLabel($category),
+                'correlation_reasons' => $cl['correlation_reasons'],
                 'title' => $title,
-                'severity' => $g['severity'],
-                'raw_max_severity' => $g['raw_max_severity'],
-                'escalation_reason' => $g['escalation_reason'],
+                'severity' => $severity,
+                'raw_max_severity' => $rawMaxSev,
+                'escalation_reason' => $escalationReason,
                 'status' => $state,
+                'allowed_transitions' => self::ALLOWED_TRANSITIONS[$state] ?? [],
+                'acknowledged_by' => $ackBy,
+                'acknowledged_at' => $ackAt,
                 'owner' => $owner,
+                'assigned_engineer' => $owner,
+                'servicenow_ticket' => $snowTicket,
+                'reopened_count' => $reopenedCount,
+                'reopened_at' => $reopenedAt,
+                'resolved_at' => null,
+                'first_occurrence_at' => $effectiveFirstAt,
+                'last_occurrence_at' => $effectiveLastAt,
+                'started_at' => $effectiveFirstAt,
                 'raw_alert_count' => $rawCount,
+                'related_alert_ids' => $alertIds,
                 'device_count' => $deviceCount,
                 'duration_minutes' => $durationMin,
                 'duration_human' => self::formatDuration($durationMin),
-                'started_at' => $g['started_at'],
                 'confirmed_symptom' => $confirmedSymptom,
                 'probable_root_cause' => $probableCause,
-                'devices' => array_values($g['devices']),
+                'devices' => array_values($devices),
                 'timeline' => $timeline,
-                'raw_alerts' => $g['raw_alerts'],
+                'investigation_history' => $history,
+                'raw_alerts' => $alerts,
             ];
         }
 
         usort($incidents, static fn (array $a, array $b): int => ($b['severity'] === 'critical' ? 1 : 0) <=> ($a['severity'] === 'critical' ? 1 : 0)
-            ?: $b['raw_alert_count'] <=> $a['raw_alert_count']);
+            ?: $b['raw_alert_count'] <=> $a['raw_alert_count']
+            ?: strcmp($a['site_name'], $b['site_name']));
 
         return [
             'raw_alert_count' => count($rawAlerts),
             'correlated_count' => count($incidents),
             'critical_count' => $critCount,
-            'new_count' => $newCount,
-            'investigating_count' => $invCount,
+            'new_count' => $counts[self::STATE_NEW],
+            'acknowledged_count' => $counts[self::STATE_ACKNOWLEDGED],
+            'investigating_count' => $counts[self::STATE_INVESTIGATING],
+            'mitigated_count' => $counts[self::STATE_MITIGATED],
+            'monitoring_recovery_count' => $counts[self::STATE_MONITORING_RECOVERY],
             'incidents' => $incidents,
+            'recent_closed' => [],
         ];
     }
 
     /**
-     * Update an incident's lifecycle state (`new` | `investigating` | `mitigated`) & owner.
+     * Transition an independent incident by its numeric DB `id` (or fingerprint fallback),
+     * preserving `created_at` & `first_occurrence_at` and appending to `investigation_history`.
+     */
+    public function transitionIncident(
+        ?int $incidentDbId,
+        string $fingerprint,
+        string $targetState,
+        string $actor,
+        ?string $assignedEngineer = null,
+        ?string $servicenowTicket = null,
+        ?string $note = null,
+    ): bool {
+        $nextState = self::normalizeState($targetState);
+        $now = gmdate('Y-m-d H:i:s');
+        $cleanActor = mb_substr(trim($actor) ?: 'operator', 0, 120);
+        $cleanOwner = $assignedEngineer !== null && trim($assignedEngineer) !== ''
+            ? mb_substr(trim($assignedEngineer), 0, 120)
+            : null;
+        $cleanSnow = $servicenowTicket !== null && trim($servicenowTicket) !== ''
+            ? mb_substr(trim($servicenowTicket), 0, 64)
+            : null;
+        $cleanNote = $note !== null && trim($note) !== ''
+            ? mb_substr(trim($note), 0, 1000)
+            : null;
+
+        if ($this->hasIncidentsTable()) {
+            $row = null;
+            if ($incidentDbId !== null && $incidentDbId > 0) {
+                $row = DB::table('ops_hub_incidents')->where('id', $incidentDbId)->first();
+            }
+            if ($row === null && $fingerprint !== '') {
+                $row = DB::table('ops_hub_incidents')
+                    ->where('fingerprint', $fingerprint)
+                    ->whereNotIn('state', self::CLOSED_STATES)
+                    ->orderByDesc('id')
+                    ->first();
+            }
+
+            if ($row === null) {
+                return false;
+            }
+
+            $fromState = self::normalizeState((string) ($row->state ?? self::STATE_NEW));
+            if ($fromState !== $nextState && ! in_array($nextState, self::ALLOWED_TRANSITIONS[$fromState] ?? [], true)) {
+                return false;
+            }
+
+            $history = is_string($row->investigation_history_json)
+                ? (json_decode($row->investigation_history_json, true) ?: [])
+                : [];
+            $isReopen = $fromState === self::STATE_RESOLVED && $nextState === self::STATE_INVESTIGATING;
+
+            $actionLabel = $isReopen
+                ? 'Reopened incident (resolved -> investigating)'
+                : ($fromState !== $nextState
+                    ? sprintf('State %s -> %s', self::stateLabel($fromState), self::stateLabel($nextState))
+                    : 'Updated incident metadata');
+
+            $history[] = [
+                'at' => $now,
+                'actor' => $cleanActor,
+                'action' => $actionLabel,
+                'from_state' => $fromState,
+                'to_state' => $nextState,
+                'note' => $cleanNote,
+            ];
+
+            // NEVER overwrite `created_at` or `first_occurrence_at`!
+            $update = [
+                'state' => $nextState,
+                'investigation_history_json' => json_encode(array_slice($history, -50), JSON_UNESCAPED_SLASHES),
+                'updated_at' => $now,
+            ];
+
+            if ($cleanOwner !== null) {
+                $update['assigned_engineer'] = $cleanOwner;
+            } elseif (in_array($nextState, [self::STATE_ACKNOWLEDGED, self::STATE_INVESTIGATING], true) && empty($row->assigned_engineer)) {
+                $update['assigned_engineer'] = $cleanActor;
+            }
+
+            if ($cleanSnow !== null) {
+                $update['servicenow_ticket'] = $cleanSnow;
+            }
+
+            if (in_array($nextState, [self::STATE_ACKNOWLEDGED, self::STATE_INVESTIGATING], true) && empty($row->acknowledged_by)) {
+                $update['acknowledged_by'] = $cleanActor;
+                $update['acknowledged_at'] = $now;
+            }
+
+            if ($nextState === self::STATE_RESOLVED) {
+                $update['resolved_at'] = $now;
+            } elseif ($nextState === self::STATE_ARCHIVED) {
+                $update['archived_at'] = $now;
+                if (empty($row->resolved_at)) {
+                    $update['resolved_at'] = $now;
+                }
+            } elseif ($isReopen) {
+                $update['reopened_count'] = ((int) ($row->reopened_count ?? 0)) + 1;
+                $update['reopened_at'] = $now;
+                $update['resolved_at'] = null;
+            }
+
+            DB::table('ops_hub_incidents')->where('id', (int) $row->id)->update($update);
+
+            return true;
+        }
+
+        // JSON file fallback (when migration 000006 has not been run yet)
+        return $this->transitionIncidentInJson($incidentDbId, $fingerprint, $nextState, $cleanActor, $cleanOwner, $cleanSnow, $cleanNote, $now);
+    }
+
+    /**
+     * Backward-compatible shim for callers using the v0.3 signature.
      */
     public function updateIncidentState(string $incidentKey, string $state, ?string $owner = null): void
     {
-        $validState = in_array($state, ['new', 'investigating', 'mitigated'], true) ? $state : 'investigating';
-        $now = gmdate('Y-m-d H:i:s');
+        $this->transitionIncident(null, $incidentKey, $state, $owner ?: 'operator', $owner);
+    }
 
-        if ($this->hasIncidentStateTable()) {
-            DB::table('ops_hub_incident_states')->updateOrInsert(
-                ['incident_key' => mb_substr($incidentKey, 0, 96)],
-                [
-                    'state' => $validState,
-                    'owner' => $owner !== null ? mb_substr(trim($owner), 0, 120) : null,
-                    'updated_at' => $now,
-                    'created_at' => $now,
-                ]
-            );
+    /** @param array<int, int>|null $allowedLocationIds @return array<int, array<string, mixed>> */
+    public function listRecentClosedIncidents(?array $allowedLocationIds = null, int $limit = 15): array
+    {
+        if (! $this->hasIncidentsTable()) {
+            $all = $this->readJsonIncidents();
+            $closed = array_values(array_filter($all, static function (array $r) use ($allowedLocationIds): bool {
+                if (! in_array($r['state'] ?? '', self::CLOSED_STATES, true)) {
+                    return false;
+                }
 
-            return;
+                return $allowedLocationIds === null || in_array((int) ($r['location_id'] ?? 0), $allowedLocationIds, true);
+            }));
+
+            return array_slice($closed, 0, $limit);
         }
 
-        $path = (new SnapshotStore())->storageDirectory().'/incident_states.json';
-        $all = is_file($path) ? (json_decode((string) @file_get_contents($path), true) ?: []) : [];
-        $all[$incidentKey] = ['state' => $validState, 'owner' => $owner, 'notes' => null];
-        file_put_contents($path, json_encode($all, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) ?: '{}');
+        try {
+            $q = DB::table('ops_hub_incidents')
+                ->whereIn('state', self::CLOSED_STATES)
+                ->orderByDesc('updated_at')
+                ->limit($limit);
+            if ($allowedLocationIds !== null) {
+                $q->whereIn('location_id', $allowedLocationIds);
+            }
+
+            return $q->get()->map(fn ($r): array => $this->hydrateRow((array) $r))->all();
+        } catch (Throwable) {
+            return [];
+        }
     }
 
     /** @return array<int, array<string, mixed>> */
@@ -394,7 +677,16 @@ final class IncidentHandoverService
             '',
             '## Operational Summary',
             sprintf('- **Critical incidents:** %d', (int) ($incidentsData['critical_count'] ?? 0)),
-            sprintf('- **Total correlated incidents:** %d (from %d raw alerts; %d new, %d investigating)', (int) ($incidentsData['correlated_count'] ?? 0), (int) ($incidentsData['raw_alert_count'] ?? 0), (int) ($incidentsData['new_count'] ?? 0), (int) ($incidentsData['investigating_count'] ?? 0)),
+            sprintf(
+                '- **Total correlated incidents:** %d (from %d raw alerts; %d new, %d ack, %d investigating, %d mitigated, %d monitoring)',
+                (int) ($incidentsData['correlated_count'] ?? 0),
+                (int) ($incidentsData['raw_alert_count'] ?? 0),
+                (int) ($incidentsData['new_count'] ?? 0),
+                (int) ($incidentsData['acknowledged_count'] ?? 0),
+                (int) ($incidentsData['investigating_count'] ?? 0),
+                (int) ($incidentsData['mitigated_count'] ?? 0),
+                (int) ($incidentsData['monitoring_recovery_count'] ?? 0),
+            ),
             sprintf('- **Active maintenance windows:** %d', count($maint)),
             '',
             '## Active Incidents',
@@ -406,12 +698,16 @@ final class IncidentHandoverService
         } else {
             foreach (array_slice($incs, 0, 15) as $inc) {
                 $detail = (string) ($inc['probable_root_cause'] ?: $inc['confirmed_symptom'] ?? '');
+                $snow = ! empty($inc['servicenow_ticket']) ? ' · Ticket '.$inc['servicenow_ticket'] : '';
+                $owner = ! empty($inc['assigned_engineer']) ? ' · Owner '.$inc['assigned_engineer'] : '';
                 $lines[] = sprintf(
-                    '- **[%s | %s] %s** (%s, %d alerts, %s) — %s',
+                    '- **[%s | %s] %s** (%s%s%s, %d alerts, %s) — %s',
                     strtoupper((string) ($inc['severity'] ?? 'warn')),
-                    strtoupper((string) ($inc['status'] ?? 'new')),
+                    strtoupper(self::stateLabel((string) ($inc['status'] ?? 'new'))),
                     (string) ($inc['title'] ?? ''),
                     (string) ($inc['incident_id'] ?? ''),
+                    $owner,
+                    $snow,
                     (int) ($inc['raw_alert_count'] ?? 0),
                     (string) ($inc['duration_human'] ?? ''),
                     $detail
@@ -458,33 +754,373 @@ final class IncidentHandoverService
         return $remH > 0 ? "{$days}d {$remH}h" : "{$days}d";
     }
 
-    /** @return array<string, array{state:string, owner:?string, notes:?string}> */
-    private function loadIncidentStates(): array
+    public static function formatIncidentId(int $id): string
     {
-        if ($this->hasIncidentStateTable()) {
+        return 'INC-'.str_pad((string) $id, 6, '0', STR_PAD_LEFT);
+    }
+
+    public static function normalizeState(string $state): string
+    {
+        $s = strtolower(trim($state));
+
+        return in_array($s, self::VALID_STATES, true) ? $s : self::STATE_NEW;
+    }
+
+    public static function stateLabel(string $state): string
+    {
+        return match ($state) {
+            self::STATE_NEW => 'New',
+            self::STATE_ACKNOWLEDGED => 'Acknowledged',
+            self::STATE_INVESTIGATING => 'Investigating',
+            self::STATE_MITIGATED => 'Mitigated',
+            self::STATE_MONITORING_RECOVERY => 'Monitoring recovery',
+            self::STATE_RESOLVED => 'Resolved',
+            self::STATE_ARCHIVED => 'Archived',
+            default => ucfirst($state),
+        };
+    }
+
+    public static function categoryLabel(string $cat): string
+    {
+        return match ($cat) {
+            'availability' => 'Availability',
+            'optical_physical' => 'Optical / Physical',
+            'power_hardware' => 'Power / Hardware',
+            'security_nac' => 'Security / NAC',
+            'routing_wan' => 'Routing / WAN',
+            'performance' => 'Performance',
+            default => 'General',
+        };
+    }
+
+    /**
+     * Load device_relationships + LLDP/CDP links for active alerted devices (2 fast queries).
+     *
+     * @param array<int, int> $deviceIds
+     * @return array{parents_by_child:array<int, array<int, int>>, lldp_neighbors:array<int, array<int, int>>}
+     */
+    private function loadTopologyForDevices(array $deviceIds): array
+    {
+        if ($deviceIds === []) {
+            return ['parents_by_child' => [], 'lldp_neighbors' => []];
+        }
+
+        $parentsByChild = [];
+        try {
+            if (Schema::hasTable('device_relationships')) {
+                $rows = DB::table('device_relationships')
+                    ->whereIn('child_device_id', $deviceIds)
+                    ->orWhereIn('parent_device_id', $deviceIds)
+                    ->get(['parent_device_id', 'child_device_id']);
+                foreach ($rows as $r) {
+                    $p = (int) $r->parent_device_id;
+                    $c = (int) $r->child_device_id;
+                    if ($p > 0 && $c > 0 && $p !== $c) {
+                        $parentsByChild[$c][] = $p;
+                    }
+                }
+            }
+        } catch (Throwable) {
+            // Non-fatal
+        }
+
+        $lldpNeighbors = [];
+        try {
+            if (Schema::hasTable('links')) {
+                $rows = DB::table('links')
+                    ->whereIn('local_device_id', $deviceIds)
+                    ->where('active', 1)
+                    ->where('remote_device_id', '>', 0)
+                    ->get(['local_device_id', 'remote_device_id']);
+                foreach ($rows as $r) {
+                    $a = (int) $r->local_device_id;
+                    $b = (int) $r->remote_device_id;
+                    if ($a > 0 && $b > 0 && $a !== $b) {
+                        $lldpNeighbors[$a][] = $b;
+                        $lldpNeighbors[$b][] = $a;
+                    }
+                }
+            }
+        } catch (Throwable) {
+            // Non-fatal
+        }
+
+        return ['parents_by_child' => $parentsByChild, 'lldp_neighbors' => $lldpNeighbors];
+    }
+
+    /**
+     * Upsert active correlated clusters into `ops_hub_incidents` without overwriting `created_at`
+     * or `first_occurrence_at`, and assigning independent auto-increment `INC-xxxxxx` IDs.
+     *
+     * @param array<int, array<string, mixed>> $incidents
+     * @return array<int, array<string, mixed>>
+     */
+    private function syncActiveIncidents(array $incidents): array
+    {
+        if ($incidents === []) {
+            return [];
+        }
+
+        $now = gmdate('Y-m-d H:i:s');
+
+        if ($this->hasIncidentsTable()) {
+            foreach ($incidents as &$inc) {
+                try {
+                    if ($inc['id'] !== null) {
+                        // Update ONLY mutable metadata — NEVER overwrite `created_at` or `first_occurrence_at`!
+                        DB::table('ops_hub_incidents')->where('id', (int) $inc['id'])->update([
+                            'title' => mb_substr((string) $inc['title'], 0, 255),
+                            'severity' => (string) $inc['severity'],
+                            'escalation_reason' => $inc['escalation_reason'] ? mb_substr((string) $inc['escalation_reason'], 0, 255) : null,
+                            'last_occurrence_at' => (string) $inc['last_occurrence_at'],
+                            'related_alert_ids_json' => json_encode($inc['related_alert_ids'] ?? [], JSON_UNESCAPED_SLASHES),
+                            'updated_at' => $now,
+                        ]);
+                    } else {
+                        $newId = (int) DB::table('ops_hub_incidents')->insertGetId([
+                            'fingerprint' => mb_substr((string) $inc['fingerprint'], 0, 128),
+                            'location_id' => (int) $inc['location_id'],
+                            'site_name' => mb_substr((string) $inc['site_name'], 0, 180),
+                            'category' => mb_substr((string) $inc['category'], 0, 32),
+                            'title' => mb_substr((string) $inc['title'], 0, 255),
+                            'severity' => (string) $inc['severity'],
+                            'escalation_reason' => $inc['escalation_reason'] ? mb_substr((string) $inc['escalation_reason'], 0, 255) : null,
+                            'state' => self::STATE_NEW,
+                            'first_occurrence_at' => (string) $inc['first_occurrence_at'],
+                            'last_occurrence_at' => (string) $inc['last_occurrence_at'],
+                            'related_alert_ids_json' => json_encode($inc['related_alert_ids'] ?? [], JSON_UNESCAPED_SLASHES),
+                            'investigation_history_json' => json_encode([[
+                                'at' => $now,
+                                'actor' => 'Ops Hub',
+                                'action' => 'Incident opened',
+                                'from_state' => null,
+                                'to_state' => self::STATE_NEW,
+                                'note' => null,
+                            ]], JSON_UNESCAPED_SLASHES),
+                            'created_at' => $now,
+                            'updated_at' => $now,
+                        ]);
+                        $inc['id'] = $newId;
+                        $inc['incident_id'] = self::formatIncidentId($newId);
+                    }
+                } catch (Throwable) {
+                    // Non-fatal
+                }
+            }
+            unset($inc);
+
+            return $incidents;
+        }
+
+        // JSON file fallback
+        $all = $this->readJsonIncidents();
+        $maxId = 0;
+        foreach ($all as $r) {
+            $maxId = max($maxId, (int) ($r['id'] ?? 0));
+        }
+
+        foreach ($incidents as &$inc) {
+            if ($inc['id'] !== null) {
+                foreach ($all as &$r) {
+                    if ((int) ($r['id'] ?? 0) === (int) $inc['id']) {
+                        $r['title'] = $inc['title'];
+                        $r['severity'] = $inc['severity'];
+                        $r['last_occurrence_at'] = $inc['last_occurrence_at'];
+                        $r['related_alert_ids'] = $inc['related_alert_ids'];
+                        $r['updated_at'] = $now;
+                        break;
+                    }
+                }
+                unset($r);
+            } else {
+                $maxId++;
+                $inc['id'] = $maxId;
+                $inc['incident_id'] = self::formatIncidentId($maxId);
+                $all[] = [
+                    'id' => $maxId,
+                    'fingerprint' => $inc['fingerprint'],
+                    'location_id' => $inc['location_id'],
+                    'site_name' => $inc['site_name'],
+                    'category' => $inc['category'],
+                    'title' => $inc['title'],
+                    'severity' => $inc['severity'],
+                    'state' => self::STATE_NEW,
+                    'first_occurrence_at' => $inc['first_occurrence_at'],
+                    'last_occurrence_at' => $inc['last_occurrence_at'],
+                    'acknowledged_by' => null,
+                    'acknowledged_at' => null,
+                    'assigned_engineer' => null,
+                    'servicenow_ticket' => null,
+                    'related_alert_ids' => $inc['related_alert_ids'],
+                    'investigation_history' => [['at' => $now, 'actor' => 'Ops Hub', 'action' => 'Incident opened', 'from_state' => null, 'to_state' => self::STATE_NEW, 'note' => null]],
+                    'resolved_at' => null,
+                    'archived_at' => null,
+                    'reopened_count' => 0,
+                    'reopened_at' => null,
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ];
+            }
+        }
+        unset($inc);
+        $this->writeJsonIncidents(array_slice($all, -200));
+
+        return $incidents;
+    }
+
+    /** @param array<int, int>|null $allowedLocationIds @return array<int, array<string, mixed>> */
+    private function loadOpenIncidents(?array $allowedLocationIds): array
+    {
+        if ($this->hasIncidentsTable()) {
             try {
-                $out = [];
-                foreach (DB::table('ops_hub_incident_states')->get() as $r) {
-                    $out[(string) $r->incident_key] = [
-                        'state' => (string) $r->state,
-                        'owner' => $r->owner !== null ? (string) $r->owner : null,
-                        'notes' => $r->notes !== null ? (string) $r->notes : null,
-                    ];
+                $q = DB::table('ops_hub_incidents')->whereNotIn('state', self::CLOSED_STATES);
+                if ($allowedLocationIds !== null) {
+                    $q->whereIn('location_id', $allowedLocationIds);
                 }
 
-                return $out;
+                return $q->get()->map(fn ($r): array => $this->hydrateRow((array) $r))->all();
             } catch (Throwable) {
-                // Fallback
+                return [];
             }
         }
 
-        $path = (new SnapshotStore())->storageDirectory().'/incident_states.json';
+        return array_values(array_filter(
+            $this->readJsonIncidents(),
+            static fn (array $r): bool => ! in_array($r['state'] ?? '', self::CLOSED_STATES, true)
+        ));
+    }
+
+    /** @param array<string, mixed> $r @return array<string, mixed> */
+    private function hydrateRow(array $r): array
+    {
+        $id = (int) ($r['id'] ?? 0);
+        $alerts = isset($r['related_alert_ids_json']) && is_string($r['related_alert_ids_json'])
+            ? (json_decode($r['related_alert_ids_json'], true) ?: [])
+            : ((array) ($r['related_alert_ids'] ?? []));
+        $hist = isset($r['investigation_history_json']) && is_string($r['investigation_history_json'])
+            ? (json_decode($r['investigation_history_json'], true) ?: [])
+            : ((array) ($r['investigation_history'] ?? []));
+
+        return [
+            'id' => $id,
+            'incident_id' => self::formatIncidentId($id),
+            'fingerprint' => (string) ($r['fingerprint'] ?? ''),
+            'location_id' => (int) ($r['location_id'] ?? 0),
+            'site_name' => (string) ($r['site_name'] ?? ''),
+            'category' => (string) ($r['category'] ?? 'other'),
+            'title' => (string) ($r['title'] ?? ''),
+            'severity' => (string) ($r['severity'] ?? 'warning'),
+            'state' => self::normalizeState((string) ($r['state'] ?? self::STATE_NEW)),
+            'first_occurrence_at' => $r['first_occurrence_at'] ?? null,
+            'last_occurrence_at' => $r['last_occurrence_at'] ?? null,
+            'acknowledged_by' => $r['acknowledged_by'] ?? null,
+            'acknowledged_at' => $r['acknowledged_at'] ?? null,
+            'assigned_engineer' => $r['assigned_engineer'] ?? null,
+            'servicenow_ticket' => $r['servicenow_ticket'] ?? null,
+            'related_alert_ids' => $alerts,
+            'investigation_history' => $hist,
+            'resolved_at' => $r['resolved_at'] ?? null,
+            'archived_at' => $r['archived_at'] ?? null,
+            'reopened_count' => (int) ($r['reopened_count'] ?? 0),
+            'reopened_at' => $r['reopened_at'] ?? null,
+        ];
+    }
+
+    private function transitionIncidentInJson(
+        ?int $incidentDbId,
+        string $fingerprint,
+        string $nextState,
+        string $actor,
+        ?string $owner,
+        ?string $snowTicket,
+        ?string $note,
+        string $now,
+    ): bool {
+        $all = $this->readJsonIncidents();
+        foreach ($all as &$r) {
+            $matchId = $incidentDbId !== null && (int) ($r['id'] ?? 0) === $incidentDbId;
+            $matchFp = $incidentDbId === null && ($r['fingerprint'] ?? '') === $fingerprint && ! in_array($r['state'] ?? '', self::CLOSED_STATES, true);
+            if (! $matchId && ! $matchFp) {
+                continue;
+            }
+            $from = self::normalizeState((string) ($r['state'] ?? self::STATE_NEW));
+            if ($from !== $nextState && ! in_array($nextState, self::ALLOWED_TRANSITIONS[$from] ?? [], true)) {
+                return false;
+            }
+            $isReopen = $from === self::STATE_RESOLVED && $nextState === self::STATE_INVESTIGATING;
+            $r['state'] = $nextState;
+            $r['updated_at'] = $now;
+            if ($owner !== null) {
+                $r['assigned_engineer'] = $owner;
+            } elseif (in_array($nextState, [self::STATE_ACKNOWLEDGED, self::STATE_INVESTIGATING], true) && empty($r['assigned_engineer'])) {
+                $r['assigned_engineer'] = $actor;
+            }
+            if ($snowTicket !== null) {
+                $r['servicenow_ticket'] = $snowTicket;
+            }
+            if (in_array($nextState, [self::STATE_ACKNOWLEDGED, self::STATE_INVESTIGATING], true) && empty($r['acknowledged_by'])) {
+                $r['acknowledged_by'] = $actor;
+                $r['acknowledged_at'] = $now;
+            }
+            if ($nextState === self::STATE_RESOLVED) {
+                $r['resolved_at'] = $now;
+            } elseif ($nextState === self::STATE_ARCHIVED) {
+                $r['archived_at'] = $now;
+            } elseif ($isReopen) {
+                $r['reopened_count'] = ((int) ($r['reopened_count'] ?? 0)) + 1;
+                $r['reopened_at'] = $now;
+                $r['resolved_at'] = null;
+            }
+            $r['investigation_history'][] = [
+                'at' => $now,
+                'actor' => $actor,
+                'action' => $isReopen ? 'Reopened incident' : sprintf('State %s -> %s', self::stateLabel($from), self::stateLabel($nextState)),
+                'from_state' => $from,
+                'to_state' => $nextState,
+                'note' => $note,
+            ];
+            $this->writeJsonIncidents($all);
+
+            return true;
+        }
+
+        return false;
+    }
+
+    /** @return array<int, array<string, mixed>> */
+    private function readJsonIncidents(): array
+    {
+        $path = (new SnapshotStore())->storageDirectory().'/incidents.json';
         if (! is_file($path)) {
             return [];
         }
         $decoded = json_decode((string) @file_get_contents($path), true);
 
         return is_array($decoded) ? $decoded : [];
+    }
+
+    /** @param array<int, array<string, mixed>> $rows */
+    private function writeJsonIncidents(array $rows): void
+    {
+        $path = (new SnapshotStore())->storageDirectory().'/incidents.json';
+        file_put_contents($path, json_encode(array_values($rows), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) ?: '[]');
+    }
+
+    /** @return array<string, mixed> */
+    private function emptyCorrelatedResult(): array
+    {
+        return [
+            'raw_alert_count' => 0,
+            'correlated_count' => 0,
+            'critical_count' => 0,
+            'new_count' => 0,
+            'acknowledged_count' => 0,
+            'investigating_count' => 0,
+            'mitigated_count' => 0,
+            'monitoring_recovery_count' => 0,
+            'incidents' => [],
+            'recent_closed' => [],
+        ];
     }
 
     private function hasHandoverTable(): bool
@@ -496,10 +1132,10 @@ final class IncidentHandoverService
         }
     }
 
-    private function hasIncidentStateTable(): bool
+    private function hasIncidentsTable(): bool
     {
         try {
-            return class_exists(Schema::class) && Schema::hasTable('ops_hub_incident_states');
+            return class_exists(Schema::class) && Schema::hasTable('ops_hub_incidents');
         } catch (Throwable) {
             return false;
         }

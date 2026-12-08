@@ -62,4 +62,13 @@ final class OperationsController extends Controller
 
         return response()->json($finder->find($q, $allowedLocs));
     }
+
+    public function lanModuleApi(Request $request, string $module, LanOperationsService $lanService): JsonResponse
+    {
+        $allowedLocs = AccessGuard::authorizedLocationIds($request->user());
+        $page = max(1, (int) $request->query('page', 1));
+        $perPage = max(10, min(200, (int) $request->query('per_page', 40)));
+
+        return response()->json($lanService->getLanModulePage($module, $allowedLocs, $page, $perPage));
+    }
 }

@@ -62,16 +62,23 @@ final class IncidentsController extends Controller
 
     public function updateState(Request $request, IncidentHandoverService $service): RedirectResponse
     {
+        $incidentId = $request->filled('incident_db_id') ? (int) $request->input('incident_db_id') : null;
         $key = trim((string) $request->input('incident_key', ''));
-        $state = trim((string) $request->input('state', 'investigating'));
+        $state = trim((string) $request->input('state', IncidentHandoverService::STATE_INVESTIGATING));
         $user = $request->user();
-        $owner = trim((string) $request->input('owner', (string) ($user?->username ?? $user?->realname ?? 'operator')));
+        $actor = (string) ($user?->username ?? $user?->realname ?? 'operator');
+        $owner = $request->has('assigned_engineer') ? trim((string) $request->input('assigned_engineer')) : null;
+        $snow = $request->has('servicenow_ticket') ? trim((string) $request->input('servicenow_ticket')) : null;
+        $note = $request->has('note') ? trim((string) $request->input('note')) : null;
 
-        if ($key !== '') {
-            $service->updateIncidentState($key, $state, $owner);
+        if ($incidentId !== null || $key !== '') {
+            $ok = $service->transitionIncident($incidentId, $key, $state, $actor, $owner, $snow, $note);
+            if (! $ok) {
+                return redirect()->route('ops_hub.incidents.index')->with('ops_hub_err', 'Invalid incident state transition.');
+            }
         }
 
-        return redirect()->route('ops_hub.incidents.index')->with('ops_hub_ok', 'Incident status updated to '.ucfirst($state).'.');
+        return redirect()->route('ops_hub.incidents.index')->with('ops_hub_ok', 'Incident status updated to '.IncidentHandoverService::stateLabel($state).'.');
     }
 
     public function exportMarkdown(Request $request, IncidentHandoverService $service): Response

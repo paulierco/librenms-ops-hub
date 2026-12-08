@@ -79,10 +79,23 @@
             @elseif(empty($items))
                 <div class="text-success"><i class="fa fa-check-circle"></i> Telemetry active — zero issues detected.</div>
             @else
+                @php $pg = $lanHealth['pagination'][$m['key']] ?? ['total' => count($items), 'returned' => count($items), 'has_more' => false, 'page' => 1, 'per_page' => 40]; @endphp
+                <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;font-size:12px" class="oh-muted">
+                    <span id="lan-meta-{{ $m['key'] }}">
+                        Showing <strong>{{ (int) $pg['returned'] }}</strong> of <strong>{{ number_format((int) $pg['total']) }}</strong> finding(s)
+                        @if(!empty($pg['has_more'])) (page {{ (int) $pg['page'] }}) @endif
+                    </span>
+                    @if(!empty($pg['has_more']))
+                        <div style="display:flex;gap:6px">
+                            <button type="button" class="btn btn-xs btn-default" id="lan-prev-{{ $m['key'] }}" disabled onclick="loadLanPage('{{ $m['key'] }}', -1)">&laquo; Prev</button>
+                            <button type="button" class="btn btn-xs btn-default" id="lan-next-{{ $m['key'] }}" onclick="loadLanPage('{{ $m['key'] }}', 1)">Next &raquo;</button>
+                        </div>
+                    @endif
+                </div>
                 <div class="table-responsive">
                     <table class="table table-condensed table-hover" style="margin:0;font-size:12.5px">
                         <thead><tr class="oh-muted"><th>Device</th><th>Site</th><th>Details</th></tr></thead>
-                        <tbody>
+                        <tbody id="lan-tbody-{{ $m['key'] }}">
                             @foreach($items as $it)
                                 <tr>
                                     <td>
@@ -114,10 +127,49 @@
     @endforeach
 </div>
 <script>
+const lanPageState = {};
 function showLanModule(key) {
     document.querySelectorAll('.oh-lan-detail').forEach(el => el.style.display = 'none');
     const p = document.getElementById('lan-panel-' + key);
     if (p) { p.style.display = 'block'; p.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); }
+}
+function loadLanPage(key, delta) {
+    const cur = lanPageState[key] || 1;
+    const next = Math.max(1, cur + delta);
+    const tbody = document.getElementById('lan-tbody-' + key);
+    if (!tbody) return;
+    tbody.innerHTML = '<tr><td colspan="3" class="oh-muted">Loading page ' + next + '…</td></tr>';
+    const esc = s => { const d = document.createElement('div'); d.textContent = s == null ? '' : String(s); return d.innerHTML; };
+    fetch('{{ url('/plugin/ops-hub/operations/lan-module') }}/' + encodeURIComponent(key) + '?page=' + next + '&per_page=40', { headers: { 'Accept': 'application/json' } })
+        .then(r => r.json())
+        .then(res => {
+            lanPageState[key] = res.page || next;
+            const meta = document.getElementById('lan-meta-' + key);
+            if (meta) {
+                const start = ((lanPageState[key] - 1) * (res.per_page || 40)) + (res.returned > 0 ? 1 : 0);
+                const end = ((lanPageState[key] - 1) * (res.per_page || 40)) + (res.returned || 0);
+                meta.innerHTML = 'Showing <strong>' + start + '–' + end + '</strong> of <strong>' + Number(res.total || 0).toLocaleString() + '</strong> finding(s) (page ' + lanPageState[key] + ')';
+            }
+            const prevBtn = document.getElementById('lan-prev-' + key);
+            const nextBtn = document.getElementById('lan-next-' + key);
+            if (prevBtn) prevBtn.disabled = lanPageState[key] <= 1;
+            if (nextBtn) nextBtn.disabled = !res.has_more;
+            tbody.innerHTML = (res.items || []).map(it => {
+                let badge = '';
+                if (it.normalized_state) {
+                    badge = '<span class="oh-badge ' + (it.severity === 'critical' ? 'oh-b-crit' : 'oh-b-warn') + '">' + esc(String(it.normalized_state).replace(/_/g, ' ')) + '</span> ';
+                } else if (it.backup_status) {
+                    badge = '<span class="oh-badge ' + (it.backup_status === 'failed' ? 'oh-b-crit' : 'oh-b-warn') + '">' + esc(it.backup_status) + '</span> ';
+                }
+                const label = esc(it.ifName || it.sensor_descr || it.mac_address || '');
+                const alias = it.ifAlias ? ' <span class="oh-muted">(' + esc(it.ifAlias) + ')</span>' : '';
+                const age = it.age_human ? ' <span class="oh-muted">· ' + esc(it.age_human) + '</span>' : '';
+                const flaps = it.transitions ? ' <span class="text-warning">' + Number(it.transitions) + ' flaps/hr</span>' : '';
+                const msg = it.message ? ' <span class="oh-muted">' + esc(String(it.message).slice(0, 160)) + '</span>' : '';
+                return '<tr><td><a href="javascript:void(0)" onclick="window.openOpsHubDeviceActions(' + Number(it.device_id || 0) + ')"><strong>' + esc(it.hostname || '') + '</strong></a></td><td class="oh-muted">' + esc(it.site || '—') + '</td><td>' + badge + label + alias + age + flaps + msg + '</td></tr>';
+            }).join('') || '<tr><td colspan="3" class="oh-muted">No items on this page.</td></tr>';
+        })
+        .catch(() => { tbody.innerHTML = '<tr><td colspan="3" class="text-danger">Failed to load page.</td></tr>'; });
 }
 </script>
 @endif

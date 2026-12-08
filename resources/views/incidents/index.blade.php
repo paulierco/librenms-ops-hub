@@ -16,29 +16,62 @@
             </div>
 
             @forelse($incidents['incidents'] ?? [] as $inc)
+                @php
+                    $st = (string) ($inc['status'] ?? 'new');
+                    $stLabel = \LibreNMS\Plugins\OpsHub\Services\IncidentHandoverService::stateLabel($st);
+                    $stBadge = match($st) {
+                        'new' => 'oh-b-crit',
+                        'acknowledged', 'mitigated', 'monitoring_recovery' => 'oh-b-info',
+                        'investigating' => 'oh-b-warn',
+                        'resolved', 'archived' => 'oh-b-ok',
+                        default => 'oh-b-muted',
+                    };
+                    $allowed = (array) ($inc['allowed_transitions'] ?? []);
+                @endphp
                 <div class="oh-sub" style="margin-bottom:12px;border-left:3px solid {{ $inc['severity'] === 'critical' ? '#ef4444' : '#f59e0b' }}">
                     <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:6px">
-                        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
                             <span class="oh-badge {{ $inc['severity'] === 'critical' ? 'oh-b-crit' : 'oh-b-warn' }}">{{ ucfirst($inc['severity']) }}</span>
-                            <span class="oh-muted" style="font-size:12px">{{ $inc['incident_id'] }}</span>
+                            <strong style="font-size:12px">{{ $inc['incident_id'] }}</strong>
+                            @if(!empty($inc['category_label']))
+                                <span class="oh-badge oh-b-muted">{{ $inc['category_label'] }}</span>
+                            @endif
+                            @if(!empty($inc['servicenow_ticket']))
+                                <span class="oh-badge oh-b-info"><i class="fa fa-ticket"></i> {{ $inc['servicenow_ticket'] }}</span>
+                            @endif
+                            @if(!empty($inc['reopened_count']))
+                                <span class="oh-badge oh-b-warn">Reopened &times;{{ (int) $inc['reopened_count'] }}</span>
+                            @endif
                             @if(!empty($inc['escalation_reason']))
                                 <span class="oh-badge oh-b-warn" title="Severity escalation">{{ $inc['escalation_reason'] }}</span>
                             @endif
                         </div>
-                        <div style="display:flex;align-items:center;gap:6px">
-                            <span class="oh-badge {{ $inc['status'] === 'new' ? 'oh-b-warn' : 'oh-b-info' }}">{{ ucfirst($inc['status']) }}{{ !empty($inc['owner']) ? ' · '.$inc['owner'] : '' }}</span>
-                            @if($inc['status'] === 'new')
+                        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                            <span class="oh-badge {{ $stBadge }}">{{ $stLabel }}{{ !empty($inc['assigned_engineer']) ? ' · '.$inc['assigned_engineer'] : '' }}</span>
+                            @foreach($allowed as $nextSt)
+                                @php
+                                    $btnMeta = match($nextSt) {
+                                        'acknowledged' => ['Acknowledge', 'btn-default'],
+                                        'investigating' => [$st === 'monitoring_recovery' ? 'Return to Investigating' : 'Investigate', 'btn-primary'],
+                                        'mitigated' => ['Mitigated', 'btn-info'],
+                                        'monitoring_recovery' => ['Monitor Recovery', 'btn-info'],
+                                        'resolved' => ['Resolve', 'btn-success'],
+                                        'archived' => ['Archive', 'btn-default'],
+                                        default => [ucfirst($nextSt), 'btn-default'],
+                                    };
+                                @endphp
                                 <form method="POST" action="{{ route('ops_hub.incidents.state') }}" style="margin:0">
                                     @csrf
+                                    @if(!empty($inc['id']))<input type="hidden" name="incident_db_id" value="{{ (int) $inc['id'] }}">@endif
                                     <input type="hidden" name="incident_key" value="{{ $inc['incident_key'] }}">
-                                    <input type="hidden" name="state" value="investigating">
-                                    <button type="submit" class="btn btn-xs btn-primary">Start Investigation</button>
+                                    <input type="hidden" name="state" value="{{ $nextSt }}">
+                                    <button type="submit" class="btn btn-xs {{ $btnMeta[1] }}">{{ $btnMeta[0] }}</button>
                                 </form>
-                            @endif
+                            @endforeach
                         </div>
                     </div>
 
-                    <h4 style="margin:4px 0 10px;font-weight:700">
+                    <h4 style="margin:4px 0 8px;font-weight:700">
                         @if(($inc['location_id'] ?? 0) > 0)
                             <a href="{{ route('ops_hub.sites.show', ['locationId' => (int) $inc['location_id']]) }}" style="color:inherit">{{ $inc['title'] }}</a>
                         @else
@@ -46,10 +79,17 @@
                         @endif
                     </h4>
 
-                    <div style="display:grid;grid-template-columns:repeat(3, 1fr);gap:10px;margin-bottom:10px">
-                        <div><div class="oh-muted" style="font-size:11px">Raw alerts</div><strong style="font-size:20px">{{ (int) $inc['raw_alert_count'] }}</strong></div>
-                        <div><div class="oh-muted" style="font-size:11px">Affected devices</div><strong style="font-size:20px">{{ (int) $inc['device_count'] }}</strong></div>
-                        <div><div class="oh-muted" style="font-size:11px">Duration</div><strong style="font-size:20px">{{ $inc['duration_human'] }}</strong></div>
+                    @if(!empty($inc['correlation_reasons']))
+                        <div class="oh-muted" style="font-size:11.5px;margin-bottom:8px">
+                            <strong>Correlated via:</strong> {{ implode(' · ', $inc['correlation_reasons']) }}
+                        </div>
+                    @endif
+
+                    <div style="display:grid;grid-template-columns:repeat(4, 1fr);gap:10px;margin-bottom:10px">
+                        <div><div class="oh-muted" style="font-size:11px">Raw alerts</div><strong style="font-size:18px">{{ (int) $inc['raw_alert_count'] }}</strong></div>
+                        <div><div class="oh-muted" style="font-size:11px">Affected devices</div><strong style="font-size:18px">{{ (int) $inc['device_count'] }}</strong></div>
+                        <div><div class="oh-muted" style="font-size:11px">Duration</div><strong style="font-size:18px">{{ $inc['duration_human'] }}</strong></div>
+                        <div><div class="oh-muted" style="font-size:11px">Ack / Owner</div><strong style="font-size:13px">{{ $inc['assigned_engineer'] ?: ($inc['acknowledged_by'] ?: 'Unassigned') }}</strong></div>
                     </div>
 
                     <div style="margin-bottom:10px">
@@ -60,6 +100,18 @@
                             {{ $inc['probable_root_cause'] ?: 'Unknown — investigate upstream switch, logs, or power' }}
                         </div>
                     </div>
+
+                    {{-- Quick Assign / ServiceNow Ticket / Note --}}
+                    <form method="POST" action="{{ route('ops_hub.incidents.state') }}" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:10px">
+                        @csrf
+                        @if(!empty($inc['id']))<input type="hidden" name="incident_db_id" value="{{ (int) $inc['id'] }}">@endif
+                        <input type="hidden" name="incident_key" value="{{ $inc['incident_key'] }}">
+                        <input type="hidden" name="state" value="{{ $st }}">
+                        <input type="text" name="assigned_engineer" value="{{ $inc['assigned_engineer'] ?? '' }}" placeholder="Assign engineer" class="form-control input-sm" style="width:130px;height:26px;font-size:12px">
+                        <input type="text" name="servicenow_ticket" value="{{ $inc['servicenow_ticket'] ?? '' }}" placeholder="ServiceNow (INC...)" class="form-control input-sm" style="width:140px;height:26px;font-size:12px">
+                        <input type="text" name="note" placeholder="Add investigation note…" class="form-control input-sm" style="flex:1;min-width:150px;height:26px;font-size:12px">
+                        <button type="submit" class="btn btn-xs btn-default">Save</button>
+                    </form>
 
                     @if(!empty($inc['devices']))
                         <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">
@@ -74,7 +126,7 @@
 
                     @if(!empty($inc['timeline']))
                         <div style="border-top:1px solid var(--oh-border, #2c313a);padding-top:8px">
-                            <div class="oh-muted" style="font-size:11.5px;font-weight:700;margin-bottom:6px">Incident timeline</div>
+                            <div class="oh-muted" style="font-size:11.5px;font-weight:700;margin-bottom:6px">Incident &amp; investigation timeline</div>
                             @foreach($inc['timeline'] as $ev)
                                 <div style="display:flex;gap:8px;font-size:12px;margin-bottom:4px">
                                     <span class="oh-muted" style="white-space:nowrap">{{ substr((string) $ev['time'], 11, 5) ?: $ev['time'] }}</span>
@@ -91,6 +143,45 @@
                     <div style="margin-top:6px"><strong>No active correlated incidents.</strong></div>
                 </div>
             @endforelse
+
+            @if(!empty($incidents['recent_closed']))
+                <details style="margin-top:14px">
+                    <summary class="oh-muted" style="cursor:pointer;font-weight:700;font-size:12.5px">
+                        Recently Resolved / Archived Incidents ({{ count($incidents['recent_closed']) }})
+                    </summary>
+                    <div style="margin-top:8px">
+                        @foreach($incidents['recent_closed'] as $cl)
+                            <div class="oh-sub" style="margin-bottom:6px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+                                <div style="font-size:12.5px">
+                                    <span class="oh-badge oh-b-ok">{{ \LibreNMS\Plugins\OpsHub\Services\IncidentHandoverService::stateLabel((string) $cl['state']) }}</span>
+                                    <strong>{{ $cl['incident_id'] }}</strong> · {{ $cl['title'] }}
+                                    <div class="oh-muted" style="font-size:11px">
+                                        Owner: {{ $cl['assigned_engineer'] ?: '—' }}
+                                        @if(!empty($cl['servicenow_ticket'])) · Ticket {{ $cl['servicenow_ticket'] }} @endif
+                                        @if(!empty($cl['resolved_at'])) · Resolved {{ $cl['resolved_at'] }} @endif
+                                    </div>
+                                </div>
+                                <div style="display:flex;gap:6px">
+                                    @if(($cl['state'] ?? '') === 'resolved')
+                                        <form method="POST" action="{{ route('ops_hub.incidents.state') }}" style="margin:0">
+                                            @csrf
+                                            <input type="hidden" name="incident_db_id" value="{{ (int) $cl['id'] }}">
+                                            <input type="hidden" name="state" value="investigating">
+                                            <button type="submit" class="btn btn-xs btn-warning">Reopen</button>
+                                        </form>
+                                        <form method="POST" action="{{ route('ops_hub.incidents.state') }}" style="margin:0">
+                                            @csrf
+                                            <input type="hidden" name="incident_db_id" value="{{ (int) $cl['id'] }}">
+                                            <input type="hidden" name="state" value="archived">
+                                            <button type="submit" class="btn btn-xs btn-default">Archive</button>
+                                        </form>
+                                    @endif
+                                </div>
+                            </div>
+                        @endforeach
+                    </div>
+                </details>
+            @endif
         </div>
     </div>
 

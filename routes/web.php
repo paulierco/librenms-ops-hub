@@ -53,6 +53,9 @@ Route::middleware(['web', 'auth'])->prefix('/plugin/ops-hub')->name('ops_hub.')-
 
     // 4. Operations — LAN Health, Deduplicated Event Timeline, Monitoring Infra & Endpoint Finder
     Route::get('/operations', [OperationsController::class, 'index'])->name('operations.index');
+    Route::get('/operations/lan-module/{module}', [OperationsController::class, 'lanModuleApi'])
+        ->where('module', '[a-z]+')
+        ->name('operations.lan_module');
     Route::get('/endpoint-finder', [OperationsController::class, 'findEndpointApi'])->name('endpoint.find');
 
     // 5. Integrations — Integration Health 2.0 & Tool Catalog / Settings

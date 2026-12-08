@@ -49,22 +49,22 @@ final class OxidizedBackupService
      *   items: array<int, array<string, mixed>>
      * }
      */
-    public function getBackupStatus(?array $allowedLocationIds = null, bool $forceRefresh = false): array
+    public function getBackupStatus(?array $allowedLocationIds = null, bool $forceRefresh = false, int $page = 1, int $perPage = 40): array
     {
         $staleHours = self::DEFAULT_STALE_HOURS;
         $baseUrl = $this->resolveOxidizedBaseUrl();
 
         if ($baseUrl === '') {
-            return $this->emptyResult('Oxidized (not configured)', $staleHours);
+            return $this->emptyResult('Oxidized (not configured)', $staleHours, false, $page, $perPage);
         }
 
         $nodes = $this->fetchNodes($baseUrl, $forceRefresh);
         if ($nodes === null) {
-            return $this->emptyResult('Oxidized (unreachable)', $staleHours);
+            return $this->emptyResult('Oxidized (unreachable)', $staleHours, false, $page, $perPage);
         }
 
         if ($allowedLocationIds === []) {
-            return $this->emptyResult('Oxidized', $staleHours, true);
+            return $this->emptyResult('Oxidized', $staleHours, true, $page, $perPage);
         }
 
         try {
@@ -98,9 +98,9 @@ final class OxidizedBackupService
             $ignoreTypes = $this->getIgnoredTypes();
             $ignoreOs = $this->getIgnoredOs();
 
-            return self::evaluateDevices($devices, $nodes, $changedIds, $staleHours, null, $ignoreTypes, $ignoreOs);
+            return self::evaluateDevices($devices, $nodes, $changedIds, $staleHours, null, $ignoreTypes, $ignoreOs, $page, $perPage);
         } catch (Throwable) {
-            return $this->emptyResult('Oxidized (query error)', $staleHours);
+            return $this->emptyResult('Oxidized (query error)', $staleHours, false, $page, $perPage);
         }
     }
 
@@ -135,6 +135,8 @@ final class OxidizedBackupService
         ?int $now = null,
         array $ignoreTypes = self::DEFAULT_IGNORE_TYPES,
         array $ignoreOs = [],
+        int $page = 1,
+        int $perPage = 40,
     ): array {
         $nowTs = $now ?? time();
         $staleCutoff = $nowTs - (max(1, $staleAfterHours) * 3600);
@@ -315,6 +317,12 @@ final class OxidizedBackupService
         usort($issues, static fn (array $a, array $b): int => ($rank[$b['backup_status']] ?? 0) <=> ($rank[$a['backup_status']] ?? 0)
             ?: strcmp($a['hostname'], $b['hostname']));
 
+        $totalIssues = count($issues);
+        $safePerPage = max(1, min(200, $perPage));
+        $safePage = max(1, $page);
+        $offset = ($safePage - 1) * $safePerPage;
+        $pageItems = array_slice($issues, $offset, $safePerPage);
+
         return [
             'has_telemetry' => true,
             'source' => 'Oxidized',
@@ -327,7 +335,12 @@ final class OxidizedBackupService
             'changed_24h_count' => $changedCount,
             'compliance_pct' => $total > 0 ? round(($compliant / $total) * 100.0, 1) : null,
             'by_location' => $byLocation,
-            'items' => array_slice($issues, 0, 150),
+            'total' => $totalIssues,
+            'returned' => count($pageItems),
+            'has_more' => ($offset + count($pageItems)) < $totalIssues,
+            'page' => $safePage,
+            'per_page' => $safePerPage,
+            'items' => $pageItems,
         ];
     }
 
@@ -458,7 +471,7 @@ final class OxidizedBackupService
     }
 
     /** @return array<string, mixed> */
-    private function emptyResult(string $source, int $staleHours, bool $hasTelemetry = false): array
+    private function emptyResult(string $source, int $staleHours, bool $hasTelemetry = false, int $page = 1, int $perPage = 40): array
     {
         return [
             'has_telemetry' => $hasTelemetry,
@@ -472,6 +485,11 @@ final class OxidizedBackupService
             'changed_24h_count' => 0,
             'compliance_pct' => null,
             'by_location' => [],
+            'total' => 0,
+            'returned' => 0,
+            'has_more' => false,
+            'page' => max(1, $page),
+            'per_page' => max(1, min(200, $perPage)),
             'items' => [],
         ];
     }

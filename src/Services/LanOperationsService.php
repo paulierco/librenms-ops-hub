@@ -87,11 +87,11 @@ final class LanOperationsService
             if ($m['count'] === null || $m['is_compliance']) {
                 continue;
             }
-            $operationalTotal += $m['count'];
+            $operationalTotal += (int) $m['total'];
         }
 
-        $backupTotal = ! empty($backups['has_telemetry']) ? count($backups['items']) : null;
-        $inventoryTotal = ! empty($inventory['has_telemetry']) ? count($inventory['items']) : 0;
+        $backupTotal = ! empty($backups['has_telemetry']) ? (int) ($backups['total'] ?? count($backups['items'])) : null;
+        $inventoryTotal = ! empty($inventory['has_telemetry']) ? (int) ($inventory['total'] ?? count($inventory['items'])) : 0;
 
         return [
             'operational_total' => $operationalTotal,
@@ -114,6 +114,90 @@ final class LanOperationsService
                 'backups' => $backups['items'],
                 'inventory' => $inventory['items'],
             ],
+            'pagination' => [
+                'uplinks' => self::pageMeta($uplinks),
+                'nac' => self::pageMeta($nac),
+                'flapping' => self::pageMeta($flapping),
+                'poe' => self::pageMeta($poe),
+                'optics' => self::pageMeta($optics),
+                'stp' => self::pageMeta($stp),
+                'lacp' => self::pageMeta($lacp),
+                'stacks' => self::pageMeta($stacks),
+                'power' => self::pageMeta($psu),
+                'backups' => self::pageMeta($backups),
+                'inventory' => self::pageMeta($inventory),
+            ],
+        ];
+    }
+
+    /**
+     * Fetch a single paginated page of findings for a specific LAN module (for drill-down pagination).
+     *
+     * @param array<int, int>|null $allowedLocationIds
+     * @return array{has_telemetry:bool, total:int, returned:int, has_more:bool, page:int, per_page:int, items:array<int, array<string, mixed>>}
+     */
+    public function getLanModulePage(string $module, ?array $allowedLocationIds = null, int $page = 1, int $perPage = 40): array
+    {
+        $p = max(1, $page);
+        $pp = max(10, min(200, $perPage));
+        if ($allowedLocationIds === []) {
+            return self::paginatedResult(false, 0, [], $p, $pp);
+        }
+
+        return match ($module) {
+            'uplinks' => $this->queryUplinkDegradation($allowedLocationIds, $p, $pp),
+            'nac' => $this->queryNacIssues($allowedLocationIds, $p, $pp),
+            'flapping' => $this->queryFlappingInterfaces($allowedLocationIds, $p, $pp),
+            'poe' => $this->queryPoeIssues($allowedLocationIds, $p, $pp),
+            'optics' => $this->queryLowOpticalRx($allowedLocationIds, $p, $pp),
+            'stp' => $this->queryStpAnomalies($allowedLocationIds, $p, $pp),
+            'lacp' => $this->queryLacpIssues($allowedLocationIds, $p, $pp),
+            'stacks' => $this->querySwitchStackIssues($allowedLocationIds, $p, $pp),
+            'power' => $this->queryPowerRedundancyIssues($allowedLocationIds, $p, $pp),
+            'backups' => $this->oxidized->getBackupStatus($allowedLocationIds, false, $p, $pp),
+            'inventory' => $this->queryInventoryCompleteness($allowedLocationIds, $p, $pp),
+            default => self::paginatedResult(false, 0, [], $p, $pp),
+        };
+    }
+
+    /**
+     * Build a canonical paginated result envelope `{has_telemetry, total, returned, has_more, page, per_page, items}`.
+     *
+     * @param array<int, array<string, mixed>> $items
+     * @return array{has_telemetry:bool, total:int, returned:int, has_more:bool, page:int, per_page:int, items:array<int, array<string, mixed>>}
+     */
+    public static function paginatedResult(bool $hasTelemetry, int $total, array $items, int $page = 1, int $perPage = 40): array
+    {
+        $safePage = max(1, $page);
+        $safePer = max(1, $perPage);
+        $returned = count($items);
+        $safeTotal = max($total, $returned);
+        $offset = ($safePage - 1) * $safePer;
+
+        return [
+            'has_telemetry' => $hasTelemetry,
+            'total' => $hasTelemetry ? $safeTotal : 0,
+            'returned' => $hasTelemetry ? $returned : 0,
+            'has_more' => $hasTelemetry && (($offset + $returned) < $safeTotal),
+            'page' => $safePage,
+            'per_page' => $safePer,
+            'items' => $hasTelemetry ? $items : [],
+        ];
+    }
+
+    /** @param array<string, mixed> $res @return array{total:int, returned:int, has_more:bool, page:int, per_page:int} */
+    private static function pageMeta(array $res): array
+    {
+        $items = is_array($res['items'] ?? null) ? $res['items'] : [];
+        $returned = (int) ($res['returned'] ?? count($items));
+        $total = (int) ($res['total'] ?? $returned);
+
+        return [
+            'total' => $total,
+            'returned' => $returned,
+            'has_more' => (bool) ($res['has_more'] ?? ($total > $returned)),
+            'page' => (int) ($res['page'] ?? 1),
+            'per_page' => (int) ($res['per_page'] ?? 40),
         ];
     }
 
@@ -338,6 +422,9 @@ final class LanOperationsService
                 'label' => $label,
                 'icon' => $icon,
                 'count' => null,
+                'total' => null,
+                'returned' => 0,
+                'has_more' => false,
                 'has_telemetry' => false,
                 'is_compliance' => $isCompliance,
                 'source' => $source,
@@ -348,8 +435,11 @@ final class LanOperationsService
         }
 
         $items = is_array($res['items'] ?? null) ? $res['items'] : [];
-        $c = count($items);
-        if ($c === 0) {
+        $returned = (int) ($res['returned'] ?? count($items));
+        $total = (int) ($res['total'] ?? $returned);
+        $hasMore = (bool) ($res['has_more'] ?? ($total > $returned));
+
+        if ($total === 0) {
             $sev = 'ok';
         } elseif ($isCompliance) {
             $sev = 'warning';
@@ -368,7 +458,7 @@ final class LanOperationsService
             if ($hasExplicitSeverity) {
                 $sev = $hasCriticalItem ? 'critical' : 'warning';
             } else {
-                $sev = $c >= $critThreshold ? 'critical' : 'warning';
+                $sev = $total >= $critThreshold ? 'critical' : 'warning';
             }
         }
 
@@ -376,7 +466,10 @@ final class LanOperationsService
             'key' => $key,
             'label' => $label,
             'icon' => $icon,
-            'count' => $c,
+            'count' => $total,
+            'total' => $total,
+            'returned' => $returned,
+            'has_more' => $hasMore,
             'has_telemetry' => true,
             'is_compliance' => $isCompliance,
             'source' => $source,
@@ -386,8 +479,8 @@ final class LanOperationsService
         ];
     }
 
-    /** @param array<int, int>|null $locs @return array{has_telemetry:bool, items:array<int, array<string, mixed>>} */
-    private function queryUplinkDegradation(?array $locs): array
+    /** @param array<int, int>|null $locs @return array{has_telemetry:bool, total:int, returned:int, has_more:bool, page:int, per_page:int, items:array<int, array<string, mixed>>} */
+    private function queryUplinkDegradation(?array $locs, int $page = 1, int $perPage = 40): array
     {
         try {
             $base = DB::table('ports as p')
@@ -398,7 +491,7 @@ final class LanOperationsService
                 $base->whereIn('d.location_id', $locs);
             }
             if (! (clone $base)->exists()) {
-                return ['has_telemetry' => false, 'items' => []];
+                return self::paginatedResult(false, 0, [], $page, $perPage);
             }
 
             $q = $base
@@ -409,20 +502,25 @@ final class LanOperationsService
                 ->where(function ($w): void {
                     $w->whereRaw('(COALESCE(p.ifInErrors_delta,0) + COALESCE(p.ifOutErrors_delta,0) + COALESCE(ps.ifInDiscards_delta,0) + COALESCE(ps.ifOutDiscards_delta,0)) > 10')
                         ->orWhereRaw('(p.ifSpeed > 0 AND (GREATEST(COALESCE(p.ifInOctets_rate,0), COALESCE(p.ifOutOctets_rate,0)) * 8 / p.ifSpeed * 100) >= 85)');
-                })->limit(50);
+                });
 
-            return ['has_telemetry' => true, 'items' => $q->get(['d.device_id', 'd.hostname', 'l.location as site', 'p.port_id', 'p.ifName', 'p.ifAlias'])->map(static fn ($r): array => (array) $r)->all()];
+            $total = (int) (clone $q)->count();
+            $items = $q->offset(($page - 1) * $perPage)->limit($perPage)
+                ->get(['d.device_id', 'd.hostname', 'l.location as site', 'p.port_id', 'p.ifName', 'p.ifAlias'])
+                ->map(static fn ($r): array => (array) $r)->all();
+
+            return self::paginatedResult(true, $total, $items, $page, $perPage);
         } catch (Throwable) {
-            return ['has_telemetry' => false, 'items' => []];
+            return self::paginatedResult(false, 0, [], $page, $perPage);
         }
     }
 
-    /** @param array<int, int>|null $locs @return array{has_telemetry:bool, items:array<int, array<string, mixed>>} */
-    private function queryNacIssues(?array $locs): array
+    /** @param array<int, int>|null $locs @return array{has_telemetry:bool, total:int, returned:int, has_more:bool, page:int, per_page:int, items:array<int, array<string, mixed>>} */
+    private function queryNacIssues(?array $locs, int $page = 1, int $perPage = 40): array
     {
         try {
             if (! Schema::hasTable('ports_nac')) {
-                return ['has_telemetry' => false, 'items' => []];
+                return self::paginatedResult(false, 0, [], $page, $perPage);
             }
             $base = DB::table('ports_nac as n')
                 ->join('devices as d', 'd.device_id', '=', 'n.device_id')
@@ -431,7 +529,7 @@ final class LanOperationsService
                 $base->whereIn('d.location_id', $locs);
             }
             if (! (clone $base)->exists()) {
-                return ['has_telemetry' => false, 'items' => []];
+                return self::paginatedResult(false, 0, [], $page, $perPage);
             }
 
             $q = $base
@@ -441,16 +539,21 @@ final class LanOperationsService
                         ->orWhere('n.authz_status', 'like', '%fail%')
                         ->orWhere('n.authz_status', 'like', '%reject%')
                         ->orWhere('n.authc_status', 'like', '%fail%');
-                })->limit(50);
+                });
 
-            return ['has_telemetry' => true, 'items' => $q->get(['d.device_id', 'd.hostname', 'l.location as site', 'n.mac_address', 'n.username', 'n.authz_status', 'n.vlan'])->map(static fn ($r): array => (array) $r)->all()];
+            $total = (int) (clone $q)->count();
+            $items = $q->offset(($page - 1) * $perPage)->limit($perPage)
+                ->get(['d.device_id', 'd.hostname', 'l.location as site', 'n.mac_address', 'n.username', 'n.authz_status', 'n.vlan'])
+                ->map(static fn ($r): array => (array) $r)->all();
+
+            return self::paginatedResult(true, $total, $items, $page, $perPage);
         } catch (Throwable) {
-            return ['has_telemetry' => false, 'items' => []];
+            return self::paginatedResult(false, 0, [], $page, $perPage);
         }
     }
 
-    /** @param array<int, int>|null $locs @return array{has_telemetry:bool, items:array<int, array<string, mixed>>} */
-    private function queryFlappingInterfaces(?array $locs): array
+    /** @param array<int, int>|null $locs @return array{has_telemetry:bool, total:int, returned:int, has_more:bool, page:int, per_page:int, items:array<int, array<string, mixed>>} */
+    private function queryFlappingInterfaces(?array $locs, int $page = 1, int $perPage = 40): array
     {
         try {
             $since = gmdate('Y-m-d H:i:s', time() - 3600);
@@ -460,19 +563,23 @@ final class LanOperationsService
                 ->where('e.datetime', '>=', $since)->where('e.type', 'interface')
                 ->selectRaw('d.device_id, d.hostname, l.location as site, e.reference as port_id, COUNT(*) as transitions, MAX(e.datetime) as last_seen')
                 ->groupBy('d.device_id', 'd.hostname', 'l.location', 'e.reference')
-                ->havingRaw('COUNT(*) >= 4')->orderByDesc('transitions')->limit(40);
+                ->havingRaw('COUNT(*) >= 4');
             if ($locs !== null) {
                 $q->whereIn('d.location_id', $locs);
             }
 
-            return ['has_telemetry' => true, 'items' => $q->get()->map(static fn ($r): array => (array) $r)->all()];
+            $total = (int) DB::query()->fromSub(clone $q, 'oh_flapping')->count();
+            $items = $q->orderByDesc('transitions')->offset(($page - 1) * $perPage)->limit($perPage)
+                ->get()->map(static fn ($r): array => (array) $r)->all();
+
+            return self::paginatedResult(true, $total, $items, $page, $perPage);
         } catch (Throwable) {
-            return ['has_telemetry' => false, 'items' => []];
+            return self::paginatedResult(false, 0, [], $page, $perPage);
         }
     }
 
-    /** @param array<int, int>|null $locs @return array{has_telemetry:bool, items:array<int, array<string, mixed>>} */
-    private function queryPoeIssues(?array $locs): array
+    /** @param array<int, int>|null $locs @return array{has_telemetry:bool, total:int, returned:int, has_more:bool, page:int, per_page:int, items:array<int, array<string, mixed>>} */
+    private function queryPoeIssues(?array $locs, int $page = 1, int $perPage = 40): array
     {
         try {
             $base = DB::table('sensors as s')
@@ -482,21 +589,26 @@ final class LanOperationsService
                 $base->whereIn('d.location_id', $locs);
             }
             if (! (clone $base)->exists()) {
-                return ['has_telemetry' => false, 'items' => []];
+                return self::paginatedResult(false, 0, [], $page, $perPage);
             }
 
             $q = $base
                 ->leftJoin('locations as l', 'l.id', '=', 'd.location_id')
-                ->whereNotNull('s.sensor_limit')->whereRaw('s.sensor_current >= (s.sensor_limit * 0.85)')->limit(40);
+                ->whereNotNull('s.sensor_limit')->whereRaw('s.sensor_current >= (s.sensor_limit * 0.85)');
 
-            return ['has_telemetry' => true, 'items' => $q->get(['d.device_id', 'd.hostname', 'l.location as site', 's.sensor_descr', 's.sensor_current', 's.sensor_limit'])->map(static fn ($r): array => (array) $r)->all()];
+            $total = (int) (clone $q)->count();
+            $items = $q->offset(($page - 1) * $perPage)->limit($perPage)
+                ->get(['d.device_id', 'd.hostname', 'l.location as site', 's.sensor_descr', 's.sensor_current', 's.sensor_limit'])
+                ->map(static fn ($r): array => (array) $r)->all();
+
+            return self::paginatedResult(true, $total, $items, $page, $perPage);
         } catch (Throwable) {
-            return ['has_telemetry' => false, 'items' => []];
+            return self::paginatedResult(false, 0, [], $page, $perPage);
         }
     }
 
-    /** @param array<int, int>|null $locs @return array{has_telemetry:bool, items:array<int, array<string, mixed>>} */
-    private function queryLowOpticalRx(?array $locs): array
+    /** @param array<int, int>|null $locs @return array{has_telemetry:bool, total:int, returned:int, has_more:bool, page:int, per_page:int, items:array<int, array<string, mixed>>} */
+    private function queryLowOpticalRx(?array $locs, int $page = 1, int $perPage = 40): array
     {
         try {
             $base = DB::table('sensors as s')
@@ -506,7 +618,7 @@ final class LanOperationsService
                 $base->whereIn('d.location_id', $locs);
             }
             if (! (clone $base)->exists()) {
-                return ['has_telemetry' => false, 'items' => []];
+                return self::paginatedResult(false, 0, [], $page, $perPage);
             }
 
             $q = $base
@@ -515,16 +627,21 @@ final class LanOperationsService
                 ->where(function ($w): void {
                     $w->whereRaw('(s.sensor_limit_low IS NOT NULL AND s.sensor_current <= s.sensor_limit_low)')
                         ->orWhere('s.sensor_current', '<=', -18);
-                })->orderBy('s.sensor_current')->limit(50);
+                });
 
-            return ['has_telemetry' => true, 'items' => $q->get(['d.device_id', 'd.hostname', 'l.location as site', 's.sensor_descr', 's.sensor_current', 's.sensor_limit_low'])->map(static fn ($r): array => (array) $r)->all()];
+            $total = (int) (clone $q)->count();
+            $items = $q->orderBy('s.sensor_current')->offset(($page - 1) * $perPage)->limit($perPage)
+                ->get(['d.device_id', 'd.hostname', 'l.location as site', 's.sensor_descr', 's.sensor_current', 's.sensor_limit_low'])
+                ->map(static fn ($r): array => (array) $r)->all();
+
+            return self::paginatedResult(true, $total, $items, $page, $perPage);
         } catch (Throwable) {
-            return ['has_telemetry' => false, 'items' => []];
+            return self::paginatedResult(false, 0, [], $page, $perPage);
         }
     }
 
-    /** @param array<int, int>|null $locs @return array{has_telemetry:bool, items:array<int, array<string, mixed>>} */
-    private function queryStpAnomalies(?array $locs): array
+    /** @param array<int, int>|null $locs @return array{has_telemetry:bool, total:int, returned:int, has_more:bool, page:int, per_page:int, items:array<int, array<string, mixed>>} */
+    private function queryStpAnomalies(?array $locs, int $page = 1, int $perPage = 40): array
     {
         try {
             $since = gmdate('Y-m-d H:i:s', time() - 86400);
@@ -534,19 +651,24 @@ final class LanOperationsService
                 ->where('e.datetime', '>=', $since)
                 ->where(function ($w): void {
                     $w->where('e.type', 'stp')->orWhere('e.message', 'like', '%spanning%')->orWhere('e.message', 'like', '%root bridge%')->orWhere('e.message', 'like', '%topology change%');
-                })->orderByDesc('e.datetime')->limit(40);
+                });
             if ($locs !== null) {
                 $q->whereIn('d.location_id', $locs);
             }
 
-            return ['has_telemetry' => true, 'items' => $q->get(['d.device_id', 'd.hostname', 'l.location as site', 'e.datetime', 'e.message'])->map(static fn ($r): array => (array) $r)->all()];
+            $total = (int) (clone $q)->count();
+            $items = $q->orderByDesc('e.datetime')->offset(($page - 1) * $perPage)->limit($perPage)
+                ->get(['d.device_id', 'd.hostname', 'l.location as site', 'e.datetime', 'e.message'])
+                ->map(static fn ($r): array => (array) $r)->all();
+
+            return self::paginatedResult(true, $total, $items, $page, $perPage);
         } catch (Throwable) {
-            return ['has_telemetry' => false, 'items' => []];
+            return self::paginatedResult(false, 0, [], $page, $perPage);
         }
     }
 
-    /** @param array<int, int>|null $locs @return array{has_telemetry:bool, items:array<int, array<string, mixed>>} */
-    private function queryLacpIssues(?array $locs): array
+    /** @param array<int, int>|null $locs @return array{has_telemetry:bool, total:int, returned:int, has_more:bool, page:int, per_page:int, items:array<int, array<string, mixed>>} */
+    private function queryLacpIssues(?array $locs, int $page = 1, int $perPage = 40): array
     {
         try {
             $base = DB::table('ports as p')
@@ -556,27 +678,32 @@ final class LanOperationsService
                 $base->whereIn('d.location_id', $locs);
             }
             if (! (clone $base)->exists()) {
-                return ['has_telemetry' => false, 'items' => []];
+                return self::paginatedResult(false, 0, [], $page, $perPage);
             }
 
             $q = $base
                 ->leftJoin('locations as l', 'l.id', '=', 'd.location_id')
-                ->where('p.ifAdminStatus', 'up')->where('p.ifOperStatus', '!=', 'up')->limit(40);
+                ->where('p.ifAdminStatus', 'up')->where('p.ifOperStatus', '!=', 'up');
 
-            return ['has_telemetry' => true, 'items' => $q->get(['d.device_id', 'd.hostname', 'l.location as site', 'p.port_id', 'p.ifName', 'p.ifAlias', 'p.ifOperStatus'])->map(static fn ($r): array => (array) $r)->all()];
+            $total = (int) (clone $q)->count();
+            $items = $q->offset(($page - 1) * $perPage)->limit($perPage)
+                ->get(['d.device_id', 'd.hostname', 'l.location as site', 'p.port_id', 'p.ifName', 'p.ifAlias', 'p.ifOperStatus'])
+                ->map(static fn ($r): array => (array) $r)->all();
+
+            return self::paginatedResult(true, $total, $items, $page, $perPage);
         } catch (Throwable) {
-            return ['has_telemetry' => false, 'items' => []];
+            return self::paginatedResult(false, 0, [], $page, $perPage);
         }
     }
 
     /**
      * Evaluate actual normalized switch stack / VFL / virtual-chassis state sensors via `state_translations`.
-     * Scopes telemetry existence strictly to `$locs` and never misuses `sensor_alert = 1`.
+     * Scopes telemetry existence strictly to `$locs` and returns real uncapped totals.
      *
      * @param array<int, int>|null $locs
-     * @return array{has_telemetry:bool, items:array<int, array<string, mixed>>}
+     * @return array{has_telemetry:bool, total:int, returned:int, has_more:bool, page:int, per_page:int, items:array<int, array<string, mixed>>}
      */
-    private function querySwitchStackIssues(?array $locs): array
+    private function querySwitchStackIssues(?array $locs, int $page = 1, int $perPage = 40): array
     {
         try {
             $base = DB::table('sensors as s')
@@ -593,7 +720,7 @@ final class LanOperationsService
                 $base->whereIn('d.location_id', $locs);
             }
             if (! (clone $base)->exists()) {
-                return ['has_telemetry' => false, 'items' => []];
+                return self::paginatedResult(false, 0, [], $page, $perPage);
             }
 
             $rows = $base
@@ -604,33 +731,30 @@ final class LanOperationsService
                         ->whereColumn('st.state_value', '=', 's.sensor_current');
                 })
                 ->where(function ($w): void {
-                    // Only pull rows that are non-nominal (warning/critical/unknown) or untranslated
                     $w->whereNull('st.state_generic_value')
                         ->orWhere('st.state_generic_value', '!=', SensorHealthNormalizer::GENERIC_OK);
                 })
-                ->limit(200)
                 ->get(['d.device_id', 'd.hostname', 'l.location as site', 's.sensor_descr', 's.sensor_current', 'st.state_descr', 'st.state_generic_value'])
                 ->map(static fn ($r): array => (array) $r)
                 ->all();
 
-            return [
-                'has_telemetry' => true,
-                'items' => array_slice(SensorHealthNormalizer::evaluateStackSensors($rows), 0, 50),
-            ];
+            $all = SensorHealthNormalizer::evaluateStackSensors($rows);
+            $slice = array_slice($all, ($page - 1) * $perPage, $perPage);
+
+            return self::paginatedResult(true, count($all), $slice, $page, $perPage);
         } catch (Throwable) {
-            return ['has_telemetry' => false, 'items' => []];
+            return self::paginatedResult(false, 0, [], $page, $perPage);
         }
     }
 
     /**
      * Evaluate actual normalized PSU & power redundancy state sensors via `state_translations`.
-     * Pulls ALL PSU sensors for devices that have at least one non-OK PSU sensor so per-device
-     * redundancy (`1/2 PSUs healthy` = `redundancy_lost` warning) is evaluated accurately!
+     * Returns real uncapped per-device redundancy findings with pagination.
      *
      * @param array<int, int>|null $locs
-     * @return array{has_telemetry:bool, items:array<int, array<string, mixed>>}
+     * @return array{has_telemetry:bool, total:int, returned:int, has_more:bool, page:int, per_page:int, items:array<int, array<string, mixed>>}
      */
-    private function queryPowerRedundancyIssues(?array $locs): array
+    private function queryPowerRedundancyIssues(?array $locs, int $page = 1, int $perPage = 40): array
     {
         try {
             $base = DB::table('sensors as s')
@@ -646,10 +770,9 @@ final class LanOperationsService
                 $base->whereIn('d.location_id', $locs);
             }
             if (! (clone $base)->exists()) {
-                return ['has_telemetry' => false, 'items' => []];
+                return self::paginatedResult(false, 0, [], $page, $perPage);
             }
 
-            // Step 1: find device_ids with any non-OK PSU/redundancy state sensor
             $affectedDeviceIds = (clone $base)
                 ->leftJoin('sensors_to_state_indexes as ssi', 'ssi.sensor_id', '=', 's.sensor_id')
                 ->leftJoin('state_translations as st', function ($j): void {
@@ -661,16 +784,14 @@ final class LanOperationsService
                         ->orWhere('st.state_generic_value', '!=', SensorHealthNormalizer::GENERIC_OK);
                 })
                 ->distinct()
-                ->limit(100)
                 ->pluck('d.device_id')
                 ->map(static fn ($v): int => (int) $v)
                 ->all();
 
             if ($affectedDeviceIds === []) {
-                return ['has_telemetry' => true, 'items' => []];
+                return self::paginatedResult(true, 0, [], $page, $perPage);
             }
 
-            // Step 2: fetch ALL PSU/redundancy state sensors for those devices so redundancy (e.g. 1/2 up) is computed accurately
             $rows = $base
                 ->whereIn('d.device_id', $affectedDeviceIds)
                 ->leftJoin('locations as l', 'l.id', '=', 'd.location_id')
@@ -683,23 +804,23 @@ final class LanOperationsService
                 ->map(static fn ($r): array => (array) $r)
                 ->all();
 
-            return [
-                'has_telemetry' => true,
-                'items' => array_slice(SensorHealthNormalizer::evaluatePowerSensors($rows), 0, 50),
-            ];
+            $all = SensorHealthNormalizer::evaluatePowerSensors($rows);
+            $slice = array_slice($all, ($page - 1) * $perPage, $perPage);
+
+            return self::paginatedResult(true, count($all), $slice, $page, $perPage);
         } catch (Throwable) {
-            return ['has_telemetry' => false, 'items' => []];
+            return self::paginatedResult(false, 0, [], $page, $perPage);
         }
     }
 
     /**
-     * Independent Inventory Completeness module (missing serial, missing hardware/asset info, missing device role).
-     * Never conflated with Oxidized configuration backups.
+     * Independent Inventory Completeness module (missing serial, hardware/asset info, or device role).
+     * Returns real uncapped total count + paginated page slice.
      *
      * @param array<int, int>|null $locs
-     * @return array{has_telemetry:bool, items:array<int, array<string, mixed>>}
+     * @return array{has_telemetry:bool, total:int, returned:int, has_more:bool, page:int, per_page:int, items:array<int, array<string, mixed>>}
      */
-    private function queryInventoryCompleteness(?array $locs): array
+    private function queryInventoryCompleteness(?array $locs, int $page = 1, int $perPage = 40): array
     {
         try {
             $base = DB::table('devices as d')
@@ -708,17 +829,19 @@ final class LanOperationsService
                 $base->whereIn('d.location_id', $locs);
             }
             if (! (clone $base)->exists()) {
-                return ['has_telemetry' => false, 'items' => []];
+                return self::paginatedResult(false, 0, [], $page, $perPage);
             }
 
-            $rows = $base
+            $q = $base
                 ->leftJoin('locations as l', 'l.id', '=', 'd.location_id')
                 ->where(function ($w): void {
                     $w->whereNull('d.serial')->orWhere('d.serial', '')
                         ->orWhereNull('d.hardware')->orWhere('d.hardware', '')
                         ->orWhereNull('d.type')->orWhere('d.type', '')->orWhere('d.type', 'unknown');
-                })
-                ->limit(150)
+                });
+
+            $total = (int) (clone $q)->count();
+            $rows = $q->orderBy('d.hostname')->offset(($page - 1) * $perPage)->limit($perPage)
                 ->get(['d.device_id', 'd.hostname', 'l.location as site', 'd.os', 'd.version', 'd.serial', 'd.hardware', 'd.type']);
 
             $items = [];
@@ -746,9 +869,9 @@ final class LanOperationsService
                 ];
             }
 
-            return ['has_telemetry' => true, 'items' => $items];
+            return self::paginatedResult(true, $total, $items, $page, $perPage);
         } catch (Throwable) {
-            return ['has_telemetry' => false, 'items' => []];
+            return self::paginatedResult(false, 0, [], $page, $perPage);
         }
     }
 
