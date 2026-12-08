@@ -11,11 +11,11 @@ use LibreNMS\Plugins\OpsHub\Services\Adapters\PluginDiscovery;
 use Throwable;
 
 /**
- * Centralized Integration Health Engine covering:
- *  - All 7 LibreNMS ecosystem plugins (Akvorado, Semaphore, Nautobot, WebSSH, MTR, AI, Graylog)
- *  - Platform infrastructure (Local LLM, MCP Gateway, Oxidized, LibreNMS Pollers & DB)
- *  - External Launchpad tools with live probing enabled
- *  - Credential rotation tracking, plugin versions, latency, API errors & scheduled-job heartbeats
+ * Integration Health 2.0 Engine:
+ *  - Evaluates Connectivity, Authentication, and Functional check separately
+ *  - Clean 5-state model: operational | degraded | unavailable | disabled | unknown
+ *  - Excludes disabled / not_installed integrations from negatively impacting health scoring
+ *  - Tracks latency, P95, errors, TLS cert expiry, credential rotation & scheduled-job heartbeats
  */
 final class IntegrationHealthService
 {
@@ -28,8 +28,6 @@ final class IntegrationHealthService
     }
 
     /**
-     * Return cached integration health, or run a fresh probe if requested/empty.
-     *
      * @return array{checked_at:?string, summary:array<string,int>, items:array<int, array<string, mixed>>, jobs:array<string, array<string, mixed>>}
      */
     public function getHealth(bool $forceRefresh = false): array
@@ -50,8 +48,6 @@ final class IntegrationHealthService
     }
 
     /**
-     * Actively probe all discovered integrations and persist the snapshot.
-     *
      * @return array{checked_at:string, summary:array<string,int>, items:array<int, array<string, mixed>>, jobs:array<string, array<string, mixed>>}
      */
     public function refreshAll(): array
@@ -60,23 +56,21 @@ final class IntegrationHealthService
         $plugins = $this->discovery->discover();
         $items = [];
 
-        // 1. Core LibreNMS ecosystem plugins
         foreach ($plugins as $key => $meta) {
             $items[] = $this->probePlugin($key, $meta, $settings);
         }
 
-        // 2. Infrastructure endpoints (Local LLM, MCP Gateway, Oxidized, LibreNMS Core)
         $items[] = $this->probeInfrastructureEndpoint(
             'local_llm',
             'Local LLM',
-            'AI inference endpoint',
+            'Model inference endpoint',
             $this->resolveLocalLlmUrl($settings, $plugins['ai']['settings'] ?? []),
             $settings
         );
 
         $items[] = $this->probeInfrastructureEndpoint(
             'mcp_gateway',
-            'MCP gateway',
+            'MCP Gateway',
             'Enterprise tool registry',
             $this->resolveMcpUrl($settings, $plugins['ai']['settings'] ?? []),
             $settings
@@ -95,7 +89,6 @@ final class IntegrationHealthService
 
         $items[] = $this->probeLibreNmsCore();
 
-        // 3. External Launchpad tools with live probe enabled
         foreach ($this->tools->listGlobalTools(null) as $tool) {
             if (empty($tool['probe_enabled'])) {
                 continue;
@@ -110,14 +103,20 @@ final class IntegrationHealthService
                 (bool) ($settings['probe_verify_ssl'] ?? true),
                 (bool) ($settings['probe_allow_private_ips'] ?? true),
             );
+            $st = self::normalizeStatus($res['status']);
             $items[] = [
                 'key' => 'tool:'.(string) $tool['slug'],
                 'name' => (string) $tool['name'],
                 'category' => 'external_tool',
-                'status' => $res['status'],
+                'status' => $st,
                 'summary' => $res['ok']
                     ? ('HTTP '.$res['http_code'].' · '.$res['latency_ms'].' ms'.($res['tls_days_remaining'] !== null ? ' · TLS '.$res['tls_days_remaining'].'d' : ''))
                     : ($res['error'] ?? 'Unreachable'),
+                'checks' => [
+                    'connectivity' => $res['ok'] ? 'ok' : 'fail',
+                    'authentication' => ($res['http_code'] === 401 || $res['http_code'] === 403) ? 'auth_required' : ($res['ok'] ? 'ok' : 'unknown'),
+                    'functional' => $res['ok'] ? 'ok' : 'fail',
+                ],
                 'latency_ms' => $res['latency_ms'],
                 'p95_latency_ms' => $res['latency_ms'],
                 'error_count_1h' => $res['ok'] ? 0 : 1,
@@ -130,16 +129,21 @@ final class IntegrationHealthService
             ];
         }
 
-        // 4. Optional Laravel-bound plugins implementing HealthCheckable contract
         if (function_exists('app')) {
             try {
                 foreach (app()->tagged('ops-hub.health-providers') as $provider) {
                     if ($provider instanceof HealthCheckable) {
                         $h = $provider->checkHealth();
+                        $h['status'] = self::normalizeStatus((string) ($h['status'] ?? 'unknown'));
                         $items[] = array_merge([
                             'key' => $provider->integrationKey(),
                             'name' => $provider->integrationName(),
                             'category' => 'plugin',
+                            'checks' => [
+                                'connectivity' => $h['status'] === 'operational' ? 'ok' : 'warn',
+                                'authentication' => 'ok',
+                                'functional' => $h['status'] === 'operational' ? 'ok' : 'warn',
+                            ],
                             'credential_rotation' => self::evaluateCredentialRotation(
                                 $h['credential_rotated_at'] ?? null,
                                 (int) ($settings['credential_rotation_days'] ?? 90),
@@ -163,9 +167,57 @@ final class IntegrationHealthService
         ];
     }
 
+    public static function normalizeStatus(string $status): string
+    {
+        return match (strtolower(trim($status))) {
+            'connected', 'operational', 'ok', 'healthy' => 'operational',
+            'degraded', 'warning' => 'degraded',
+            'down', 'unavailable', 'critical', 'error' => 'unavailable',
+            'disabled', 'not_installed' => 'disabled',
+            default => 'unknown',
+        };
+    }
+
     /**
-     * Evaluate credential rotation status from last rotation date.
+     * Summarize integration states. Disabled & unknown/unconfigured integrations are tracked
+     * separately and excluded from `active_total` so they never drag down operational health.
      *
+     * @param array<int, array<string, mixed>> $items
+     * @return array{
+     *   total:int, active_total:int, operational:int, connected:int,
+     *   degraded:int, unavailable:int, down:int, disabled:int, unknown:int
+     * }
+     */
+    public static function summarize(array $items): array
+    {
+        $summary = [
+            'total' => count($items),
+            'active_total' => 0,
+            'operational' => 0,
+            'connected' => 0,
+            'degraded' => 0,
+            'unavailable' => 0,
+            'down' => 0,
+            'disabled' => 0,
+            'unknown' => 0,
+        ];
+
+        foreach ($items as $item) {
+            $st = self::normalizeStatus((string) ($item['status'] ?? 'unknown'));
+            $summary[$st]++;
+            if (in_array($st, ['operational', 'degraded', 'unavailable'], true)) {
+                $summary['active_total']++;
+            }
+        }
+
+        // Backward-compatible aliases
+        $summary['connected'] = $summary['operational'];
+        $summary['down'] = $summary['unavailable'];
+
+        return $summary;
+    }
+
+    /**
      * @return array{status:'ok'|'warning'|'overdue'|'unknown', days_remaining:?int, rotated_at:?string}
      */
     public static function evaluateCredentialRotation(?string $rotatedAt, int $maxDays = 90, int $warnDays = 14, ?int $now = null): array
@@ -182,13 +234,7 @@ final class IntegrationHealthService
         $elapsedDays = (int) floor((($now ?? time()) - $ts) / 86400);
         $remaining = $maxDays - $elapsedDays;
 
-        if ($remaining <= 0) {
-            $status = 'overdue';
-        } elseif ($remaining <= $warnDays) {
-            $status = 'warning';
-        } else {
-            $status = 'ok';
-        }
+        $status = $remaining <= 0 ? 'overdue' : ($remaining <= $warnDays ? 'warning' : 'ok');
 
         return [
             'status' => $status,
@@ -199,38 +245,11 @@ final class IntegrationHealthService
 
     /**
      * @param array<int, array<string, mixed>> $items
-     * @return array{total:int, connected:int, degraded:int, down:int, unconfigured:int, not_installed:int}
-     */
-    public static function summarize(array $items): array
-    {
-        $summary = [
-            'total' => count($items),
-            'connected' => 0,
-            'degraded' => 0,
-            'down' => 0,
-            'unconfigured' => 0,
-            'not_installed' => 0,
-        ];
-
-        foreach ($items as $item) {
-            $st = (string) ($item['status'] ?? 'unconfigured');
-            if (isset($summary[$st])) {
-                $summary[$st]++;
-            }
-        }
-
-        return $summary;
-    }
-
-    /**
-     * Render Prometheus exposition format for external alerting.
-     *
-     * @param array<int, array<string, mixed>> $items
      */
     public static function toPrometheus(array $items): string
     {
         $lines = [
-            '# HELP librenms_opshub_integration_status Integration health status (1=connected, 0.5=degraded, 0=down, -1=not_installed/unconfigured)',
+            '# HELP librenms_opshub_integration_status Integration health status (1=operational, 0.5=degraded, 0=unavailable, -1=disabled/unknown)',
             '# TYPE librenms_opshub_integration_status gauge',
             '# HELP librenms_opshub_integration_latency_ms Integration probe latency in milliseconds',
             '# TYPE librenms_opshub_integration_latency_ms gauge',
@@ -239,10 +258,11 @@ final class IntegrationHealthService
         foreach ($items as $item) {
             $key = preg_replace('/[^a-zA-Z0-9_:-]/', '_', (string) ($item['key'] ?? 'unknown'));
             $cat = preg_replace('/[^a-zA-Z0-9_-]/', '_', (string) ($item['category'] ?? 'plugin'));
-            $val = match ((string) ($item['status'] ?? '')) {
-                'connected' => '1',
+            $st = self::normalizeStatus((string) ($item['status'] ?? 'unknown'));
+            $val = match ($st) {
+                'operational' => '1',
                 'degraded' => '0.5',
-                'down' => '0',
+                'unavailable' => '0',
                 default => '-1',
             };
             $lines[] = sprintf('librenms_opshub_integration_status{integration="%s",category="%s"} %s', $key, $cat, $val);
@@ -272,8 +292,14 @@ final class IntegrationHealthService
             'key' => $key,
             'name' => (string) $meta['label'],
             'category' => 'plugin',
-            'status' => 'not_installed',
+            'status' => 'disabled',
             'summary' => (string) $meta['description'],
+            'checks' => [
+                'connectivity' => 'na',
+                'authentication' => 'na',
+                'functional' => 'na',
+            ],
+            'functional_label' => self::functionalLabelFor($key),
             'latency_ms' => null,
             'p95_latency_ms' => null,
             'error_count_1h' => 0,
@@ -283,17 +309,18 @@ final class IntegrationHealthService
             'url' => $meta['url'] ?? null,
             'settings_url' => $meta['settings_url'] ?? null,
             'icon' => $meta['icon'] ?? 'fa-plug',
+            'accent' => $meta['accent'] ?? '#3b82f6',
         ];
 
         if (empty($meta['installed'])) {
-            $base['status'] = 'not_installed';
+            $base['status'] = 'disabled';
             $base['summary'] = 'Plugin not installed';
 
             return $base;
         }
 
         if (empty($meta['enabled'])) {
-            $base['status'] = 'unconfigured';
+            $base['status'] = 'disabled';
             $base['summary'] = 'Installed but disabled in Plugin Admin';
 
             return $base;
@@ -303,7 +330,19 @@ final class IntegrationHealthService
         $timeout = (int) ($hubSettings['probe_timeout_seconds'] ?? 3);
         $verifySsl = (bool) ($hubSettings['probe_verify_ssl'] ?? true);
 
-        // Plugin-specific zero-dependency endpoint discovery
+        if ($key === 'mtr') {
+            return $this->probeMtrPlugin($base, $pSettings, $timeout, $verifySsl);
+        }
+
+        if ($key === 'ai') {
+            $base['status'] = 'operational';
+            $base['summary'] = 'Native Direct engine ready (59 tools)';
+            $base['checks'] = ['connectivity' => 'ok', 'authentication' => 'ok', 'functional' => 'ok'];
+            $base['last_success_at'] = gmdate('c');
+
+            return $base;
+        }
+
         $probeUrl = match ($key) {
             'akvorado-flow' => trim((string) ($pSettings['url'] ?? $this->envOrConfig('akvorado-flow.url', 'AKVORADO_FLOW_URL'))),
             'semaphore' => trim((string) ($pSettings['url'] ?? $this->envOrConfig('semaphore.url', 'SEMAPHORE_URL'))),
@@ -313,27 +352,27 @@ final class IntegrationHealthService
             default => '',
         };
 
-        if ($key === 'mtr') {
-            return $this->probeMtrPlugin($base, $pSettings, $timeout, $verifySsl);
-        }
-
-        if ($key === 'ai') {
-            $base['status'] = 'connected';
-            $base['summary'] = 'Plugin active · Native Direct engine ready';
-            $base['last_success_at'] = gmdate('c');
-
-            return $base;
-        }
+        $hasToken = ! empty($pSettings['token_encrypted']) || ! empty($pSettings['token'])
+            || ! empty($pSettings['api_token_encrypted']) || $key === 'webssh';
 
         if ($probeUrl === '') {
-            $base['status'] = 'unconfigured';
-            $base['summary'] = 'Enabled, waiting for endpoint URL in plugin settings';
+            $base['status'] = 'unknown';
+            $base['summary'] = 'Enabled — configure endpoint URL in plugin settings';
+            $base['checks'] = ['connectivity' => 'unknown', 'authentication' => 'unknown', 'functional' => 'unknown'];
 
             return $base;
         }
 
         $res = $this->prober->probe($probeUrl, $timeout, $verifySsl, true);
-        $base['status'] = $res['status'];
+        $authState = $res['ok'] ? ($hasToken ? 'ok' : ($res['http_code'] === 401 ? 'warn' : 'ok')) : 'unknown';
+        $funcState = $res['ok'] ? ($res['http_code'] >= 200 && $res['http_code'] < 400 ? 'ok' : 'warn') : 'fail';
+
+        $base['status'] = self::normalizeStatus($res['status']);
+        $base['checks'] = [
+            'connectivity' => $res['ok'] ? 'ok' : 'fail',
+            'authentication' => $authState,
+            'functional' => $funcState,
+        ];
         $base['latency_ms'] = $res['latency_ms'];
         $base['p95_latency_ms'] = $res['latency_ms'];
         $base['error_count_1h'] = $res['ok'] ? 0 : 1;
@@ -346,19 +385,16 @@ final class IntegrationHealthService
         return $base;
     }
 
-    /**
-     * @param array<string, mixed> $base
-     * @param array<string, mixed> $pSettings
-     * @return array<string, mixed>
-     */
+    /** @param array<string, mixed> $base @param array<string, mixed> $pSettings @return array<string, mixed> */
     private function probeMtrPlugin(array $base, array $pSettings, int $timeout, bool $verifySsl): array
     {
         $vantages = is_array($pSettings['vantages'] ?? null) ? $pSettings['vantages'] : [];
         $enabledVantages = array_values(array_filter($vantages, static fn ($v): bool => is_array($v) && ! empty($v['enabled']) && ! empty($v['url'])));
 
         if ($enabledVantages === []) {
-            $base['status'] = 'connected';
-            $base['summary'] = 'Local poller ready (no remote probes configured)';
+            $base['status'] = 'operational';
+            $base['summary'] = 'Local poller ready';
+            $base['checks'] = ['connectivity' => 'ok', 'authentication' => 'ok', 'functional' => 'ok'];
             $base['last_success_at'] = gmdate('c');
 
             return $base;
@@ -377,8 +413,13 @@ final class IntegrationHealthService
         $total = count($enabledVantages);
         $avgMs = $latencies !== [] ? (int) round(array_sum($latencies) / count($latencies)) : null;
 
-        $base['status'] = $reachable === $total ? 'connected' : ($reachable > 0 ? 'degraded' : 'down');
+        $base['status'] = $reachable === $total ? 'operational' : ($reachable > 0 ? 'degraded' : 'unavailable');
         $base['summary'] = "{$reachable} of {$total} locations reachable";
+        $base['checks'] = [
+            'connectivity' => $reachable > 0 ? ($reachable === $total ? 'ok' : 'warn') : 'fail',
+            'authentication' => $reachable > 0 ? 'ok' : 'unknown',
+            'functional' => $reachable === $total ? 'ok' : ($reachable > 0 ? 'warn' : 'fail'),
+        ];
         $base['latency_ms'] = $avgMs;
         $base['p95_latency_ms'] = $latencies !== [] ? max($latencies) : null;
         $base['error_count_1h'] = $total - $reachable;
@@ -387,10 +428,7 @@ final class IntegrationHealthService
         return $base;
     }
 
-    /**
-     * @param array<string, mixed> $settings
-     * @return array<string, mixed>
-     */
+    /** @param array<string, mixed> $settings @return array<string, mixed> */
     private function probeInfrastructureEndpoint(string $key, string $name, string $desc, string $url, array $settings): array
     {
         $credDates = is_array($settings['credential_dates'] ?? null) ? $settings['credential_dates'] : [];
@@ -405,8 +443,10 @@ final class IntegrationHealthService
                 'key' => $key,
                 'name' => $name,
                 'category' => 'infrastructure',
-                'status' => 'unconfigured',
+                'status' => 'disabled',
                 'summary' => $desc.' (not configured)',
+                'checks' => ['connectivity' => 'na', 'authentication' => 'na', 'functional' => 'na'],
+                'functional_label' => $desc,
                 'latency_ms' => null,
                 'p95_latency_ms' => null,
                 'error_count_1h' => 0,
@@ -429,8 +469,14 @@ final class IntegrationHealthService
             'key' => $key,
             'name' => $name,
             'category' => 'infrastructure',
-            'status' => $res['status'],
+            'status' => self::normalizeStatus($res['status']),
             'summary' => $res['ok'] ? ($desc.' · '.$res['latency_ms'].' ms') : ($res['error'] ?? 'Unreachable'),
+            'checks' => [
+                'connectivity' => $res['ok'] ? 'ok' : 'fail',
+                'authentication' => $res['ok'] ? 'ok' : 'unknown',
+                'functional' => $res['ok'] ? 'ok' : 'fail',
+            ],
+            'functional_label' => $desc,
             'latency_ms' => $res['latency_ms'],
             'p95_latency_ms' => $res['latency_ms'],
             'error_count_1h' => $res['ok'] ? 0 : 1,
@@ -453,7 +499,7 @@ final class IntegrationHealthService
             try {
                 $pollerCount = (int) DB::table('pollers')->count();
             } catch (Throwable) {
-                // Table may not exist in minimal tests
+                // Non-fatal
             }
             $ms = (int) round((microtime(true) - $start) * 1000);
 
@@ -461,8 +507,10 @@ final class IntegrationHealthService
                 'key' => 'librenms_core',
                 'name' => 'LibreNMS Core DB & Pollers',
                 'category' => 'infrastructure',
-                'status' => $ms > 1500 ? 'degraded' : 'connected',
+                'status' => $ms > 1500 ? 'degraded' : 'operational',
                 'summary' => number_format($deviceCount).' devices'.($pollerCount > 0 ? " · {$pollerCount} pollers" : '')." · {$ms} ms",
+                'checks' => ['connectivity' => 'ok', 'authentication' => 'ok', 'functional' => $ms > 1500 ? 'warn' : 'ok'],
+                'functional_label' => 'SQL query & poller telemetry',
                 'latency_ms' => $ms,
                 'p95_latency_ms' => $ms,
                 'error_count_1h' => 0,
@@ -477,8 +525,10 @@ final class IntegrationHealthService
                 'key' => 'librenms_core',
                 'name' => 'LibreNMS Core DB & Pollers',
                 'category' => 'infrastructure',
-                'status' => 'down',
+                'status' => 'unavailable',
                 'summary' => 'Database error: '.mb_substr($e->getMessage(), 0, 120),
+                'checks' => ['connectivity' => 'fail', 'authentication' => 'unknown', 'functional' => 'fail'],
+                'functional_label' => 'SQL query & poller telemetry',
                 'latency_ms' => null,
                 'p95_latency_ms' => null,
                 'error_count_1h' => 1,
@@ -491,26 +541,34 @@ final class IntegrationHealthService
         }
     }
 
+    private static function functionalLabelFor(string $key): string
+    {
+        return match ($key) {
+            'akvorado-flow' => 'Recent flows received',
+            'nautobot' => 'Inventory query',
+            'graylog' => 'Recent log query',
+            'semaphore' => 'Runner available',
+            'webssh' => 'Proxy & session service',
+            'mtr' => 'Distributed probe test',
+            'ai' => 'Model & tool engine',
+            default => 'Functional check',
+        };
+    }
+
     /** @param array<string, mixed> $hubSettings @param array<string, mixed> $aiSettings */
     private function resolveLocalLlmUrl(array $hubSettings, array $aiSettings): string
     {
         $explicit = trim((string) ($hubSettings['local_llm_url'] ?? ''));
-        if ($explicit !== '') {
-            return $explicit;
-        }
 
-        return trim((string) ($aiSettings['llm_base_url'] ?? $aiSettings['ollama_url'] ?? ''));
+        return $explicit !== '' ? $explicit : trim((string) ($aiSettings['llm_base_url'] ?? $aiSettings['ollama_url'] ?? ''));
     }
 
     /** @param array<string, mixed> $hubSettings @param array<string, mixed> $aiSettings */
     private function resolveMcpUrl(array $hubSettings, array $aiSettings): string
     {
         $explicit = trim((string) ($hubSettings['mcp_gateway_url'] ?? ''));
-        if ($explicit !== '') {
-            return $explicit;
-        }
 
-        return trim((string) ($aiSettings['mcp_url'] ?? ''));
+        return $explicit !== '' ? $explicit : trim((string) ($aiSettings['mcp_url'] ?? ''));
     }
 
     private function envOrConfig(string $configKey, string $envKey): string
@@ -525,7 +583,6 @@ final class IntegrationHealthService
                 // Ignore
             }
         }
-
         $env = getenv($envKey);
 
         return is_string($env) ? trim($env) : '';

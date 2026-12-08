@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace LibreNMS\Plugins\OpsHub\Http\Controllers;
 
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
 use Illuminate\View\View;
@@ -18,11 +19,18 @@ final class SiteController extends Controller
     {
         $user = $request->user();
         $sites = $sitesService->listSites($user);
+        $groupBy = in_array($request->query('group'), ['prefix', 'status', 'all'], true)
+            ? (string) $request->query('group') : 'prefix';
+        $statusFilter = in_array($request->query('status'), ['all', 'critical', 'degraded', 'healthy', 'unknown', 'affected'], true)
+            ? (string) $request->query('status') : 'all';
 
         return view('ops-hub::sites.index', [
             'activeTab' => 'sites',
             'isAdmin' => AccessGuard::isAdmin($user),
             'sites' => $sites,
+            'heatmapGroups' => SiteAggregatorService::groupSitesForHeatmap($sites, $groupBy),
+            'groupBy' => $groupBy,
+            'statusFilter' => $statusFilter,
         ]);
     }
 
@@ -48,9 +56,21 @@ final class SiteController extends Controller
         ]);
     }
 
-    /**
-     * Progressive async AJAX loader for each domain tab on the Site Operations Dashboard.
-     */
+    public function linkCustomMap(Request $request, int $locationId, SiteAggregatorService $sitesService): RedirectResponse
+    {
+        if (! AccessGuard::isAdmin($request->user())) {
+            abort(403);
+        }
+
+        $mapId = (int) $request->input('custom_map_id', 0);
+        $label = trim((string) $request->input('label', ''));
+        if ($mapId > 0) {
+            $sitesService->linkCustomMapToSite($locationId, $mapId, $label);
+        }
+
+        return redirect()->route('ops_hub.sites.show', ['locationId' => $locationId])->with('ops_hub_ok', 'Custom Map linked to site.');
+    }
+
     public function section(Request $request, int $locationId, string $section, SiteAggregatorService $sitesService): JsonResponse
     {
         $allowed = ['wan', 'traffic', 'compliance', 'changes', 'incidents', 'security', 'contacts'];
@@ -58,8 +78,6 @@ final class SiteController extends Controller
             return response()->json(['error' => 'Invalid section'], 400);
         }
 
-        $data = $sitesService->loadSiteSection($locationId, $section, $request->user());
-
-        return response()->json($data);
+        return response()->json($sitesService->loadSiteSection($locationId, $section, $request->user()));
     }
 }

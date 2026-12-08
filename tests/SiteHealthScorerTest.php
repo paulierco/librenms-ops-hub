@@ -11,55 +11,65 @@ final class SiteHealthScorerTest extends TestCase
 {
     public function testHealthySiteScores100(): void
     {
-        $penalties = SiteHealthScorer::penaltiesFromMetrics([
-            'devices_total' => 124,
+        $res = SiteHealthScorer::evaluate([
+            'devices_monitored' => 124,
             'devices_down' => 0,
+            'core_total' => 2,
+            'core_down' => 0,
             'alerts_active' => 0,
             'alerts_critical' => 0,
-            'wan_total' => 2,
-            'wan_degraded' => 0,
         ]);
 
-        $res = SiteHealthScorer::score($penalties);
         self::assertSame(100, $res['score']);
         self::assertSame('healthy', $res['status']);
-        self::assertSame([], $res['drivers']);
+        self::assertNull($res['override']);
+        self::assertCount(7, $res['dimensions']);
     }
 
-    public function testDegradedFactoryProducesExpectedScoreAndSortedDrivers(): void
+    public function testCriticalAlertNeverClassifiedAsHealthy(): void
     {
-        $penalties = SiteHealthScorer::penaltiesFromMetrics([
-            'devices_total' => 124,
-            'devices_down' => 2,
-            'alerts_active' => 7,
-            'alerts_critical' => 2,
-            'wan_total' => 2,
-            'wan_degraded' => 1,
-            'compliance_pct' => 87,
-            'documentation_pct' => 91,
+        // Regression test for Bocsig / Ineu-Hotel live screenshot bug
+        $res = SiteHealthScorer::evaluate([
+            'devices_monitored' => 20,
+            'devices_down' => 0,
+            'alerts_active' => 1,
+            'alerts_critical' => 1,
         ]);
 
-        $res = SiteHealthScorer::score($penalties);
         self::assertSame('degraded', $res['status']);
-        self::assertGreaterThanOrEqual(60, $res['score']);
-        self::assertLessThan(85, $res['score']);
-        self::assertNotEmpty($res['drivers']);
-        self::assertGreaterThanOrEqual($res['drivers'][1]['penalty'], $res['drivers'][0]['penalty']);
+        self::assertLessThanOrEqual(80, $res['score']);
+        self::assertSame('Critical alert active', $res['override']);
     }
 
-    public function testCriticalOutageScoresBelow60(): void
+    public function testCoreSwitchDownForcesCriticalOverride(): void
     {
-        $penalties = SiteHealthScorer::penaltiesFromMetrics([
-            'devices_total' => 40,
-            'devices_down' => 20,
-            'alerts_active' => 15,
-            'alerts_critical' => 8,
-            'wan_total' => 2,
-            'wan_degraded' => 2,
+        $res = SiteHealthScorer::evaluate([
+            'devices_monitored' => 100,
+            'devices_down' => 1,
+            'core_total' => 2,
+            'core_down' => 1,
+            'alerts_active' => 2,
+            'alerts_critical' => 1,
         ]);
 
-        $res = SiteHealthScorer::score($penalties);
         self::assertSame('critical', $res['status']);
-        self::assertLessThan(60, $res['score']);
+        self::assertLessThanOrEqual(55, $res['score']);
+        self::assertSame('Core switch down', $res['primary_issue']);
+    }
+
+    public function testStaleMonitoringForcesUnknownAndMaintenanceForcesMaintenance(): void
+    {
+        $stale = SiteHealthScorer::evaluate([
+            'devices_monitored' => 10,
+            'stale_devices' => 10,
+        ]);
+        self::assertSame('unknown', $stale['status']);
+
+        $maint = SiteHealthScorer::evaluate([
+            'devices_monitored' => 10,
+            'devices_down' => 2,
+            'in_maintenance' => true,
+        ]);
+        self::assertSame('maintenance', $maint['status']);
     }
 }

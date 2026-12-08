@@ -3,197 +3,294 @@
 @section('ops_hub_content')
 @php
     $st = (string) ($site['status'] ?? 'healthy');
-    $badgeClass = $st === 'critical' ? 'oh-b-crit' : ($st === 'degraded' ? 'oh-b-warn' : 'oh-b-ok');
+    $badgeClass = match($st) {
+        'critical' => 'oh-b-crit',
+        'degraded' => 'oh-b-warn',
+        'unknown' => 'oh-b-muted',
+        'maintenance' => 'oh-b-info',
+        default => 'oh-b-ok',
+    };
+    $score = (int) ($site['health_score'] ?? 100);
+    $ringColor = $st === 'critical' ? '#ef4444' : ($st === 'degraded' ? '#f59e0b' : ($st === 'unknown' ? '#64748b' : '#10b981'));
+    $circumference = 2 * M_PI * 44;
+    $dashOffset = $circumference * (1 - ($score / 100));
     $topo = $site['topology'] ?? ['wan' => ['label' => 'WAN / Internet', 'status' => 'healthy'], 'cores' => [], 'zones' => []];
+    $customMaps = $site['custom_maps'] ?? [];
     $colorMap = [
         'healthy' => ['fill' => '#143325', 'stroke' => '#22c55e'],
         'degraded' => ['fill' => '#3b2e13', 'stroke' => '#f59e0b'],
         'critical' => ['fill' => '#3f1518', 'stroke' => '#ef4444'],
     ];
+    $primaryDeviceId = (int) ($site['current_issue']['device_id'] ?? ($site['devices'][0]['device_id'] ?? 0));
 @endphp
 
-{{-- Unified Site Overview Card (Hero KPIs + Logical Topology + AI Summary) --}}
+{{-- Site 360° Header --}}
 <div class="oh-card">
-    <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:10px;margin-bottom:18px">
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:12px;margin-bottom:14px">
         <div>
-            <h2 style="margin:0;font-weight:700">{{ $site['location_name'] }} — Network overview</h2>
-            <div class="oh-muted" style="font-size:13px;margin-top:3px">
-                Site operations dashboard · Health score <strong>{{ (int) $site['health_score'] }}/100</strong>
-                @if(!empty($site['refreshed_at'])) · Updated {{ $site['refreshed_at'] }} @endif
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+                <h2 style="margin:0;font-weight:700">{{ $site['location_name'] }} — Site 360°</h2>
+                <span class="oh-badge {{ $badgeClass }}">{{ ucfirst($st) }}</span>
+                @if(!empty($site['override']))
+                    <span class="oh-badge oh-b-warn" title="Hard operational override applied">{{ $site['override'] }}</span>
+                @endif
+            </div>
+            <div class="oh-muted" style="font-size:12.5px;margin-top:4px">
+                Monitored: <strong>{{ (int) $site['devices_online'] }}/{{ (int) $site['devices_monitored'] }}</strong> online
+                @if($site['devices_down'] > 0) · <span class="text-danger">{{ (int) $site['devices_down'] }} down</span>@endif
+                @if($site['devices_disabled'] > 0) · {{ (int) $site['devices_disabled'] }} disabled @endif
+                @if($site['devices_ignored'] > 0) · {{ (int) $site['devices_ignored'] }} ignored @endif
+                · Refreshed {{ $site['refreshed_at'] }}
             </div>
         </div>
         <div style="display:flex;gap:8px;align-items:center">
-            <span class="oh-badge {{ $badgeClass }}">{{ ucfirst($st) }}</span>
-            <a href="{{ route('ops_hub.sites.show', ['locationId' => $site['location_id'], 'refresh' => 1]) }}" class="btn btn-default btn-xs">
-                <i class="fa fa-refresh"></i> Refresh
-            </a>
+            <a href="{{ route('ops_hub.sites.index') }}" class="btn btn-default btn-xs">&larr; All Sites</a>
+            <a href="{{ route('ops_hub.sites.show', ['locationId' => $site['location_id'], 'refresh' => 1]) }}" class="btn btn-default btn-xs"><i class="fa fa-refresh"></i> Refresh</a>
         </div>
     </div>
 
-    {{-- 6 Hero KPIs matching Unified Site Dashboard --}}
-    <div class="oh-kpi-grid" style="grid-template-columns:repeat(auto-fit, minmax(180px, 1fr));margin-bottom:20px">
-        <div class="oh-sub">
-            <div class="oh-muted" style="font-size:12px">Network devices</div>
-            <div class="oh-kpi-val">{{ (int) $site['devices_total'] }}</div>
-            <div style="font-size:12px">
-                <span class="text-success">{{ (int) $site['devices_online'] }} online</span>
-                @if($site['devices_down'] > 0) · <span class="text-danger">{{ (int) $site['devices_down'] }} down</span> @endif
+    {{-- Top Row: Explainable Site Health Donut + Current Issue & 6 Contextual Quick Actions --}}
+    <div class="row">
+        <div class="col-md-6">
+            <div class="oh-sub" style="height:100%">
+                <div style="display:flex;gap:18px;align-items:center;flex-wrap:wrap">
+                    <svg width="110" height="110" viewBox="0 0 110 110" style="flex-shrink:0">
+                        <circle cx="55" cy="55" r="44" fill="none" stroke="rgba(148,163,184,.2)" stroke-width="10" />
+                        <circle cx="55" cy="55" r="44" fill="none" stroke="{{ $ringColor }}" stroke-width="10"
+                                stroke-dasharray="{{ round($circumference, 2) }}"
+                                stroke-dashoffset="{{ round($dashOffset, 2) }}"
+                                stroke-linecap="round" transform="rotate(-90 55 55)" />
+                        <text x="55" y="54" text-anchor="middle" fill="currentColor" font-size="24" font-weight="700">{{ $score }}</text>
+                        <text x="55" y="70" text-anchor="middle" fill="#94a3b8" font-size="10">out of 100</text>
+                    </svg>
+                    <div style="flex:1;min-width:210px">
+                        @foreach($site['dimensions'] ?? [] as $dim)
+                            @php $dc = $dim['pct'] >= 90 ? '#22c55e' : ($dim['pct'] >= 65 ? '#f59e0b' : '#ef4444'); @endphp
+                            <div style="margin-bottom:6px">
+                                <div style="display:flex;justify-content:space-between;font-size:11.5px">
+                                    <span class="oh-muted">{{ $dim['label'] }} ({{ $dim['weight'] }}%)</span>
+                                    <strong>{{ $dim['pct'] }}%</strong>
+                                </div>
+                                <div class="oh-bar-track" style="height:5px;margin:2px 0"><div class="oh-bar-fill" style="width:{{ $dim['pct'] }}%;background:{{ $dc }}"></div></div>
+                            </div>
+                        @endforeach
+                    </div>
+                </div>
+                <div style="margin-top:10px;padding-top:8px;border-top:1px solid var(--oh-border, #2c313a)">
+                    <div style="font-size:12px;font-weight:700;margin-bottom:4px">Why is this site {{ $st }}?</div>
+                    <ul style="margin:0;padding-left:18px;font-size:12px" class="oh-muted">
+                        @foreach($site['reasons'] ?? [] as $reason)
+                            <li>{{ $reason }}</li>
+                        @endforeach
+                    </ul>
+                </div>
             </div>
         </div>
-        <div class="oh-sub">
-            <div class="oh-muted" style="font-size:12px">Active alerts</div>
-            <div class="oh-kpi-val" style="color:{{ $site['alerts_critical'] > 0 ? '#ef4444' : ($site['alerts_active'] > 0 ? '#f59e0b' : '#10b981') }}">{{ (int) $site['alerts_active'] }}</div>
-            <div class="oh-muted" style="font-size:12px">{{ (int) $site['alerts_critical'] }} critical</div>
-        </div>
-        <div class="oh-sub">
-            <div class="oh-muted" style="font-size:12px">WAN circuits</div>
-            <div class="oh-kpi-val">{{ (int) $site['wan_total'] }}</div>
-            <div style="font-size:12px" class="{{ $site['wan_degraded'] > 0 ? 'text-warning' : 'oh-muted' }}">
-                {{ $site['wan_degraded'] > 0 ? ((int) $site['wan_degraded'].' degraded') : 'All nominal' }}
+
+        <div class="col-md-6">
+            <div class="oh-sub" style="height:100%;display:flex;flex-direction:column;justify-content:space-between;gap:10px">
+                <div>
+                    <div class="oh-muted" style="font-size:11.5px;text-transform:uppercase;margin-bottom:4px">Current issue &amp; AI summary</div>
+                    @if(!empty($site['current_issue']))
+                        <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 10px;border-radius:7px;background:rgba(239,68,68,.12);border:1px solid rgba(239,68,68,.3);margin-bottom:8px">
+                            <strong style="color:#f87171"><i class="fa fa-exclamation-circle"></i> {{ $site['current_issue']['message'] }}</strong>
+                            <span class="oh-muted" style="font-size:11.5px">{{ $site['current_issue']['since'] }}</span>
+                        </div>
+                    @endif
+                    <div style="font-size:12.5px;padding:8px 10px;border-radius:7px;border-left:3px solid #3b82f6;background:rgba(59,130,246,.07)">
+                        <i class="fa fa-magic" style="color:#60a5fa"></i> {{ $site['ai_summary'] }}
+                    </div>
+                </div>
+
+                {{-- 2x3 Contextual Quick Actions --}}
+                <div style="display:grid;grid-template-columns:repeat(2, 1fr);gap:8px">
+                    <a href="{{ !empty($plugins['ai']['enabled']) && $primaryDeviceId ? '/device/'.$primaryDeviceId.'/ai' : ($plugins['ai']['url'] ?? '#') }}"
+                       class="oh-icon-btn" style="justify-content:flex-start"><i class="fa fa-magic" style="color:#c084fc"></i> AI investigation</a>
+                    <a href="{{ !empty($plugins['graylog']['enabled']) && $primaryDeviceId ? '/device/'.$primaryDeviceId.'/tab=logs/section=graylog' : '/eventlog' }}"
+                       class="oh-icon-btn" style="justify-content:flex-start"><i class="fa fa-file-text-o" style="color:#ef4444"></i> Search logs</a>
+                    <a href="{{ !empty($plugins['mtr']['enabled']) && $primaryDeviceId ? '/device/'.$primaryDeviceId.'/tab=mtr' : ($plugins['mtr']['url'] ?? '#') }}"
+                       class="oh-icon-btn" style="justify-content:flex-start"><i class="fa fa-exchange" style="color:#f59e0b"></i> Run MTR</a>
+                    <a href="{{ !empty($plugins['webssh']['enabled']) && $primaryDeviceId ? '/device/'.$primaryDeviceId.'/tab=webssh' : '#' }}"
+                       class="oh-icon-btn" style="justify-content:flex-start"><i class="fa fa-terminal" style="color:#10b981"></i> Open SSH</a>
+                    <a href="{{ !empty($plugins['akvorado-flow']['enabled']) && $primaryDeviceId ? '/device/'.$primaryDeviceId.'/tab=akvorado' : ($plugins['akvorado-flow']['url'] ?? '#') }}"
+                       class="oh-icon-btn" style="justify-content:flex-start"><i class="fa fa-area-chart" style="color:#06b6d4"></i> Analyze traffic</a>
+                    <a href="{{ $primaryDeviceId ? '/device/'.$primaryDeviceId.'/tab=showconfig' : '#' }}"
+                       class="oh-icon-btn" style="justify-content:flex-start"><i class="fa fa-code-fork" style="color:#60a5fa"></i> Config diff</a>
+                </div>
+
+                @if(!empty($site['site_tools']))
+                    <div style="display:flex;gap:6px;flex-wrap:wrap">
+                        @foreach($site['site_tools'] as $stTool)
+                            <a href="{{ $stTool['resolved_url'] }}" target="_blank" rel="noopener" class="oh-badge oh-b-muted" style="text-decoration:none">
+                                <i class="fa {{ $stTool['icon'] ?? 'fa-external-link' }}"></i> {{ $stTool['name'] }} &nearr;
+                            </a>
+                        @endforeach
+                    </div>
+                @endif
             </div>
         </div>
-        <div class="oh-sub">
-            <div class="oh-muted" style="font-size:12px">Documentation</div>
-            <div class="oh-kpi-val">{{ $site['documentation_pct'] !== null ? number_format((float) $site['documentation_pct'], 0).'%' : '—' }}</div>
-            <div class="oh-muted" style="font-size:12px">Nautobot SoT</div>
+    </div>
+</div>
+
+{{-- 4-Mode Topology Panel (LibreNMS Custom Maps | Logical Tier SVG | Discovered LLDP/CDP | Device Dependencies) --}}
+<div class="oh-card">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px">
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center" id="ohTopoModes">
+            <strong style="margin-right:6px">Topology</strong>
+            <button type="button" class="btn btn-xs {{ count($customMaps) > 0 ? 'btn-primary' : 'btn-default' }}" data-mode="custom">Custom Map ({{ count($customMaps) }})</button>
+            <button type="button" class="btn btn-xs {{ count($customMaps) === 0 ? 'btn-primary' : 'btn-default' }}" data-mode="logical">Logical view</button>
+            <button type="button" class="btn btn-xs btn-default" data-mode="discovered">Discovered LLDP/CDP</button>
+            <button type="button" class="btn btn-xs btn-default" data-mode="dependencies">Device dependencies</button>
         </div>
-        <div class="oh-sub">
-            <div class="oh-muted" style="font-size:12px">Compliance</div>
-            <div class="oh-kpi-val">{{ $site['compliance_pct'] !== null ? number_format((float) $site['compliance_pct'], 0).'%' : '—' }}</div>
-            <div class="oh-muted" style="font-size:12px">Golden Config</div>
-        </div>
-        <div class="oh-sub">
-            <div class="oh-muted" style="font-size:12px">Recent changes</div>
-            <div class="oh-kpi-val">{{ (int) $site['recent_changes_24h'] }}</div>
-            <div class="oh-muted" style="font-size:12px">Last 24 hours</div>
+        <div style="display:flex;gap:8px;align-items:center">
+            @if(count($customMaps) > 0)
+                <a href="{{ $customMaps[0]['edit_url'] }}" target="_blank" class="btn btn-xs btn-default" id="ohEditCustomMapBtn"><i class="fa fa-pencil"></i> Edit in Custom Maps &nearr;</a>
+            @else
+                <a href="/maps/custom" target="_blank" class="btn btn-xs btn-default"><i class="fa fa-map-o"></i> Open Custom Maps &nearr;</a>
+            @endif
         </div>
     </div>
 
-    {{-- Logical Role & Area Topology SVG --}}
+    {{-- Mode 1: LibreNMS Custom Maps (auto-discovered + admin-linked) --}}
+    <div id="ohTopo-custom" style="{{ count($customMaps) > 0 ? '' : 'display:none' }}">
+        @if(count($customMaps) > 0)
+            @if(count($customMaps) > 1)
+                <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">
+                    @foreach($customMaps as $idx => $cm)
+                        <button type="button" class="btn btn-xs {{ $idx === 0 ? 'btn-info' : 'btn-default' }} oh-cm-switch"
+                                data-view="{{ $cm['view_url'] }}" data-edit="{{ $cm['edit_url'] }}">
+                            {{ $cm['name'] }} <span style="opacity:.7">({{ $cm['source'] }})</span>
+                        </button>
+                    @endforeach
+                </div>
+            @endif
+            <iframe id="ohCustomMapFrame" src="{{ $customMaps[0]['view_url'] }}" style="width:100%;height:440px;border:1px solid var(--oh-border, #2c313a);border-radius:8px;background:#111"></iframe>
+        @else
+            <div class="oh-sub oh-muted" style="text-align:center;padding:24px">
+                No LibreNMS Custom Map contains devices from <strong>{{ $site['location_name'] }}</strong> yet.
+                @if($isAdmin && !empty($site['all_custom_maps']))
+                    <form method="POST" action="{{ route('ops_hub.sites.custom_map.link', ['locationId' => $site['location_id']]) }}" style="display:inline-flex;gap:6px;margin-top:10px;align-items:center">
+                        @csrf
+                        <select name="custom_map_id" class="form-control input-sm" style="width:240px">
+                            @foreach($site['all_custom_maps'] as $am)
+                                <option value="{{ $am['id'] }}">{{ $am['name'] }}</option>
+                            @endforeach
+                        </select>
+                        <button type="submit" class="btn btn-primary btn-sm">Link Custom Map</button>
+                    </form>
+                @endif
+            </div>
+        @endif
+    </div>
+
+    {{-- Mode 2: Logical Role & Area SVG --}}
     @php
         $cores = $topo['cores'] ?? [];
         $zones = $topo['zones'] ?? [];
         $wanC = $colorMap[$topo['wan']['status'] ?? 'healthy'] ?? ['fill' => '#334155', 'stroke' => '#64748b'];
-        $svgW = 860;
-        $svgH = 310;
+        $svgW = 880; $svgH = 300;
     @endphp
-    <div class="oh-sub" style="margin-bottom:16px;text-align:center;overflow-x:auto">
-        <svg viewBox="0 0 {{ $svgW }} {{ $svgH }}" style="max-width:100%;height:auto;max-height:310px">
-            {{-- WAN Tier --}}
-            <rect x="330" y="16" width="200" height="46" rx="10" fill="#2c3545" stroke="{{ $wanC['stroke'] }}" stroke-width="2" />
-            <text x="430" y="44" text-anchor="middle" fill="#f8fafc" font-size="16" font-weight="600">WAN / Internet</text>
-
-            {{-- Connector WAN -> Cores/Zones --}}
-            <line x1="430" y1="62" x2="430" y2="92" stroke="#64748b" stroke-width="2" />
+    <div id="ohTopo-logical" class="oh-sub" style="text-align:center;overflow-x:auto;{{ count($customMaps) === 0 ? '' : 'display:none' }}">
+        <svg viewBox="0 0 {{ $svgW }} {{ $svgH }}" style="max-width:100%;height:auto;max-height:300px">
+            <rect x="340" y="14" width="200" height="44" rx="10" fill="#2c3545" stroke="{{ $wanC['stroke'] }}" stroke-width="2" />
+            <text x="440" y="41" text-anchor="middle" fill="#f8fafc" font-size="15" font-weight="600">WAN / Firewall</text>
+            <line x1="440" y1="58" x2="440" y2="88" stroke="#64748b" stroke-width="2" />
 
             @if(count($cores) > 0)
                 @php
-                    $cCount = count($cores);
-                    $cWidth = 170;
-                    $cGap = 50;
-                    $cTotalW = ($cCount * $cWidth) + (($cCount - 1) * $cGap);
-                    $cStartX = (int) (($svgW - $cTotalW) / 2);
-                    $firstCX = $cStartX + (int) ($cWidth / 2);
-                    $lastCX = $cStartX + $cTotalW - (int) ($cWidth / 2);
+                    $cCount = count($cores); $cW = 170; $cGap = 50;
+                    $cTot = ($cCount * $cW) + (($cCount - 1) * $cGap);
+                    $cStart = (int) (($svgW - $cTot) / 2);
+                    $firstCX = $cStart + (int) ($cW / 2); $lastCX = $cStart + $cTot - (int) ($cW / 2);
                 @endphp
-                @if($cCount > 1)
-                    <line x1="{{ $firstCX }}" y1="92" x2="{{ $lastCX }}" y2="92" stroke="#64748b" stroke-width="2" />
-                @endif
+                @if($cCount > 1)<line x1="{{ $firstCX }}" y1="88" x2="{{ $lastCX }}" y2="88" stroke="#64748b" stroke-width="2" />@endif
                 @foreach($cores as $i => $core)
-                    @php
-                        $cx = $cStartX + $i * ($cWidth + $cGap);
-                        $midX = $cx + (int) ($cWidth / 2);
-                        $cc = $colorMap[$core['status']] ?? $colorMap['healthy'];
-                    @endphp
-                    <line x1="{{ $midX }}" y1="92" x2="{{ $midX }}" y2="112" stroke="#64748b" stroke-width="2" />
-                    <a href="/device/{{ (int) $core['device_id'] }}">
-                        <rect x="{{ $cx }}" y="112" width="{{ $cWidth }}" height="52" rx="10" fill="{{ $cc['fill'] }}" stroke="{{ $cc['stroke'] }}" stroke-width="2" />
-                        <text x="{{ $midX }}" y="143" text-anchor="middle" fill="#f8fafc" font-size="15" font-weight="600">{{ $core['label'] }}</text>
-                    </a>
-                    <line x1="{{ $midX }}" y1="164" x2="{{ $midX }}" y2="196" stroke="#64748b" stroke-width="2" />
+                    @php $cx = $cStart + $i * ($cW + $cGap); $mid = $cx + (int) ($cW / 2); $cc = $colorMap[$core['status']] ?? $colorMap['healthy']; @endphp
+                    <line x1="{{ $mid }}" y1="88" x2="{{ $mid }}" y2="108" stroke="#64748b" stroke-width="2" />
+                    <g style="cursor:pointer" onclick="window.openOpsHubDeviceActions({{ (int) $core['device_id'] }})">
+                        <rect x="{{ $cx }}" y="108" width="{{ $cW }}" height="50" rx="10" fill="{{ $cc['fill'] }}" stroke="{{ $cc['stroke'] }}" stroke-width="2" />
+                        <text x="{{ $mid }}" y="138" text-anchor="middle" fill="#f8fafc" font-size="14" font-weight="600">{{ $core['label'] }}</text>
+                    </g>
+                    <line x1="{{ $mid }}" y1="158" x2="{{ $mid }}" y2="190" stroke="#64748b" stroke-width="2" />
                 @endforeach
-                <line x1="{{ $firstCX }}" y1="196" x2="{{ $lastCX }}" y2="196" stroke="#64748b" stroke-width="2" />
+                <line x1="{{ $firstCX }}" y1="190" x2="{{ $lastCX }}" y2="190" stroke="#64748b" stroke-width="2" />
             @endif
 
-            {{-- Access / Functional Zone Tier --}}
             @if(count($zones) > 0)
                 @php
-                    $zCount = count($zones);
-                    $zWidth = min(185, (int) floor(($svgW - 60 - ($zCount - 1) * 16) / max(1, $zCount)));
-                    $zGap = 16;
-                    $zTotalW = ($zCount * $zWidth) + (($zCount - 1) * $zGap);
-                    $zStartX = (int) (($svgW - $zTotalW) / 2);
-                    $zBusY = count($cores) > 0 ? 196 : 92;
-                    $firstZX = $zStartX + (int) ($zWidth / 2);
-                    $lastZX = $zStartX + $zTotalW - (int) ($zWidth / 2);
+                    $zCount = count($zones); $zW = min(185, (int) floor(($svgW - 60 - ($zCount - 1) * 16) / max(1, $zCount))); $zGap = 16;
+                    $zTot = ($zCount * $zW) + (($zCount - 1) * $zGap); $zStart = (int) (($svgW - $zTot) / 2);
+                    $zBusY = count($cores) > 0 ? 190 : 88;
+                    $firstZX = $zStart + (int) ($zW / 2); $lastZX = $zStart + $zTot - (int) ($zW / 2);
                 @endphp
                 <line x1="{{ $firstZX }}" y1="{{ $zBusY }}" x2="{{ $lastZX }}" y2="{{ $zBusY }}" stroke="#64748b" stroke-width="2" />
                 @foreach($zones as $j => $z)
-                    @php
-                        $zx = $zStartX + $j * ($zWidth + $zGap);
-                        $zMid = $zx + (int) ($zWidth / 2);
-                        $zc = $colorMap[$z['status']] ?? $colorMap['healthy'];
-                    @endphp
-                    <line x1="{{ $zMid }}" y1="{{ $zBusY }}" x2="{{ $zMid }}" y2="224" stroke="#64748b" stroke-width="2" />
-                    <rect x="{{ $zx }}" y="224" width="{{ $zWidth }}" height="64" rx="10" fill="{{ $zc['fill'] }}" stroke="{{ $zc['stroke'] }}" stroke-width="2" />
-                    <text x="{{ $zMid }}" y="250" text-anchor="middle" fill="#f8fafc" font-size="14" font-weight="600">{{ $z['name'] }}</text>
-                    <text x="{{ $zMid }}" y="272" text-anchor="middle" fill="#cbd5e1" font-size="12">{{ $z['count'] }} devices{{ $z['down'] > 0 ? ' ('.$z['down'].' down)' : '' }}</text>
+                    @php $zx = $zStart + $j * ($zW + $zGap); $zMid = $zx + (int) ($zW / 2); $zc = $colorMap[$z['status']] ?? $colorMap['healthy']; @endphp
+                    <line x1="{{ $zMid }}" y1="{{ $zBusY }}" x2="{{ $zMid }}" y2="218" stroke="#64748b" stroke-width="2" />
+                    <rect x="{{ $zx }}" y="218" width="{{ $zW }}" height="62" rx="10" fill="{{ $zc['fill'] }}" stroke="{{ $zc['stroke'] }}" stroke-width="2" />
+                    <text x="{{ $zMid }}" y="244" text-anchor="middle" fill="#f8fafc" font-size="14" font-weight="600">{{ $z['name'] }}</text>
+                    <text x="{{ $zMid }}" y="265" text-anchor="middle" fill="#cbd5e1" font-size="12">{{ $z['online'] }}/{{ $z['count'] }} up{{ $z['down'] > 0 ? ' · '.$z['down'].' down' : '' }}</text>
                 @endforeach
-            @else
-                <text x="430" y="240" text-anchor="middle" fill="#94a3b8" font-size="13">No access-layer devices mapped to this location yet.</text>
             @endif
         </svg>
     </div>
 
-    {{-- AI Site Summary Card --}}
-    <div class="oh-sub" style="border-left:3px solid #3b82f6">
-        <div style="font-size:12px;font-weight:700;margin-bottom:4px"><i class="fa fa-magic"></i> AI site summary</div>
-        <div style="font-size:13px">{{ $site['ai_summary'] }}</div>
+    {{-- Mode 3: Discovered LLDP/CDP Network Map --}}
+    <div id="ohTopo-discovered" style="display:none">
+        <div class="oh-sub" style="display:flex;justify-content:space-between;align-items:center">
+            <span class="oh-muted">Native LibreNMS LLDP/CDP Dynamic Network Map</span>
+            <a href="/map/" target="_blank" class="btn btn-xs btn-primary">Open Dynamic Network Map &nearr;</a>
+        </div>
     </div>
 
-    {{-- Site-Contextual External Tools --}}
-    @if(!empty($site['site_tools']))
-        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px">
-            @foreach($site['site_tools'] as $stTool)
-                <a href="{{ $stTool['resolved_url'] }}" target="_blank" rel="noopener noreferrer" class="btn btn-default btn-xs">
-                    <i class="fa {{ $stTool['icon'] ?? 'fa-external-link' }}"></i> {{ $stTool['name'] }} &nearr;
-                </a>
-            @endforeach
+    {{-- Mode 4: Device Dependencies --}}
+    <div id="ohTopo-dependencies" style="display:none">
+        <div class="oh-sub" style="display:flex;justify-content:space-between;align-items:center">
+            <span class="oh-muted">Native LibreNMS Parent-Child Device Dependency Map (for outage impact &amp; root-cause analysis)</span>
+            <a href="/maps/devicedependency" target="_blank" class="btn btn-xs btn-primary">Open Dependency Map &nearr;</a>
         </div>
-    @endif
+    </div>
 </div>
 
-{{-- Progressive Async 12-Domain Tabs --}}
+{{-- Site Devices + Progressive Async Domain Tabs --}}
 <div class="oh-card">
-    <ul class="nav nav-tabs" id="ohSiteTabs" style="margin-bottom:14px">
-        <li class="active"><a href="#tab-devices" data-toggle="tab">Devices ({{ count($site['devices']) }})</a></li>
+    <ul class="nav nav-tabs" id="ohSiteTabs" style="margin-bottom:12px">
+        <li class="active"><a href="#tab-devices">Devices ({{ count($site['devices']) }})</a></li>
         <li><a href="#tab-async" data-section="wan">WAN &amp; BGP</a></li>
-        <li><a href="#tab-async" data-section="traffic">Traffic Utilization</a></li>
+        <li><a href="#tab-async" data-section="traffic">Traffic</a></li>
         <li><a href="#tab-async" data-section="compliance">Compliance &amp; Docs</a></li>
-        <li><a href="#tab-async" data-section="changes">Recent Changes</a></li>
-        <li><a href="#tab-async" data-section="incidents">Active Incidents</a></li>
+        <li><a href="#tab-async" data-section="changes">Changes</a></li>
+        <li><a href="#tab-async" data-section="incidents">Incidents</a></li>
         <li><a href="#tab-async" data-section="security">Firmware &amp; Security</a></li>
-        <li><a href="#tab-async" data-section="contacts">App Experience &amp; Contacts</a></li>
+        <li><a href="#tab-async" data-section="contacts">Apps &amp; Contacts</a></li>
     </ul>
 
     <div id="ohTabDevices">
         <div class="table-responsive">
             <table class="table table-condensed table-hover" style="margin:0">
-                <thead><tr class="oh-muted"><th>Hostname</th><th>Status</th><th>OS / Firmware</th><th>Hardware</th><th>Alerts</th><th>Quick Tabs</th></tr></thead>
+                <thead><tr class="oh-muted"><th>Hostname</th><th>Status</th><th>OS / Version</th><th>Hardware</th><th>Alerts</th><th style="text-align:right">Actions</th></tr></thead>
                 <tbody>
                     @foreach($site['devices'] as $d)
-                        <tr>
-                            <td><a href="/device/{{ (int) $d['device_id'] }}"><strong>{{ $d['hostname'] }}</strong></a></td>
-                            <td><span class="oh-badge {{ $d['status'] ? 'oh-b-ok' : 'oh-b-crit' }}">{{ $d['status'] ? 'Online' : 'Down' }}</span></td>
+                        <tr style="{{ !empty($d['disabled']) ? 'opacity:.55' : '' }}">
+                            <td><a href="/device/{{ (int) $d['device_id'] }}"><strong>{{ $d['hostname'] }}</strong></a> <span class="oh-muted" style="font-size:11px">{{ $d['ip'] !== $d['hostname'] ? $d['ip'] : '' }}</span></td>
+                            <td>
+                                @if(!empty($d['disabled']))
+                                    <span class="oh-badge oh-b-muted">Disabled</span>
+                                @elseif(!empty($d['ignore']))
+                                    <span class="oh-badge oh-b-muted">Ignored</span>
+                                @elseif($d['status'])
+                                    <span class="oh-badge oh-b-ok">Online</span>
+                                @else
+                                    <span class="oh-badge oh-b-crit">Down</span>
+                                @endif
+                            </td>
                             <td>{{ $d['os'] }} {{ $d['version'] }}</td>
                             <td class="oh-muted">{{ $d['hardware'] ?: '—' }}</td>
                             <td>{{ (int) $d['alerts'] }}</td>
-                            <td>
-                                <a href="/device/{{ (int) $d['device_id'] }}" class="btn btn-xs btn-default">Overview</a>
-                                @if(!empty($plugins['akvorado-flow']['enabled']))<a href="/device/{{ (int) $d['device_id'] }}/tab=akvorado" class="btn btn-xs btn-default">Flow</a>@endif
-                                @if(!empty($plugins['nautobot']['enabled']))<a href="/device/{{ (int) $d['device_id'] }}/tab=nautobot" class="btn btn-xs btn-default">Nautobot</a>@endif
-                                @if(!empty($plugins['mtr']['enabled']))<a href="/device/{{ (int) $d['device_id'] }}/tab=mtr" class="btn btn-xs btn-default">MTR</a>@endif
-                                @if(!empty($plugins['webssh']['enabled']))<a href="/device/{{ (int) $d['device_id'] }}/tab=webssh" class="btn btn-xs btn-default">SSH</a>@endif
+                            <td style="text-align:right">
+                                <button type="button" class="btn btn-xs btn-default" onclick="window.openOpsHubDeviceActions({{ (int) $d['device_id'] }})">
+                                    <i class="fa fa-bolt"></i> Actions &rsaquo;
+                                </button>
                             </td>
                         </tr>
                     @endforeach
@@ -202,13 +299,34 @@
         </div>
     </div>
 
-    <div id="ohTabAsync" style="display:none">
-        <div id="ohAsyncBody" class="oh-muted" style="padding:14px">Loading...</div>
-    </div>
+    <div id="ohTabAsync" style="display:none"><div id="ohAsyncBody"></div></div>
 </div>
 
 <script>
 (function() {
+    // Topology Mode Switcher
+    const modeBtns = document.querySelectorAll('#ohTopoModes button[data-mode]');
+    modeBtns.forEach(btn => btn.addEventListener('click', function() {
+        const mode = this.dataset.mode;
+        modeBtns.forEach(b => { b.classList.remove('btn-primary'); b.classList.add('btn-default'); });
+        this.classList.remove('btn-default'); this.classList.add('btn-primary');
+        ['custom', 'logical', 'discovered', 'dependencies'].forEach(m => {
+            const el = document.getElementById('ohTopo-' + m);
+            if (el) el.style.display = (m === mode) ? '' : 'none';
+        });
+    }));
+
+    // Multi Custom-Map Switcher
+    document.querySelectorAll('.oh-cm-switch').forEach(btn => btn.addEventListener('click', function() {
+        document.querySelectorAll('.oh-cm-switch').forEach(b => { b.classList.remove('btn-info'); b.classList.add('btn-default'); });
+        this.classList.remove('btn-default'); this.classList.add('btn-info');
+        const frame = document.getElementById('ohCustomMapFrame');
+        const editBtn = document.getElementById('ohEditCustomMapBtn');
+        if (frame) frame.src = this.dataset.view;
+        if (editBtn) editBtn.href = this.dataset.edit;
+    }));
+
+    // Async Domain Tabs with Skeleton Loader
     const tabs = document.querySelectorAll('#ohSiteTabs a');
     const devPane = document.getElementById('ohTabDevices');
     const asyncPane = document.getElementById('ohTabAsync');
@@ -221,15 +339,10 @@
         tabs.forEach(t => t.parentElement.classList.remove('active'));
         this.parentElement.classList.add('active');
         const sec = this.dataset.section;
-        if (!sec) {
-            devPane.style.display = '';
-            asyncPane.style.display = 'none';
-            return;
-        }
-        devPane.style.display = 'none';
-        asyncPane.style.display = '';
+        if (!sec) { devPane.style.display = ''; asyncPane.style.display = 'none'; return; }
+        devPane.style.display = 'none'; asyncPane.style.display = '';
         if (cache[sec]) { asyncBody.innerHTML = cache[sec]; return; }
-        asyncBody.innerHTML = '<i class="fa fa-spinner fa-spin"></i> Loading ' + esc(sec) + '...';
+        asyncBody.innerHTML = '<div class="oh-skel" style="width:60%"></div><div class="oh-skel"></div><div class="oh-skel" style="width:80%"></div>';
         fetch('{{ url('/plugin/ops-hub/sites/'.$site['location_id'].'/section') }}/' + encodeURIComponent(sec), { headers: { 'Accept': 'application/json' } })
             .then(r => r.json())
             .then(data => {

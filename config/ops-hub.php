@@ -51,14 +51,13 @@ return [
 
     // Default health score weights (sum = 100)
     'health_weights' => [
-        'device_availability' => 25,
-        'active_alerts' => 20,
-        'wan_status' => 15,
-        'interface_errors' => 10,
-        'traffic_saturation' => 10,
-        'config_compliance' => 10,
-        'documentation_quality' => 5,
-        'security_lifecycle' => 5,
+        'core_dist_availability' => 35,
+        'access_availability' => 20,
+        'alerts' => 20,
+        'uplink_health' => 10,
+        'resource_health' => 5,
+        'backup_compliance' => 5,
+        'data_freshness' => 5,
     ],
 
     // Allowed image upload size (bytes) for Launchpad tool logos/pictures (default 2 MB)

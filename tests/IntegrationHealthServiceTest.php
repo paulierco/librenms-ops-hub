@@ -25,10 +25,26 @@ final class IntegrationHealthServiceTest extends TestCase
         self::assertLessThanOrEqual(0, $overdue['days_remaining']);
     }
 
+    public function testDisabledIntegrationsExcludedFromActiveTotal(): void
+    {
+        $sum = IntegrationHealthService::summarize([
+            ['key' => 'akvorado-flow', 'status' => 'operational'],
+            ['key' => 'nautobot', 'status' => 'degraded'],
+            ['key' => 'webssh', 'status' => 'disabled'],
+            ['key' => 'graylog', 'status' => 'not_installed'],
+        ]);
+
+        self::assertSame(4, $sum['total']);
+        self::assertSame(2, $sum['active_total']);
+        self::assertSame(1, $sum['operational']);
+        self::assertSame(1, $sum['degraded']);
+        self::assertSame(2, $sum['disabled']);
+    }
+
     public function testPrometheusExpositionFormatting(): void
     {
         $prom = IntegrationHealthService::toPrometheus([
-            ['key' => 'nautobot', 'category' => 'plugin', 'status' => 'connected', 'latency_ms' => 42],
+            ['key' => 'nautobot', 'category' => 'plugin', 'status' => 'operational', 'latency_ms' => 42],
             ['key' => 'mtr', 'category' => 'plugin', 'status' => 'degraded', 'latency_ms' => 180],
         ]);
 

@@ -1,5 +1,26 @@
 # Changelog
 
+## v0.2.0 (2026-12-08)
+
+Major **NOC Command Center 2.0** redesign & live data accuracy fixes:
+
+- **Reconciled Device Counts & Role-Weighted Site Health Scoring 2.0:**
+  - Explicitly separates `monitored` (`online + down`), `disabled`, and `ignored` devices so counts reconcile 100% and disabled devices never distort site availability.
+  - Role-weighted scoring (`Core/Dist 35%`, `Access 20%`, `Alerts 20%`, `Uplinks 10%`, `Resources 5%`, `Backup/Config 5%`, `Data Freshness 5%`) with hard operational overrides (`Core switch down → Critical`, `Active critical alert → at least Degraded`, `Stale monitoring → Unknown`, `Maintenance → Maintenance`) and explainable SVG donut + per-factor bar breakdown.
+- **Full-Width Problems-First NOC Command Center:**
+  - Clean 5-tab navigation (`Overview | Sites | Incidents | Operations | Integrations`), fluid full-width container, Compact Mode & NOC Wallboard toggles, 6 clickable KPI cards, affected-only `Sites requiring attention` (with Primary Issue, Since, and `Show healthy sites` toggle), AI Investigation Center, LAN Operational Health summary, and compact 3-column Network Operations Tools grid.
+- **Site 360° + LibreNMS Custom Maps Integration:**
+  - Auto-discovers LibreNMS Custom Maps (`custom_map_nodes.device_id`) per site + admin manual map linking (`ops_hub_site_maps`), with 4 Topology modes (**Custom Map**, **Logical view**, **Discovered LLDP/CDP**, **Device dependencies**) and `"Edit in Custom Maps ↗"`.
+  - 2×3 contextual quick actions + reusable **10-Action Cross-Integration Device Drawer** everywhere in Ops Hub.
+- **Global Site Heatmap (Air-Gap Friendly):**
+  - Dense green/amber/red/gray clickable site tiles grouped by Region/Prefix, Status, or Flat grid on `/plugin/ops-hub/sites`.
+- **Incidents & Global Shift Handover (`/plugin/ops-hub/incidents`):**
+  - Site-correlated incidents preserving raw alerts + follow-the-sun shift handover notes (`EMEA → Americas`, `Americas → APAC`, `APAC → EMEA`), active maintenance windows, and Markdown brief export.
+- **LAN Operations, Change Timeline & Monitoring-the-Monitoring (`/plugin/ops-hub/operations`):**
+  - Proportional LAN Health bars (Uplinks, NAC, Flapping, PoE, Low Optical RX, STP, Outdated backups) with inline drill-down, unified filterable Change Timeline, and LibreNMS Infrastructure Health (distributed pollers, MySQL latency, Redis/cache, overdue devices, queue/failed jobs, disk space).
+- **Integration Health 2.0 & Contextual `Ctrl+K` Command Palette:**
+  - Separate Connectivity, Authentication, and Functional check badges; 5 states (`Operational`, `Degraded`, `Unavailable`, `Disabled`, `Unknown`) with disabled excluded from scoring; contextual `Action` rows inside `Ctrl+K`.
+
 ## v0.1.1 (2026-12-08)
 
 - **PHP 8.5 compatibility:** Removed deprecated `curl_close()` call in `ExternalHttpProber` (no-op since PHP 8.0, deprecated in PHP 8.5) and added PHP 8.5 to CI matrix.

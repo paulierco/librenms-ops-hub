@@ -154,6 +154,7 @@ final class SnapshotStore
                         'documentation_pct',
                         'compliance_pct',
                         'recent_changes_24h',
+                        'payload_json',
                         'refreshed_at',
                     ])
                     ->orderBy('health_score', 'asc')
@@ -163,7 +164,18 @@ final class SnapshotStore
                     $q->whereIn('location_id', $authorizedLocationIds);
                 }
 
-                return $q->get()->map(static fn ($r): array => (array) $r)->all();
+                return $q->get()->map(static function ($r): array {
+                    $base = (array) $r;
+                    $decoded = is_string($r->payload_json ?? null) ? json_decode($r->payload_json, true) : null;
+                    unset($base['payload_json']);
+                    if (is_array($decoded)) {
+                        unset($decoded['devices'], $decoded['topology']);
+
+                        return array_merge($base, $decoded);
+                    }
+
+                    return $base;
+                })->all();
             } catch (Throwable) {
                 // Fallback below
             }
