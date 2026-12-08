@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.7.0 (2026-12-08)
+
+- **4.1 Global Overview Operational Workflow Refinement (`hub/index.blade.php`):**
+  - Answers all 4 NOC questions above the fold: 6 compact KPIs (`Affected sites`, `Device availability`, `Active incidents` with unassigned/overdue counts, `Monitoring coverage`, `LAN findings`, `Integrations`), **Priority Incident Queue** highlighting `Unassigned` and `Overdue` (>24h) incidents with 1-click **Claim & Investigate**, compact **Global site health** tile bar, and active **LAN operational health** top findings list — keeping tools and bookmarks secondary.
+- **4.2 Collapsible Adaptive-Density 600-Site Heatmap + Nautobot Metadata (`NautobotSiteMetadataService` + `sites/index.blade.php`):**
+  - Enriches LibreNMS locations with real Nautobot metadata (`/api/dcim/locations/`, cached 15m): **Region**, **Country**, **Business Unit**, **Site Type** (Production plant / Office / Warehouse / Datacenter), **Criticality**, and **Network Zone** (`IT` / `OT` / `IT / OT`), with graceful derived fallback.
+  - Collapsible group bands supporting `By region`, `By country`, `By site type`, `By business unit`, `By criticality`, `IT / OT`, `By status`, and `Flat grid`, automatically switching between compact named tiles (small groups) and dense 12×12 tiles (600-site scale).
+- **4.3 Site 360° Primary Troubleshooting Workspace (`sites/show.blade.php` + `SiteLldpTopologyService::computeTopologyDrift`):**
+  - Added Nautobot metadata breadcrumb (`Region / Country / Site Type · IT/OT · Criticality`), compact 3-KPI strip, and 2×3 **Contextual Troubleshooting Actions** (`SSH`, `Syslog`, `Traffic flows`, `Config backup`, `Path test`, `AI investigation`).
+  - Added **Logical Map vs Discovered LLDP Compliance Drift Check** comparing the site's curated Custom Map against live LLDP/CDP discovery (`In sync` vs undocumented/missing devices).
+  - Added in-page **LAN Health** tab and in-page **Site-Locked Endpoint Finder** tab so engineers can troubleshoot without leaving Site 360°.
+
 ## v0.6.0 (2026-12-08)
 
 - **P0 — Hardened Device-Level RBAC, Dedicated Permissions & SSRF Redirect Validation (3.12):**

@@ -11,19 +11,29 @@ use Illuminate\Routing\Controller;
 use Illuminate\View\View;
 use LibreNMS\Plugins\OpsHub\Services\AccessGuard;
 use LibreNMS\Plugins\OpsHub\Services\Adapters\PluginDiscovery;
+use LibreNMS\Plugins\OpsHub\Services\LanOperationsService;
+use LibreNMS\Plugins\OpsHub\Services\NautobotSiteMetadataService;
 use LibreNMS\Plugins\OpsHub\Services\SiteAggregatorService;
 use LibreNMS\Plugins\OpsHub\Services\SiteLldpTopologyService;
 
 final class SiteController extends Controller
 {
-    public function index(Request $request, SiteAggregatorService $sitesService): View
-    {
+    public function index(
+        Request $request,
+        SiteAggregatorService $sitesService,
+        NautobotSiteMetadataService $metadataService,
+    ): View {
         $user = $request->user();
-        $sites = $sitesService->listSites($user);
-        $groupBy = in_array($request->query('group'), ['prefix', 'status', 'all'], true)
-            ? (string) $request->query('group') : 'prefix';
+        $sites = $metadataService->enrichSites($sitesService->listSites($user));
+
+        $validGroups = ['region', 'country', 'business_unit', 'site_type', 'criticality', 'network_zone', 'status', 'all'];
+        $groupBy = in_array($request->query('group'), $validGroups, true)
+            ? (string) $request->query('group') : 'region';
         $statusFilter = in_array($request->query('status'), ['all', 'critical', 'degraded', 'healthy', 'unknown', 'affected'], true)
             ? (string) $request->query('status') : 'all';
+
+        $hasNautobotMeta = count(array_filter($sites, static fn (array $s): bool => ($s['metadata_source'] ?? '') === 'nautobot')) > 0;
+        $totalAffected = count(array_filter($sites, static fn (array $s): bool => in_array((string) ($s['status'] ?? 'healthy'), ['critical', 'degraded', 'unknown'], true)));
 
         return view('ops-hub::sites.index', [
             'activeTab' => 'sites',
@@ -32,6 +42,8 @@ final class SiteController extends Controller
             'heatmapGroups' => SiteAggregatorService::groupSitesForHeatmap($sites, $groupBy),
             'groupBy' => $groupBy,
             'statusFilter' => $statusFilter,
+            'hasNautobotMeta' => $hasNautobotMeta,
+            'totalAffected' => $totalAffected,
         ]);
     }
 
@@ -40,6 +52,8 @@ final class SiteController extends Controller
         int $locationId,
         SiteAggregatorService $sitesService,
         SiteLldpTopologyService $lldpService,
+        NautobotSiteMetadataService $metadataService,
+        LanOperationsService $lanService,
         PluginDiscovery $discovery,
     ): View {
         $user = $request->user();
@@ -51,12 +65,25 @@ final class SiteController extends Controller
         }
 
         $allowedDeviceIds = AccessGuard::authorizedDeviceIds($user);
+        $lldpGraph = $lldpService->buildForSite($site['devices'] ?? [], $allowedDeviceIds);
+        $siteMeta = $metadataService->metadataForSite((string) $site['location_name']);
+
+        // Compare curated Logical Custom Map vs Live Discovered LLDP/CDP Topology (4.3 compliance drift check)
+        $primaryMapId = ! empty($site['custom_maps'][0]['id']) ? (int) $site['custom_maps'][0]['id'] : 0;
+        $curatedDevices = $primaryMapId > 0 ? $lldpService->getCustomMapDevices($primaryMapId) : [];
+        $topologyDrift = SiteLldpTopologyService::computeTopologyDrift($curatedDevices, $lldpGraph['nodes'] ?? []);
+
+        // Site-scoped LAN health for in-page troubleshooting without leaving Site 360°
+        $siteLanHealth = $lanService->getLanHealth([$locationId]);
 
         return view('ops-hub::sites.show', [
             'activeTab' => 'sites',
             'isAdmin' => AccessGuard::can($user, AccessGuard::PERM_TOPOLOGY_MANAGE),
             'site' => $site,
-            'lldpGraph' => $lldpService->buildForSite($site['devices'] ?? [], $allowedDeviceIds),
+            'siteMeta' => $siteMeta,
+            'lldpGraph' => $lldpGraph,
+            'topologyDrift' => $topologyDrift,
+            'siteLanHealth' => $siteLanHealth,
             'plugins' => $discovery->discover(),
         ]);
     }

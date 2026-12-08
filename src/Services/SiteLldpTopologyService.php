@@ -358,6 +358,108 @@ final class SiteLldpTopologyService
      * @return array{map_id:?int, action:'created'|'updated'|'skipped', nodes:int, edges:int}
      */
     /**
+     * Compare Curated Logical Map (Custom Map) vs Live Discovered LLDP/CDP Topology
+     * to surface documentation drift as an actionable compliance check (4.3).
+     *
+     * @param array<int, array{device_id:int, hostname:string}> $curatedDevices
+     * @param array<int, array<string, mixed>> $discoveredNodes
+     * @return array{
+     *   has_curated_map: bool,
+     *   in_sync: bool,
+     *   compliance_pct: ?float,
+     *   undocumented_devices: array<int, array{device_id:int, hostname:string}>,
+     *   missing_from_discovery: array<int, array{device_id:int, hostname:string}>
+     * }
+     */
+    public static function computeTopologyDrift(array $curatedDevices, array $discoveredNodes): array
+    {
+        if ($curatedDevices === []) {
+            return [
+                'has_curated_map' => false,
+                'in_sync' => false,
+                'compliance_pct' => null,
+                'undocumented_devices' => [],
+                'missing_from_discovery' => [],
+            ];
+        }
+
+        $curatedById = [];
+        foreach ($curatedDevices as $cd) {
+            $id = (int) ($cd['device_id'] ?? 0);
+            if ($id > 0) {
+                $curatedById[$id] = (string) ($cd['hostname'] ?? ('device-'.$id));
+            }
+        }
+
+        $discoveredById = [];
+        foreach ($discoveredNodes as $dn) {
+            if (! empty($dn['external'])) {
+                continue;
+            }
+            $id = (int) ($dn['device_id'] ?? 0);
+            if ($id > 0) {
+                $discoveredById[$id] = (string) (($dn['hostname'] ?? '') ?: ($dn['label'] ?? 'device-'.$id));
+            }
+        }
+
+        $undocumented = [];
+        foreach ($discoveredById as $id => $host) {
+            if (! isset($curatedById[$id])) {
+                $undocumented[] = ['device_id' => $id, 'hostname' => $host];
+            }
+        }
+
+        $missing = [];
+        foreach ($curatedById as $id => $host) {
+            if (! isset($discoveredById[$id])) {
+                $missing[] = ['device_id' => $id, 'hostname' => $host];
+            }
+        }
+
+        $unionCount = count($curatedById + $discoveredById);
+        $matchedCount = count(array_intersect_key($curatedById, $discoveredById));
+        $pct = $unionCount > 0 ? round(($matchedCount / $unionCount) * 100.0, 1) : 100.0;
+
+        return [
+            'has_curated_map' => true,
+            'in_sync' => $undocumented === [] && $missing === [],
+            'compliance_pct' => $pct,
+            'undocumented_devices' => $undocumented,
+            'missing_from_discovery' => $missing,
+        ];
+    }
+
+    /**
+     * Load device IDs currently placed on a site's primary Custom Map for drift comparison.
+     *
+     * @return array<int, array{device_id:int, hostname:string}>
+     */
+    public function getCustomMapDevices(int $customMapId): array
+    {
+        if ($customMapId <= 0) {
+            return [];
+        }
+        try {
+            if (! Schema::hasTable('custom_map_nodes')) {
+                return [];
+            }
+
+            return DB::table('custom_map_nodes as n')
+                ->leftJoin('devices as d', 'd.device_id', '=', 'n.device_id')
+                ->where('n.custom_map_id', $customMapId)
+                ->whereNotNull('n.device_id')
+                ->get(['n.device_id', 'd.hostname', 'n.label'])
+                ->map(static fn ($r): array => [
+                    'device_id' => (int) $r->device_id,
+                    'hostname' => (string) (($r->hostname ?? '') ?: ($r->label ?? 'device-'.$r->device_id)),
+                ])
+                ->all();
+        } catch (Throwable) {
+            return [];
+        }
+    }
+
+    /**
      * Pure non-destructive diff planner for LibreNMS Custom Map synchronization (unit-testable).
      *
      * Rules enforced (3.10):

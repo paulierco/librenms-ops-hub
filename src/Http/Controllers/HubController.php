@@ -143,6 +143,7 @@ final class HubController extends Controller
             'activeTab' => 'hub',
             'isAdmin' => AccessGuard::isAdmin($user),
             'fleet' => $fleet,
+            'allSites' => $sites,
             'affectedSites' => array_slice($affectedSites, 0, 12),
             'healthySitesPreview' => array_slice(array_values(array_filter($sites, static fn (array $s): bool => ($s['status'] ?? 'healthy') === 'healthy')), 0, 12),
             'incidents' => $incidents,

@@ -29,21 +29,21 @@
     <div class="oh-muted">Data age: <strong>{{ $dataAgeHuman }}</strong> · Rendered {{ $updatedAt }}</div>
 </div>
 
-{{-- 6 Refined KPI Cards (Operational Health separated from Monitoring Coverage & Backups) --}}
+{{-- 6 Compact Above-the-Fold KPI Cards (4.1) --}}
 <div class="oh-kpi-grid">
     <a href="{{ route('ops_hub.sites.index') }}" class="oh-kpi-card">
-        <div class="oh-muted" style="font-size:12px">Registered sites</div>
-        <div class="oh-kpi-val">{{ number_format($fleet['sites_total']) }}</div>
-        <div class="oh-bar-track"><div class="oh-bar-fill" style="width:{{ $healthyPct }}%;background:{{ $fleet['sites_critical'] > 0 ? '#ef4444' : ($fleet['sites_degraded'] > 0 ? '#f59e0b' : '#10b981') }}"></div></div>
-        <div style="font-size:11.5px" class="oh-muted">
-            <span class="text-success">{{ $fleet['sites_healthy'] }} healthy</span>
-            @if($fleet['sites_affected'] > 0) · <span class="text-warning">{{ $fleet['sites_affected'] }} affected</span> @endif
-            @if($fleet['sites_unmonitored'] > 0) · <span>{{ $fleet['sites_unmonitored'] }} unmonitored</span> @endif
+        <div class="oh-muted" style="font-size:12px">Affected sites</div>
+        <div class="oh-kpi-val" style="color:{{ $fleet['sites_critical'] > 0 ? '#ef4444' : ($fleet['sites_affected'] > 0 ? '#f59e0b' : '#10b981') }}">
+            {{ number_format($fleet['sites_affected']) }} <span class="oh-muted" style="font-size:16px;font-weight:500">/ {{ number_format($fleet['sites_total']) }}</span>
+        </div>
+        <div style="font-size:12px" class="oh-muted">
+            <span class="text-success">{{ number_format($fleet['sites_healthy']) }} healthy</span>
+            @if($fleet['sites_unmonitored'] > 0) · {{ number_format($fleet['sites_unmonitored']) }} unmonitored @endif
         </div>
     </a>
 
     <a href="{{ route('ops_hub.sites.index') }}" class="oh-kpi-card">
-        <div class="oh-muted" style="font-size:12px">Availability</div>
+        <div class="oh-muted" style="font-size:12px">Device availability</div>
         <div class="oh-kpi-val" style="color:{{ $fleet['devices_down'] > 0 ? ($fleet['online_pct'] < 95 ? '#ef4444' : '#f59e0b') : '#10b981' }}">
             {{ $fleet['devices_monitored'] > 0 ? number_format($fleet['online_pct'], 1).'%' : 'N/A' }}
         </div>
@@ -53,53 +53,211 @@
         </div>
     </a>
 
-    <a href="{{ route('ops_hub.sites.index') }}" class="oh-kpi-card">
-        <div class="oh-muted" style="font-size:12px">Monitoring coverage</div>
-        <div class="oh-kpi-val" style="color:{{ $covColor }}">{{ number_format($fleet['coverage_pct'], 1) }}%</div>
-        <div class="oh-muted" style="font-size:12px">
-            {{ number_format($fleet['devices_disabled'] + $fleet['devices_ignored']) }} disabled/ignored
-            <span style="opacity:.8">({{ number_format($fleet['devices_monitored']) }}/{{ number_format($fleet['devices_total']) }})</span>
-        </div>
-    </a>
-
+    @php
+        $incList = (array) ($incidents['incidents'] ?? []);
+        $unassignedCount = count(array_filter($incList, static fn (array $i): bool => empty($i['assigned_engineer'])));
+        $overdueCount = count(array_filter($incList, static fn (array $i): bool => (int) ($i['duration_minutes'] ?? 0) >= 1440));
+    @endphp
     <a href="{{ route('ops_hub.incidents.index') }}" class="oh-kpi-card">
         <div class="oh-muted" style="font-size:12px">Active incidents</div>
         <div class="oh-kpi-val" style="color:{{ ($incidents['critical_count'] ?? 0) > 0 ? '#ef4444' : (($incidents['correlated_count'] ?? 0) > 0 ? '#f59e0b' : '#10b981') }}">
             {{ (int) ($incidents['correlated_count'] ?? 0) }}
         </div>
         <div style="font-size:12px" class="oh-muted">
-            <span class="{{ ($incidents['critical_count'] ?? 0) > 0 ? 'text-danger' : '' }}">{{ (int) ($incidents['critical_count'] ?? 0) }} critical</span> ·
-            {{ (int) ($incidents['new_count'] ?? 0) }} new
+            <span class="{{ ($incidents['critical_count'] ?? 0) > 0 ? 'text-danger' : '' }}">{{ (int) ($incidents['critical_count'] ?? 0) }} critical</span>
+            @if($unassignedCount > 0) · <span class="text-warning">{{ $unassignedCount }} unassigned</span> @endif
+            @if($overdueCount > 0) · <span class="text-danger">{{ $overdueCount }} overdue</span> @endif
+        </div>
+    </a>
+
+    <a href="{{ route('ops_hub.sites.index') }}" class="oh-kpi-card">
+        <div class="oh-muted" style="font-size:12px">Monitoring coverage</div>
+        <div class="oh-kpi-val" style="color:{{ $covColor }}">{{ number_format($fleet['coverage_pct'], 1) }}%</div>
+        <div class="oh-muted" style="font-size:12px">
+            {{ number_format($fleet['devices_monitored']) }} of {{ number_format($fleet['devices_total']) }} monitored
         </div>
     </a>
 
     <a href="{{ route('ops_hub.operations.index', ['tab' => 'lan']) }}" class="oh-kpi-card">
-        <div class="oh-muted" style="font-size:12px">LAN health findings</div>
+        <div class="oh-muted" style="font-size:12px">LAN findings</div>
         <div class="oh-kpi-val" style="color:{{ $lanOpTotal > 0 ? '#f59e0b' : '#10b981' }}">{{ number_format($lanOpTotal) }}</div>
-        <div class="oh-muted" style="font-size:12px">Excluding backup findings</div>
+        <div class="oh-muted" style="font-size:12px">
+            {{ $lanOpTotal > 0 ? 'Requires inspection' : 'All modules nominal' }}
+            @if($backupPct !== null) · Backups {{ number_format((float) $backupPct, 0) }}% @endif
+        </div>
     </a>
 
-    <a href="{{ route('ops_hub.operations.index', ['tab' => 'lan']) }}" class="oh-kpi-card">
-        <div class="oh-muted" style="font-size:12px">Configuration backups</div>
-        @if($backupPct !== null)
-            <div class="oh-kpi-val" style="color:{{ $backupPct >= 95 ? '#10b981' : ($backupPct >= 80 ? '#f59e0b' : '#ef4444') }}">{{ number_format((float) $backupPct, 1) }}%</div>
-            <div class="oh-muted" style="font-size:12px">
-                {{ number_format((int) $backupTotal) }} failed/stale/missing · {{ number_format($inventoryTotal) }} inventory gaps
-            </div>
-        @else
-            <div class="oh-kpi-val oh-muted">N/A</div>
-            <div class="oh-muted" style="font-size:12px">{{ $backupSource }} · {{ number_format($inventoryTotal) }} inventory gaps</div>
-        @endif
+    <a href="{{ route('ops_hub.health.index') }}" class="oh-kpi-card">
+        <div class="oh-muted" style="font-size:12px">Integrations</div>
+        <div class="oh-kpi-val" style="color:{{ ($hs['unavailable'] ?? 0) > 0 ? '#ef4444' : (($hs['degraded'] ?? 0) > 0 ? '#f59e0b' : '#10b981') }}">
+            {{ (int) ($hs['operational'] ?? 0) }} <span class="oh-muted" style="font-size:16px;font-weight:500">/ {{ (int) ($hs['active_total'] ?? 0) }}</span>
+        </div>
+        <div class="oh-muted" style="font-size:12px">
+            @if(($hs['unavailable'] ?? 0) > 0) <span class="text-danger">{{ (int) $hs['unavailable'] }} down</span>
+            @elseif(($hs['degraded'] ?? 0) > 0) <span class="text-warning">{{ (int) $hs['degraded'] }} degraded</span>
+            @else All operational @endif
+        </div>
     </a>
 </div>
 
-{{-- PROBLEMS FIRST: Sites Requiring Attention --}}
+{{-- ABOVE THE FOLD #1: PRIORITY INCIDENT QUEUE (Ownership, Unassigned & Overdue highlighted) --}}
+@php
+    $priorityQueue = $incList;
+    usort($priorityQueue, static function (array $a, array $b): int {
+        $unA = empty($a['assigned_engineer']) ? 1 : 0;
+        $unB = empty($b['assigned_engineer']) ? 1 : 0;
+        $crA = ($a['severity'] ?? '') === 'critical' ? 1 : 0;
+        $crB = ($b['severity'] ?? '') === 'critical' ? 1 : 0;
+        $ovA = ((int) ($a['duration_minutes'] ?? 0)) >= 1440 ? 1 : 0;
+        $ovB = ((int) ($b['duration_minutes'] ?? 0)) >= 1440 ? 1 : 0;
+        return $crB <=> $crA ?: $unB <=> $unA ?: $ovB <=> $ovA ?: ((int) ($b['duration_minutes'] ?? 0)) <=> ((int) ($a['duration_minutes'] ?? 0));
+    });
+@endphp
+<div class="oh-card">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+        <div style="display:flex;align-items:center;gap:8px">
+            <h4 style="margin:0;font-weight:700">Priority incident queue</h4>
+            @if(($incidents['critical_count'] ?? 0) > 0)
+                <span class="oh-badge oh-b-crit">{{ (int) $incidents['critical_count'] }} critical</span>
+            @endif
+            @if($unassignedCount > 0)
+                <span class="oh-badge oh-b-warn">{{ $unassignedCount }} unassigned</span>
+            @endif
+        </div>
+        <a href="{{ route('ops_hub.incidents.index') }}" style="font-size:12.5px">All incidents &amp; shift handover &rarr;</a>
+    </div>
+
+    @if(empty($priorityQueue))
+        <div class="oh-sub" style="display:flex;align-items:center;gap:10px">
+            <i class="fa fa-check-circle text-success" style="font-size:17px"></i>
+            <div><strong>No active incidents.</strong> <span class="oh-muted">All monitored sites and devices are operating normally.</span></div>
+        </div>
+    @else
+        @foreach(array_slice($priorityQueue, 0, 5) as $inc)
+            @php
+                $isOverdue = ((int) ($inc['duration_minutes'] ?? 0)) >= 1440;
+                $isUnassigned = empty($inc['assigned_engineer']);
+                $stLabel = \LibreNMS\Plugins\OpsHub\Services\IncidentHandoverService::stateLabel((string) ($inc['status'] ?? 'new'));
+            @endphp
+            <div class="oh-sub" style="margin-bottom:8px;border-left:3px solid {{ $inc['severity'] === 'critical' ? '#ef4444' : '#f59e0b' }}">
+                <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:4px">
+                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                        <span class="oh-badge {{ $inc['severity'] === 'critical' ? 'oh-b-crit' : 'oh-b-warn' }}">{{ ucfirst($inc['severity']) }}</span>
+                        <strong>{{ $inc['site_name'] }}</strong>
+                        <span class="oh-muted" style="font-size:12px">· {{ $inc['duration_human'] }}</span>
+                        @if(!empty($inc['category_label']))<span class="oh-badge oh-b-muted">{{ $inc['category_label'] }}</span>@endif
+                    </div>
+                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                        @if($isOverdue)
+                            <span class="oh-badge oh-b-crit">Overdue</span>
+                        @endif
+                        @if($isUnassigned)
+                            <span class="oh-badge oh-b-warn">Unassigned</span>
+                        @else
+                            <span class="oh-badge oh-b-info"><i class="fa fa-user"></i> {{ $inc['assigned_engineer'] }}</span>
+                        @endif
+                        <span class="oh-badge oh-b-muted">{{ $stLabel }}</span>
+                    </div>
+                </div>
+                <div style="font-weight:700;font-size:14px;margin-bottom:2px">{{ $inc['title'] }}</div>
+                <div class="oh-muted" style="font-size:12.5px;margin-bottom:6px">
+                    {{ $inc['probable_root_cause'] ?: ($inc['confirmed_symptom'] ?: 'Root cause not yet established') }}
+                </div>
+                <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap;font-size:12.5px">
+                    <a href="{{ route('ops_hub.incidents.index') }}">Open investigation &rarr;</a>
+                    @if(($inc['location_id'] ?? 0) > 0)
+                        <a href="{{ route('ops_hub.sites.show', ['locationId' => (int) $inc['location_id']]) }}">Open Site 360° &rarr;</a>
+                    @endif
+                    @if($isUnassigned)
+                        <form method="POST" action="{{ route('ops_hub.incidents.state') }}" style="margin:0;display:inline">
+                            @csrf
+                            @if(!empty($inc['id']))<input type="hidden" name="incident_db_id" value="{{ (int) $inc['id'] }}">@endif
+                            <input type="hidden" name="incident_key" value="{{ $inc['incident_key'] }}">
+                            <input type="hidden" name="state" value="investigating">
+                            <button type="submit" class="btn btn-xs btn-primary">Claim &amp; Investigate</button>
+                        </form>
+                    @endif
+                </div>
+            </div>
+        @endforeach
+    @endif
+</div>
+
+{{-- ABOVE THE FOLD #2: Compact Global Site Health Strip + Active LAN Operational Health --}}
+<div class="row">
+    <div class="col-md-6">
+        <div class="oh-card" style="height:calc(100% - 14px)">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+                <h4 style="margin:0;font-weight:700">Global site health</h4>
+                <a href="{{ route('ops_hub.sites.index') }}" style="font-size:12.5px">600-site heatmap &rarr;</a>
+            </div>
+            <div style="display:flex;flex-wrap:wrap;gap:4px;margin-bottom:10px">
+                @foreach(array_slice($allSites ?? [], 0, 120) as $hs)
+                    @php
+                        $st = (string) ($hs['status'] ?? 'healthy');
+                        $bg = match($st) {
+                            'critical' => '#ef4444',
+                            'degraded' => '#f59e0b',
+                            'unknown' => '#64748b',
+                            'unmonitored' => '#475569',
+                            'maintenance' => '#3b82f6',
+                            default => '#22c55e',
+                        };
+                        $scoreDisp = isset($hs['health_score']) && is_numeric($hs['health_score']) ? ((int) $hs['health_score'].'/100') : 'N/A';
+                    @endphp
+                    <a href="{{ route('ops_hub.sites.show', ['locationId' => (int) $hs['location_id']]) }}"
+                       style="width:16px;height:16px;border-radius:3px;display:inline-block;background:{{ $bg }}"
+                       title="{{ $hs['location_name'] }} · {{ ucfirst($st) }} ({{ $scoreDisp }}){{ !empty($hs['primary_issue']) ? ' · '.$hs['primary_issue'] : '' }}">
+                    </a>
+                @endforeach
+            </div>
+            <div class="oh-muted" style="font-size:12px">
+                <span class="text-success"><strong>{{ number_format($fleet['sites_healthy']) }}</strong> healthy</span> ·
+                <span class="{{ $fleet['sites_affected'] > 0 ? 'text-warning' : '' }}"><strong>{{ number_format($fleet['sites_affected']) }}</strong> affected</span>
+                @if($fleet['sites_unmonitored'] > 0) · {{ number_format($fleet['sites_unmonitored']) }} unmonitored @endif
+                @if(count($allSites ?? []) > 120) · showing top 120 @endif
+            </div>
+        </div>
+    </div>
+
+    <div class="col-md-6">
+        <div class="oh-card" style="height:calc(100% - 14px)">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+                <h4 style="margin:0;font-weight:700">LAN operational health</h4>
+                <a href="{{ route('ops_hub.operations.index', ['tab' => 'lan']) }}" style="font-size:12.5px">Details &rarr;</a>
+            </div>
+            @php
+                $activeLanRows = array_values(array_filter($lanHealth['summary'] ?? [], static fn (array $r): bool => empty($r['is_compliance']) && !empty($r['has_telemetry']) && (int) ($r['count'] ?? 0) > 0));
+                usort($activeLanRows, static fn (array $a, array $b): int => ((int) $b['count']) <=> ((int) $a['count']));
+            @endphp
+            @if(empty($activeLanRows))
+                <div class="oh-sub text-success" style="font-size:13px"><i class="fa fa-check-circle"></i> Zero active LAN operational anomalies detected.</div>
+            @else
+                @foreach(array_slice($activeLanRows, 0, 5) as $row)
+                    @php $col = $row['severity'] === 'critical' ? '#ef4444' : '#f59e0b'; @endphp
+                    <a href="{{ route('ops_hub.operations.index', ['tab' => 'lan']) }}#lan-{{ $row['key'] }}"
+                       style="display:flex;justify-content:space-between;align-items:center;padding:6px 2px;border-bottom:1px solid var(--oh-border, #2c313a);text-decoration:none;color:inherit;font-size:13px">
+                        <span><i class="fa {{ $row['icon'] }}" style="color:{{ $col }};width:18px"></i> {{ $row['label'] }}</span>
+                        <strong style="color:{{ $col }}">{{ number_format((int) $row['count']) }}</strong>
+                    </a>
+                @endforeach
+            @endif
+            <div class="oh-muted" style="font-size:11.5px;margin-top:8px">
+                Backups ({{ $backupSource }}): <strong>{{ $backupPct !== null ? number_format((float) $backupPct, 1).'%' : 'N/A' }}</strong> ·
+                Inventory gaps: <strong>{{ number_format($inventoryTotal) }}</strong>
+            </div>
+        </div>
+    </div>
+</div>
+
+{{-- SECONDARY: Sites Requiring Attention Table (compact) --}}
+@if(count($affectedSites) > 0)
 <div class="oh-card">
     <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
         <div style="display:flex;align-items:center;gap:8px">
             <i class="fa fa-exclamation-triangle text-warning"></i>
-            <h4 style="margin:0;font-weight:700">Sites requiring attention</h4>
-            <span class="oh-badge {{ count($affectedSites) > 0 ? 'oh-b-warn' : 'oh-b-ok' }}">{{ count($affectedSites) }} affected</span>
+            <h4 style="margin:0;font-weight:700">Affected sites breakdown</h4>
+            <span class="oh-badge oh-b-warn">{{ count($affectedSites) }} affected</span>
         </div>
         <div style="display:flex;gap:10px;align-items:center">
             <label style="margin:0;font-size:12px;font-weight:400;cursor:pointer" class="oh-muted">
@@ -108,52 +266,38 @@
             <a href="{{ route('ops_hub.sites.index') }}" style="font-size:12.5px">View all &rarr;</a>
         </div>
     </div>
-
-    @if(count($affectedSites) === 0)
-        <div class="oh-sub" style="display:flex;align-items:center;gap:10px">
-            <i class="fa fa-check-circle text-success" style="font-size:18px"></i>
-            <div><strong>All {{ number_format($fleet['sites_healthy']) }} monitored sites are healthy.</strong> <span class="oh-muted">No unreachable monitored devices or active critical alerts.</span></div>
-        </div>
-    @else
-        <div class="table-responsive">
-            <table class="table table-condensed table-hover" style="margin:0">
-                <thead>
-                    <tr class="oh-muted">
-                        <th>Site</th>
-                        <th>Health</th>
-                        <th>Issue</th>
-                        <th>Monitored devices</th>
-                        <th>Alerts</th>
-                        <th>Duration</th>
+    <div class="table-responsive">
+        <table class="table table-condensed table-hover" style="margin:0">
+            <thead>
+                <tr class="oh-muted">
+                    <th>Site</th><th>Health</th><th>Issue</th><th>Monitored devices</th><th>Alerts</th><th>Duration</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach($affectedSites as $s)
+                    @php
+                        $st = (string) ($s['status'] ?? 'degraded');
+                        $bClass = match($st) { 'critical' => 'oh-b-crit', 'degraded' => 'oh-b-warn', 'unknown' => 'oh-b-muted', default => 'oh-b-info' };
+                        $mon = (int) ($s['devices_monitored'] ?? ((int) ($s['devices_online'] ?? 0) + (int) ($s['devices_down'] ?? 0)));
+                        $dis = (int) ($s['devices_disabled'] ?? 0);
+                        $scoreTxt = isset($s['health_score']) && is_numeric($s['health_score']) ? ((int) $s['health_score'].'/100') : 'N/A';
+                    @endphp
+                    <tr>
+                        <td><a href="{{ route('ops_hub.sites.show', ['locationId' => (int) $s['location_id']]) }}"><strong>{{ $s['location_name'] }}</strong></a></td>
+                        <td><span class="oh-badge {{ $bClass }}">{{ $scoreTxt }} · {{ ucfirst($st) }}</span></td>
+                        <td>{{ $s['primary_issue'] ?: 'Attention needed' }}</td>
+                        <td>
+                            {{ (int) ($s['devices_online'] ?? 0) }}/{{ $mon }}
+                            @if(($s['devices_down'] ?? 0) > 0)<span class="text-danger">({{ (int) $s['devices_down'] }} down)</span>@endif
+                            @if($dis > 0)<span class="oh-muted" style="font-size:11px">+{{ $dis }} dis</span>@endif
+                        </td>
+                        <td>{{ (int) ($s['alerts_active'] ?? 0) }} @if(($s['alerts_critical'] ?? 0) > 0)<span class="text-danger">({{ (int) $s['alerts_critical'] }} crit)</span>@endif</td>
+                        <td class="oh-muted">{{ $s['since_human'] ?: '—' }}</td>
                     </tr>
-                </thead>
-                <tbody>
-                    @foreach($affectedSites as $s)
-                        @php
-                            $st = (string) ($s['status'] ?? 'degraded');
-                            $bClass = match($st) { 'critical' => 'oh-b-crit', 'degraded' => 'oh-b-warn', 'unknown' => 'oh-b-muted', default => 'oh-b-info' };
-                            $mon = (int) ($s['devices_monitored'] ?? ((int) ($s['devices_online'] ?? 0) + (int) ($s['devices_down'] ?? 0)));
-                            $dis = (int) ($s['devices_disabled'] ?? 0);
-                            $scoreTxt = isset($s['health_score']) && is_numeric($s['health_score']) ? ((int) $s['health_score'].'/100') : 'N/A';
-                        @endphp
-                        <tr>
-                            <td><a href="{{ route('ops_hub.sites.show', ['locationId' => (int) $s['location_id']]) }}"><strong>{{ $s['location_name'] }}</strong></a></td>
-                            <td><span class="oh-badge {{ $bClass }}">{{ $scoreTxt }} · {{ ucfirst($st) }}</span></td>
-                            <td>{{ $s['primary_issue'] ?: 'Attention needed' }}</td>
-                            <td>
-                                {{ (int) ($s['devices_online'] ?? 0) }}/{{ $mon }}
-                                @if(($s['devices_down'] ?? 0) > 0)<span class="text-danger">({{ (int) $s['devices_down'] }} down)</span>@endif
-                                @if($dis > 0)<span class="oh-muted" style="font-size:11px">+{{ $dis }} dis</span>@endif
-                            </td>
-                            <td>{{ (int) ($s['alerts_active'] ?? 0) }} @if(($s['alerts_critical'] ?? 0) > 0)<span class="text-danger">({{ (int) $s['alerts_critical'] }} crit)</span>@endif</td>
-                            <td class="oh-muted">{{ $s['since_human'] ?: '—' }}</td>
-                        </tr>
-                    @endforeach
-                </tbody>
-            </table>
-        </div>
-    @endif
-
+                @endforeach
+            </tbody>
+        </table>
+    </div>
     <div id="ohHealthyPreview" style="display:none;margin-top:12px">
         <div class="oh-muted" style="font-size:11.5px;margin-bottom:6px;text-transform:uppercase">Healthy Sites (Sample)</div>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
@@ -166,65 +310,7 @@
         </div>
     </div>
 </div>
-
-{{-- Second Row: Incident Center + LAN Health Preview --}}
-<div class="row">
-    <div class="col-md-6">
-        <div class="oh-card" style="height:calc(100% - 14px)">
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
-                <div style="display:flex;align-items:center;gap:8px">
-                    <i class="fa fa-magic" style="color:#c084fc"></i>
-                    <h4 style="margin:0;font-weight:700">Incident &amp; Investigation Center</h4>
-                </div>
-                <span class="oh-badge oh-b-purple">{{ (int) ($incidents['correlated_count'] ?? 0) }} active</span>
-            </div>
-
-            @if(empty($incidents['incidents']))
-                <div class="oh-sub oh-muted">No correlated site outages detected.</div>
-            @else
-                @foreach(array_slice($incidents['incidents'], 0, 2) as $inc)
-                    <div class="oh-sub" style="margin-bottom:8px;border-left:3px solid {{ $inc['severity'] === 'critical' ? '#ef4444' : '#f59e0b' }}">
-                        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
-                            <strong>{{ $inc['title'] }}</strong>
-                            <span class="oh-badge {{ $inc['status'] === 'new' ? 'oh-b-warn' : 'oh-b-info' }}">{{ ucfirst($inc['status']) }} · {{ $inc['duration_human'] }}</span>
-                        </div>
-                        <div class="oh-muted" style="font-size:12px;margin:4px 0 6px">{{ $inc['confirmed_symptom'] }}</div>
-                        <div style="display:flex;gap:12px;font-size:12px">
-                            <a href="{{ route('ops_hub.incidents.index') }}">Open investigation &rarr;</a>
-                            @if(($inc['location_id'] ?? 0) > 0)
-                                <a href="{{ route('ops_hub.sites.show', ['locationId' => (int) $inc['location_id']]) }}">Site 360° &rarr;</a>
-                            @endif
-                        </div>
-                    </div>
-                @endforeach
-            @endif
-        </div>
-    </div>
-
-    <div class="col-md-6">
-        <div class="oh-card" style="height:calc(100% - 14px)">
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
-                <h4 style="margin:0;font-weight:700"><i class="fa fa-sliders" style="color:#60a5fa"></i> LAN operational health</h4>
-                <a href="{{ route('ops_hub.operations.index', ['tab' => 'lan']) }}" style="font-size:12.5px">Details &rarr;</a>
-            </div>
-            <div style="display:grid;grid-template-columns:repeat(3, 1fr);gap:8px">
-                @foreach(array_slice($lanHealth['summary'] ?? [], 0, 9) as $row)
-                    @php
-                        $hasTel = !empty($row['has_telemetry']);
-                        $col = !$hasTel ? '#64748b' : ($row['severity'] === 'critical' ? '#ef4444' : ($row['severity'] === 'warning' ? '#f59e0b' : '#10b981'));
-                    @endphp
-                    <a href="{{ route('ops_hub.operations.index', ['tab' => 'lan']) }}#lan-{{ $row['key'] }}" class="oh-sub" style="padding:8px 10px;text-decoration:none;color:inherit">
-                        <div style="display:flex;justify-content:space-between;align-items:center">
-                            <i class="fa {{ $row['icon'] }}" style="color:{{ $col }}"></i>
-                            <strong style="font-size:16px;color:{{ $col }}">{{ $hasTel ? (int) $row['count'] : 'N/A' }}</strong>
-                        </div>
-                        <div class="oh-muted" style="font-size:11.5px;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{ $row['label'] }}</div>
-                    </a>
-                @endforeach
-            </div>
-        </div>
-    </div>
-</div>
+@endif
 
 {{-- TOOLS SECOND: Compact Network Operations Tools & Bookmarks --}}
 <div class="oh-card oh-hide-wallboard">

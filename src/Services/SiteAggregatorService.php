@@ -83,28 +83,43 @@ final class SiteAggregatorService
     }
 
     /**
-     * Group 600+ sites into heatmap bands (Region/Prefix, Status, or All).
+     * Group 600+ sites into collapsible heatmap bands by real metadata
+     * (`region`, `country`, `business_unit`, `site_type`, `criticality`, `network_zone`, `status`, `all`),
+     * sorting tiles within each group by severity (Critical -> Degraded -> Unknown -> Maintenance -> Healthy).
      *
      * @param array<int, array<string, mixed>> $sites
      * @return array<string, array<int, array<string, mixed>>>
      */
-    public static function groupSitesForHeatmap(array $sites, string $groupBy = 'prefix'): array
+    public static function groupSitesForHeatmap(array $sites, string $groupBy = 'region'): array
     {
         $groups = [];
         foreach ($sites as $s) {
             $name = trim((string) ($s['location_name'] ?? 'Unknown'));
             $key = match ($groupBy) {
                 'status' => ucfirst((string) ($s['status'] ?? 'healthy')),
+                'country' => (string) ($s['country'] ?? 'Unassigned'),
+                'business_unit' => (string) ($s['business_unit'] ?? 'General'),
+                'site_type' => (string) ($s['site_type'] ?? 'Site'),
+                'criticality' => (string) ($s['criticality'] ?? 'Standard'),
+                'network_zone' => (string) ($s['network_zone'] ?? 'IT'),
                 'all' => 'Global Network',
-                default => self::extractSiteGroupPrefix($name),
+                default => (string) ($s['region'] ?? self::extractSiteGroupPrefix($name)),
             };
-            $groups[$key][] = $s;
+            $groups[$key !== '' ? $key : 'Unassigned'][] = $s;
         }
+
+        // Sort tiles within each group: critical -> degraded -> unknown -> maintenance -> unmonitored -> healthy
+        foreach ($groups as &$gSites) {
+            usort($gSites, static fn (array $a, array $b): int => self::statusSeverityRank((string) ($b['status'] ?? 'healthy')) <=> self::statusSeverityRank((string) ($a['status'] ?? 'healthy'))
+                ?: ((int) ($a['health_score'] ?? 101)) <=> ((int) ($b['health_score'] ?? 101))
+                ?: strcmp((string) ($a['location_name'] ?? ''), (string) ($b['location_name'] ?? '')));
+        }
+        unset($gSites);
 
         // Sort groups by affected sites descending, then count descending
         uksort($groups, static function (string $a, string $b) use ($groups): int {
-            $affA = count(array_filter($groups[$a], static fn (array $s): bool => ($s['status'] ?? 'healthy') !== 'healthy'));
-            $affB = count(array_filter($groups[$b], static fn (array $s): bool => ($s['status'] ?? 'healthy') !== 'healthy'));
+            $affA = count(array_filter($groups[$a], static fn (array $s): bool => in_array((string) ($s['status'] ?? 'healthy'), ['critical', 'degraded', 'unknown'], true)));
+            $affB = count(array_filter($groups[$b], static fn (array $s): bool => in_array((string) ($s['status'] ?? 'healthy'), ['critical', 'degraded', 'unknown'], true)));
 
             return $affB <=> $affA ?: count($groups[$b]) <=> count($groups[$a]) ?: strcmp($a, $b);
         });

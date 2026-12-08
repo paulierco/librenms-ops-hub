@@ -26,10 +26,18 @@
     $primaryDeviceId = (int) ($site['current_issue']['device_id'] ?? ($site['devices'][0]['device_id'] ?? 0));
 @endphp
 
-{{-- Site 360° Header --}}
+{{-- Site 360° Header with Nautobot Metadata Breadcrumb (4.3) --}}
 <div class="oh-card">
-    <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:12px;margin-bottom:14px">
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:12px;margin-bottom:12px">
         <div>
+            @if(!empty($siteMeta))
+                <div class="oh-muted" style="font-size:12px;margin-bottom:3px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                    <span>{{ $siteMeta['breadcrumb'] ?? $siteMeta['region'] }}</span>
+                    @if(!empty($siteMeta['network_zone']))<span class="oh-badge oh-b-muted" style="font-size:10px;padding:1px 6px">{{ $siteMeta['network_zone'] }}</span>@endif
+                    @if(!empty($siteMeta['criticality']) && $siteMeta['criticality'] !== 'Standard')<span class="oh-badge oh-b-info" style="font-size:10px;padding:1px 6px">{{ $siteMeta['criticality'] }}</span>@endif
+                    @if(($siteMeta['metadata_source'] ?? '') === 'nautobot')<span class="oh-muted" style="font-size:10.5px">· Nautobot</span>@endif
+                </div>
+            @endif
             <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
                 <h2 style="margin:0;font-weight:700">{{ $site['location_name'] }} — Site 360°</h2>
                 <span class="oh-badge {{ $badgeClass }}">{{ ucfirst($st) }}</span>
@@ -48,6 +56,25 @@
         <div style="display:flex;gap:8px;align-items:center">
             <a href="{{ route('ops_hub.sites.index') }}" class="btn btn-default btn-xs">&larr; All Sites</a>
             <a href="{{ route('ops_hub.sites.show', ['locationId' => $site['location_id'], 'refresh' => 1]) }}" class="btn btn-default btn-xs"><i class="fa fa-refresh"></i> Refresh</a>
+        </div>
+    </div>
+
+    {{-- Compact 3-KPI Summary Strip --}}
+    <div style="display:grid;grid-template-columns:repeat(3, 1fr);gap:10px;margin-bottom:14px">
+        <div class="oh-sub" style="padding:10px 14px">
+            <div class="oh-muted" style="font-size:11.5px">Site health</div>
+            <div style="font-size:22px;font-weight:700;color:{{ $ringColor }}">{{ $hasScore ? $score.'/100' : 'N/A' }}</div>
+        </div>
+        <div class="oh-sub" style="padding:10px 14px">
+            <div class="oh-muted" style="font-size:11.5px">Devices online</div>
+            <div style="font-size:22px;font-weight:700">{{ (int) $site['devices_online'] }}/{{ (int) $site['devices_monitored'] }}</div>
+        </div>
+        <div class="oh-sub" style="padding:10px 14px">
+            <div class="oh-muted" style="font-size:11.5px">Active alerts / LAN findings</div>
+            <div style="font-size:22px;font-weight:700;color:{{ ((int) ($site['alerts_active'] ?? 0)) > 0 ? '#ef4444' : '#10b981' }}">
+                {{ (int) ($site['alerts_active'] ?? 0) }}
+                <span class="oh-muted" style="font-size:13px;font-weight:500">· {{ (int) ($siteLanHealth['operational_total'] ?? 0) }} LAN</span>
+            </div>
         </div>
     </div>
 
@@ -107,20 +134,23 @@
                     </div>
                 </div>
 
-                {{-- 2x3 Contextual Quick Actions --}}
-                <div style="display:grid;grid-template-columns:repeat(2, 1fr);gap:8px">
-                    <a href="{{ !empty($plugins['ai']['enabled']) && $primaryDeviceId ? '/device/'.$primaryDeviceId.'/ai' : ($plugins['ai']['url'] ?? '#') }}"
-                       class="oh-icon-btn" style="justify-content:flex-start"><i class="fa fa-magic" style="color:#c084fc"></i> AI investigation</a>
-                    <a href="{{ !empty($plugins['graylog']['enabled']) && $primaryDeviceId ? '/device/'.$primaryDeviceId.'/tab=logs/section=graylog' : '/eventlog' }}"
-                       class="oh-icon-btn" style="justify-content:flex-start"><i class="fa fa-file-text-o" style="color:#ef4444"></i> Search logs</a>
-                    <a href="{{ !empty($plugins['mtr']['enabled']) && $primaryDeviceId ? '/device/'.$primaryDeviceId.'/tab=mtr' : ($plugins['mtr']['url'] ?? '#') }}"
-                       class="oh-icon-btn" style="justify-content:flex-start"><i class="fa fa-exchange" style="color:#f59e0b"></i> Run MTR</a>
-                    <a href="{{ !empty($plugins['webssh']['enabled']) && $primaryDeviceId ? '/device/'.$primaryDeviceId.'/tab=webssh' : '#' }}"
-                       class="oh-icon-btn" style="justify-content:flex-start"><i class="fa fa-terminal" style="color:#10b981"></i> Open SSH</a>
-                    <a href="{{ !empty($plugins['akvorado-flow']['enabled']) && $primaryDeviceId ? '/device/'.$primaryDeviceId.'/tab=akvorado' : ($plugins['akvorado-flow']['url'] ?? '#') }}"
-                       class="oh-icon-btn" style="justify-content:flex-start"><i class="fa fa-area-chart" style="color:#06b6d4"></i> Analyze traffic</a>
-                    <a href="{{ $primaryDeviceId ? '/device/'.$primaryDeviceId.'/tab=showconfig' : '#' }}"
-                       class="oh-icon-btn" style="justify-content:flex-start"><i class="fa fa-code-fork" style="color:#60a5fa"></i> Config diff</a>
+                {{-- 2x3 Contextual Troubleshooting Actions (4.3) --}}
+                <div>
+                    <div class="oh-muted" style="font-size:11.5px;text-transform:uppercase;margin-bottom:6px">Contextual troubleshooting actions</div>
+                    <div style="display:grid;grid-template-columns:repeat(3, 1fr);gap:8px">
+                        <a href="{{ !empty($plugins['webssh']['enabled']) && $primaryDeviceId ? '/device/'.$primaryDeviceId.'/tab=webssh' : '#' }}"
+                           class="oh-icon-btn" style="justify-content:center;padding:8px"><i class="fa fa-terminal" style="color:#10b981"></i> SSH</a>
+                        <a href="{{ !empty($plugins['graylog']['enabled']) && $primaryDeviceId ? '/device/'.$primaryDeviceId.'/tab=logs/section=graylog' : '/eventlog' }}"
+                           class="oh-icon-btn" style="justify-content:center;padding:8px"><i class="fa fa-file-text-o" style="color:#ef4444"></i> Syslog</a>
+                        <a href="{{ !empty($plugins['akvorado-flow']['enabled']) && $primaryDeviceId ? '/device/'.$primaryDeviceId.'/tab=akvorado' : ($plugins['akvorado-flow']['url'] ?? '#') }}"
+                           class="oh-icon-btn" style="justify-content:center;padding:8px"><i class="fa fa-area-chart" style="color:#06b6d4"></i> Traffic flows</a>
+                        <a href="{{ $primaryDeviceId ? '/device/'.$primaryDeviceId.'/tab=showconfig' : '#' }}"
+                           class="oh-icon-btn" style="justify-content:center;padding:8px"><i class="fa fa-archive" style="color:#60a5fa"></i> Config backup</a>
+                        <a href="{{ !empty($plugins['mtr']['enabled']) && $primaryDeviceId ? '/device/'.$primaryDeviceId.'/tab=mtr' : ($plugins['mtr']['url'] ?? '#') }}"
+                           class="oh-icon-btn" style="justify-content:center;padding:8px"><i class="fa fa-exchange" style="color:#f59e0b"></i> Path test</a>
+                        <a href="{{ !empty($plugins['ai']['enabled']) && $primaryDeviceId ? '/device/'.$primaryDeviceId.'/ai' : ($plugins['ai']['url'] ?? '#') }}"
+                           class="oh-icon-btn" style="justify-content:center;padding:8px"><i class="fa fa-magic" style="color:#c084fc"></i> AI investigation</a>
+                    </div>
                 </div>
 
                 @if(!empty($site['site_tools']))
@@ -409,15 +439,37 @@
             </table>
         @endif
     </div>
+    {{-- Logical vs Discovered Topology Compliance Drift Check (4.3) --}}
+    @if(!empty($topologyDrift['has_curated_map']))
+        <div class="oh-sub" style="margin-top:10px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;font-size:12px">
+            <div>
+                <strong>Logical Map vs Discovered LLDP Compliance:</strong>
+                @if(!empty($topologyDrift['in_sync']))
+                    <span class="oh-badge oh-b-ok">100% In Sync</span>
+                @else
+                    <span class="oh-badge oh-b-warn">{{ number_format((float) ($topologyDrift['compliance_pct'] ?? 0), 1) }}% Match</span>
+                    @if(!empty($topologyDrift['undocumented_devices']))
+                        <span class="oh-muted" style="margin-left:6px">{{ count($topologyDrift['undocumented_devices']) }} discovered device(s) missing from curated map</span>
+                    @endif
+                    @if(!empty($topologyDrift['missing_from_discovery']))
+                        <span class="oh-muted" style="margin-left:6px">· {{ count($topologyDrift['missing_from_discovery']) }} map node(s) absent from live LLDP</span>
+                    @endif
+                @endif
+            </div>
+            <span class="oh-muted">Curated Custom Map vs Observed LLDP/CDP</span>
+        </div>
+    @endif
 </div>
 
-{{-- Site Devices + Progressive Async Domain Tabs --}}
+{{-- Site Devices + In-Page LAN Health + Site-Locked Endpoint Finder + Progressive Async Tabs --}}
 <div class="oh-card">
     <ul class="nav nav-tabs" id="ohSiteTabs" style="margin-bottom:12px">
-        <li class="active"><a href="#tab-devices">Devices ({{ count($site['devices']) }})</a></li>
+        <li class="active"><a href="#tab-devices" data-local="devices">Devices ({{ count($site['devices']) }})</a></li>
+        <li><a href="#tab-lan" data-local="lan">LAN Health ({{ (int) ($siteLanHealth['operational_total'] ?? 0) }})</a></li>
+        <li><a href="#tab-endpoints" data-local="endpoints"><i class="fa fa-crosshairs"></i> Endpoints</a></li>
         <li><a href="#tab-async" data-section="wan">WAN &amp; BGP</a></li>
         <li><a href="#tab-async" data-section="traffic">Traffic</a></li>
-        <li><a href="#tab-async" data-section="compliance">Compliance &amp; Docs</a></li>
+        <li><a href="#tab-async" data-section="compliance">Compliance &amp; Backups</a></li>
         <li><a href="#tab-async" data-section="changes">Changes</a></li>
         <li><a href="#tab-async" data-section="incidents">Incidents</a></li>
         <li><a href="#tab-async" data-section="security">Firmware &amp; Security</a></li>
@@ -456,6 +508,64 @@
                 </tbody>
             </table>
         </div>
+    </div>
+
+    {{-- In-Page Site-Scoped LAN Health Tab (4.3) --}}
+    <div id="ohTabLan" style="display:none">
+        <div style="display:grid;grid-template-columns:repeat(auto-fill, minmax(175px, 1fr));gap:10px;margin-bottom:12px">
+            @foreach($siteLanHealth['summary'] ?? [] as $sm)
+                @php
+                    $hasT = !empty($sm['has_telemetry']);
+                    $sc = !$hasT ? '#64748b' : ($sm['severity'] === 'critical' ? '#ef4444' : ($sm['severity'] === 'warning' ? '#f59e0b' : '#10b981'));
+                @endphp
+                <div class="oh-sub" style="border-left:3px solid {{ $sc }};padding:10px">
+                    <div style="display:flex;justify-content:space-between;align-items:center">
+                        <i class="fa {{ $sm['icon'] }}" style="color:{{ $sc }}"></i>
+                        <strong style="font-size:20px;color:{{ $sc }}">{{ $hasT ? number_format((int) $sm['count']) : 'N/A' }}</strong>
+                    </div>
+                    <div style="font-size:12.5px;font-weight:600;margin-top:4px">{{ $sm['label'] }}</div>
+                </div>
+            @endforeach
+        </div>
+        @php $anyLanItems = false; @endphp
+        @foreach($siteLanHealth['summary'] ?? [] as $sm)
+            @php $sitItems = $siteLanHealth['details'][$sm['key']] ?? []; @endphp
+            @if(!empty($sitItems))
+                @php $anyLanItems = true; @endphp
+                <h5 style="font-weight:700;margin:10px 0 6px"><i class="fa {{ $sm['icon'] }}"></i> {{ $sm['label'] }} ({{ (int) $sm['count'] }})</h5>
+                <div class="table-responsive" style="margin-bottom:10px">
+                    <table class="table table-condensed" style="margin:0;font-size:12.5px">
+                        <tbody>
+                            @foreach(array_slice($sitItems, 0, 15) as $it)
+                                <tr>
+                                    <td style="width:200px"><a href="javascript:void(0)" onclick="window.openOpsHubDeviceActions({{ (int) ($it['device_id'] ?? 0) }})"><strong>{{ $it['hostname'] ?? '' }}</strong></a></td>
+                                    <td>
+                                        @if(!empty($it['normalized_state']))<span class="oh-badge {{ ($it['severity'] ?? '') === 'critical' ? 'oh-b-crit' : 'oh-b-warn' }}">{{ str_replace('_', ' ', (string) $it['normalized_state']) }}</span>@endif
+                                        @if(!empty($it['backup_status']))<span class="oh-badge {{ ($it['backup_status'] ?? '') === 'failed' ? 'oh-b-crit' : 'oh-b-warn' }}">{{ ucfirst((string) $it['backup_status']) }}</span>@endif
+                                        {{ $it['ifName'] ?? $it['sensor_descr'] ?? '' }}
+                                        <span class="oh-muted">{{ $it['message'] ?? '' }}</span>
+                                    </td>
+                                </tr>
+                            @endforeach
+                        </tbody>
+                    </table>
+                </div>
+            @endif
+        @endforeach
+        @if(!$anyLanItems)
+            <div class="oh-sub text-success"><i class="fa fa-check-circle"></i> Zero active LAN anomalies detected in this site.</div>
+        @endif
+    </div>
+
+    {{-- In-Page Site-Locked Endpoint Finder Tab (4.3) --}}
+    <div id="ohTabEndpoints" style="display:none">
+        <form id="ohSiteEpForm" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
+            <input type="text" id="ohSiteEpQuery" class="form-control input-sm" style="flex:1;min-width:220px" placeholder="Locate IPv4, IPv6, MAC, or 802.1X user inside {{ $site['location_name'] }}…" required>
+            <input type="number" id="ohSiteEpVlan" class="form-control input-sm" style="width:100px" placeholder="VLAN">
+            <input type="text" id="ohSiteEpVrf" class="form-control input-sm" style="width:120px" placeholder="VRF">
+            <button type="submit" class="btn btn-primary btn-sm"><i class="fa fa-search"></i> Locate in site</button>
+        </form>
+        <div id="ohSiteEpResults" class="oh-muted" style="font-size:12.5px">Search ARP, IPv6 ND, FDB, and 802.1X NAC scoped strictly to <strong>{{ $site['location_name'] }}</strong>.</div>
     </div>
 
     <div id="ohTabAsync" style="display:none"><div id="ohAsyncBody"></div></div>
@@ -502,6 +612,8 @@
     // Async Domain Tabs with Rich Structured Renderers (zero raw JSON dumps!)
     const tabs = document.querySelectorAll('#ohSiteTabs a');
     const devPane = document.getElementById('ohTabDevices');
+    const lanPane = document.getElementById('ohTabLan');
+    const epPane = document.getElementById('ohTabEndpoints');
     const asyncPane = document.getElementById('ohTabAsync');
     const asyncBody = document.getElementById('ohAsyncBody');
     const cache = {};
@@ -684,9 +796,16 @@
         e.preventDefault();
         tabs.forEach(t => t.parentElement.classList.remove('active'));
         this.parentElement.classList.add('active');
+        const localTab = this.dataset.local;
         const sec = this.dataset.section;
-        if (!sec) { devPane.style.display = ''; asyncPane.style.display = 'none'; return; }
-        devPane.style.display = 'none'; asyncPane.style.display = '';
+        devPane.style.display = 'none';
+        if (lanPane) lanPane.style.display = 'none';
+        if (epPane) epPane.style.display = 'none';
+        asyncPane.style.display = 'none';
+        if (localTab === 'devices' || (!localTab && !sec)) { devPane.style.display = ''; return; }
+        if (localTab === 'lan' && lanPane) { lanPane.style.display = ''; return; }
+        if (localTab === 'endpoints' && epPane) { epPane.style.display = ''; return; }
+        asyncPane.style.display = '';
         if (cache[sec]) { asyncBody.innerHTML = cache[sec]; return; }
         asyncBody.innerHTML = '<div class="oh-skel" style="width:60%"></div><div class="oh-skel"></div><div class="oh-skel" style="width:80%"></div>';
         fetch('{{ url('/plugin/ops-hub/sites/'.$site['location_id'].'/section') }}/' + encodeURIComponent(sec), { headers: { 'Accept': 'application/json' } })
@@ -698,6 +817,39 @@
             })
             .catch(() => { asyncBody.innerHTML = '<div class="alert alert-danger" style="margin:0">Failed to load section data.</div>'; });
     }));
+
+    // In-Page Site-Locked Endpoint Finder AJAX handler
+    document.getElementById('ohSiteEpForm')?.addEventListener('submit', function(e) {
+        e.preventDefault();
+        const q = (document.getElementById('ohSiteEpQuery')?.value || '').trim();
+        const vlan = (document.getElementById('ohSiteEpVlan')?.value || '').trim();
+        const vrf = (document.getElementById('ohSiteEpVrf')?.value || '').trim();
+        const box = document.getElementById('ohSiteEpResults');
+        if (!q || !box) return;
+        box.innerHTML = '<div class="oh-skel" style="width:70%"></div><div class="oh-skel"></div>';
+        let url = '{{ route('ops_hub.endpoint.find') }}?location_id={{ (int) $site['location_id'] }}&q=' + encodeURIComponent(q);
+        if (vlan) url += '&vlan=' + encodeURIComponent(vlan);
+        if (vrf) url += '&vrf=' + encodeURIComponent(vrf);
+        fetch(url, { headers: { 'Accept': 'application/json' } })
+            .then(r => r.json())
+            .then(res => {
+                const rows = res.results || [];
+                if (!rows.length) { box.innerHTML = '<div class="oh-sub oh-muted">No matching endpoints found in this site for <code>' + esc(q) + '</code>.</div>'; return; }
+                let html = '<div class="table-responsive"><table class="table table-condensed table-hover" style="margin:0;font-size:12.5px"><thead><tr class="oh-muted"><th>Port Type / Confidence</th><th>IP / MAC / Vendor</th><th>Switch &amp; Interface</th><th>VLAN / VRF</th><th>Last Seen</th><th>NAC</th></tr></thead><tbody>';
+                rows.forEach(ep => {
+                    html += `<tr>
+                        <td><span class="oh-badge ${ep.is_edge_port ? 'oh-b-ok' : 'oh-b-muted'}">${ep.is_edge_port ? 'Edge' : 'Trunk'}</span> <span class="oh-badge oh-b-info">${Number(ep.confidence || 0)}%</span></td>
+                        <td><strong>${esc(ep.ip || '—')}</strong><br><code>${esc(ep.mac || '')}</code> <span class="oh-muted">${esc(ep.vendor || '')}</span></td>
+                        <td>${devLink(ep.device_id, ep.switch)} · <strong>${esc(ep.interface || '')}</strong> <span class="oh-muted">${esc(ep.if_alias || '')}</span></td>
+                        <td class="oh-muted">${esc(ep.vlan || '—')}${ep.vrf ? ' · VRF '+esc(ep.vrf) : ''}</td>
+                        <td class="oh-muted">${esc(ep.last_seen_human || 'unknown')}</td>
+                        <td class="oh-muted">${esc(ep.nac_status || 'N/A')}</td>
+                    </tr>`;
+                });
+                box.innerHTML = html + '</tbody></table></div>';
+            })
+            .catch(() => { box.innerHTML = '<div class="alert alert-danger" style="margin:0">Endpoint lookup failed.</div>'; });
+    });
 })();
 </script>
 @endsection
