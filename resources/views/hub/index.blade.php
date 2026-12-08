@@ -3,78 +3,86 @@
 @section('ops_hub_content')
 @php
     $hs = $health['summary'] ?? [];
-    $incList = (array) ($incidents['incidents'] ?? []);
+    $okInt = (int) ($hs['operational'] ?? 0);
+    $degInt = (int) ($hs['degraded'] ?? 0);
+    $downInt = (int) ($hs['unavailable'] ?? 0);
+    $teamToolsCount = count($globalTools ?? []);
+    $personalBmCount = count($userPrefs['bookmarks'] ?? []);
+    $totalToolsCount = $teamToolsCount + $personalBmCount;
+    $sitesList = array_slice($allSites ?? [], 0, 8);
 @endphp
 
-{{-- 4 Clean KPI Cards --}}
-<div class="oh-kpi-grid">
-    <a href="{{ route('ops_hub.sites.index') }}" class="oh-kpi-card">
-        <div class="oh-muted" style="font-size:12px">Sites</div>
-        <div class="oh-kpi-val" id="ohKpiAffected" style="color:{{ $fleet['sites_critical'] > 0 ? '#ef4444' : ($fleet['sites_affected'] > 0 ? '#f59e0b' : '#10b981') }}">
-            {{ number_format($fleet['sites_healthy']) }} <span class="oh-muted" style="font-size:16px;font-weight:500">/ {{ number_format($fleet['sites_total']) }} healthy</span>
+{{-- HERO CARD: NOC Command Center + 4 Clean KPI Cards --}}
+<div class="oh-card">
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:10px;margin-bottom:14px">
+        <div>
+            <h3 style="margin:0 0 2px;font-weight:700;font-size:20px">NOC Command Center</h3>
+            <div class="oh-muted" style="font-size:12.5px">Unified launchpad, multi-site operations, and integration health</div>
         </div>
-        <div style="font-size:12px" class="oh-muted">
-            @if($fleet['sites_affected'] > 0)
-                <span class="text-warning">{{ number_format($fleet['sites_affected']) }} need attention</span>
-            @else
-                <span class="text-success">All sites nominal</span>
-            @endif
-        </div>
-    </a>
+        <a href="{{ route('ops_hub.health.index') }}" class="oh-badge {{ $downInt > 0 ? 'oh-b-crit' : ($degInt > 0 ? 'oh-b-warn' : 'oh-b-ok') }}" style="text-decoration:none;padding:5px 12px;font-size:12px">
+            <i class="fa fa-plug"></i>
+            Integrations: {{ $okInt }} OK
+            @if($degInt > 0) · {{ $degInt }} Degraded @endif
+            @if($downInt > 0) · {{ $downInt }} Down @endif
+        </a>
+    </div>
 
-    <a href="{{ route('ops_hub.sites.index') }}" class="oh-kpi-card">
-        <div class="oh-muted" style="font-size:12px">Devices</div>
-        <div class="oh-kpi-val" id="ohKpiAvail" style="color:{{ $fleet['devices_down'] > 0 ? ($fleet['online_pct'] < 95 ? '#ef4444' : '#f59e0b') : '#10b981' }}">
-            {{ $fleet['devices_monitored'] > 0 ? number_format($fleet['online_pct'], 1).'%' : 'N/A' }}
-        </div>
-        <div style="font-size:12px">
-            <span class="text-success">{{ number_format($fleet['devices_online']) }} online</span>
-            @if($fleet['devices_down'] > 0) · <span class="text-danger">{{ number_format($fleet['devices_down']) }} down</span> @endif
-        </div>
-    </a>
+    <div class="oh-kpi-grid" style="margin-bottom:0">
+        <a href="{{ route('ops_hub.sites.index') }}" class="oh-kpi-card" style="background:var(--oh-sub)">
+            <div class="oh-muted" style="font-size:12px">Monitored Sites</div>
+            <div class="oh-kpi-val">{{ number_format($fleet['sites_total']) }}</div>
+            <div style="font-size:12px" class="oh-muted">
+                <span class="text-success">{{ number_format($fleet['sites_healthy']) }} healthy</span> ·
+                <span class="{{ $fleet['sites_degraded'] > 0 ? 'text-warning' : '' }}">{{ number_format($fleet['sites_degraded']) }} degraded</span> ·
+                <span class="{{ $fleet['sites_critical'] > 0 ? 'text-danger' : '' }}">{{ number_format($fleet['sites_critical']) }} critical</span>
+            </div>
+        </a>
 
-    <a href="{{ route('ops_hub.incidents.index') }}" class="oh-kpi-card">
-        <div class="oh-muted" style="font-size:12px">Active alerts &amp; incidents</div>
-        <div class="oh-kpi-val" id="ohKpiIncidents" style="color:{{ ($incidents['critical_count'] ?? 0) > 0 ? '#ef4444' : (($incidents['correlated_count'] ?? 0) > 0 ? '#f59e0b' : '#10b981') }}">
-            {{ (int) ($incidents['correlated_count'] ?? 0) }}
-        </div>
-        <div style="font-size:12px" class="oh-muted">
-            @if(($incidents['critical_count'] ?? 0) > 0)
-                <span class="text-danger">{{ (int) $incidents['critical_count'] }} critical</span>
-            @elseif(($incidents['correlated_count'] ?? 0) > 0)
-                Active warning(s)
-            @else
-                <span class="text-success">All clear</span>
-            @endif
-        </div>
-    </a>
+        <a href="{{ route('ops_hub.sites.index') }}" class="oh-kpi-card" style="background:var(--oh-sub)">
+            <div class="oh-muted" style="font-size:12px">Network Devices</div>
+            <div class="oh-kpi-val">{{ number_format($fleet['devices_total']) }}</div>
+            <div style="font-size:12px" class="oh-muted">
+                <span class="text-success">{{ number_format($fleet['devices_online']) }} online</span>
+                @if($fleet['devices_down'] > 0) · <span class="text-danger">{{ number_format($fleet['devices_down']) }} down</span> @endif
+            </div>
+        </a>
 
-    <a href="{{ route('ops_hub.health.index') }}" class="oh-kpi-card">
-        <div class="oh-muted" style="font-size:12px">Integrations</div>
-        <div class="oh-kpi-val" style="color:{{ ($hs['unavailable'] ?? 0) > 0 ? '#ef4444' : (($hs['degraded'] ?? 0) > 0 ? '#f59e0b' : '#10b981') }}">
-            {{ (int) ($hs['operational'] ?? 0) }} <span class="oh-muted" style="font-size:16px;font-weight:500">/ {{ (int) ($hs['active_total'] ?? 0) }}</span>
-        </div>
-        <div class="oh-muted" style="font-size:12px">
-            @if(($hs['unavailable'] ?? 0) > 0) <span class="text-danger">{{ (int) $hs['unavailable'] }} down</span>
-            @elseif(($hs['degraded'] ?? 0) > 0) <span class="text-warning">{{ (int) $hs['degraded'] }} degraded</span>
-            @else <span class="text-success">All operational</span> @endif
-        </div>
-    </a>
+        <a href="{{ route('ops_hub.incidents.index') }}" class="oh-kpi-card" style="background:var(--oh-sub)">
+            <div class="oh-muted" style="font-size:12px">Active Alerts</div>
+            <div class="oh-kpi-val" style="color:{{ ($incidents['critical_count'] ?? 0) > 0 ? '#ef4444' : (($incidents['raw_alert_count'] ?? 0) > 0 ? '#f59e0b' : '#10b981') }}">
+                {{ number_format((int) ($incidents['raw_alert_count'] ?? 0)) }}
+            </div>
+            <div style="font-size:12px" class="oh-muted">
+                <span class="{{ ($incidents['critical_count'] ?? 0) > 0 ? 'text-danger' : '' }}">{{ (int) ($incidents['critical_count'] ?? 0) }} critical</span>
+            </div>
+        </a>
+
+        <a href="{{ $isAdmin ? route('ops_hub.settings').'#tools' : '#ohLaunchpadCard' }}" class="oh-kpi-card" style="background:var(--oh-sub)">
+            <div class="oh-muted" style="font-size:12px">Launchpad Tools</div>
+            <div class="oh-kpi-val">{{ $totalToolsCount }}</div>
+            <div style="font-size:12px" class="oh-muted">
+                {{ $teamToolsCount }} team · {{ $personalBmCount }} personal
+            </div>
+        </a>
+    </div>
 </div>
 
-{{-- VISUAL TOOL & BOOKMARKS LAUNCHPAD (Primary Workspace) --}}
-<div class="oh-card oh-hide-wallboard">
-    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px">
-        <div style="display:flex;align-items:center;gap:10px">
-            <h4 style="margin:0;font-weight:700">Tools &amp; Bookmarks</h4>
-            <input type="text" id="ohToolFilter" class="form-control input-sm" placeholder="Filter tools..." style="width:170px">
+{{-- TOOLS & BOOKMARKS LAUNCHPAD --}}
+<div class="oh-card" id="ohLaunchpadCard">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px">
+        <div>
+            <h4 style="margin:0 0 2px;font-weight:700"><i class="fa fa-rocket" style="color:#3b82f6"></i> Tools &amp; Bookmarks Launchpad</h4>
+            <div class="oh-muted" style="font-size:12px">Team-curated external consoles + your personal bookmarks (synced to your LibreNMS account)</div>
         </div>
-        <div style="display:flex;gap:8px;align-items:center">
-            <button type="button" class="btn btn-default btn-xs" onclick="document.getElementById('ohAddBmForm').style.display = document.getElementById('ohAddBmForm').style.display === 'none' ? 'block' : 'none'">
-                <i class="fa fa-plus"></i> Add bookmark
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <input type="text" id="ohToolFilter" class="form-control input-sm" placeholder="Filter tools..." style="width:170px">
+            <button type="button" class="btn btn-default btn-sm" onclick="document.getElementById('ohAddBmForm').style.display = document.getElementById('ohAddBmForm').style.display === 'none' ? 'block' : 'none'">
+                <i class="fa fa-plus"></i> Personal Bookmark
             </button>
             @if($isAdmin)
-                <a href="{{ route('ops_hub.settings') }}#tools" style="font-size:12.5px">Manage tools &rarr;</a>
+                <a href="{{ route('ops_hub.settings') }}#tools" class="btn btn-primary btn-sm">
+                    <i class="fa fa-cog"></i> Manage Team Tools
+                </a>
             @endif
         </div>
     </div>
@@ -89,158 +97,132 @@
         </div>
     </form>
 
-    <div class="oh-tool-grid" id="ohToolGrid">
-        @foreach($plugins as $pKey => $p)
-            @php
-                $ph = $pluginHealthStatus[$pKey] ?? null;
-                $st = $ph ? (string) ($ph['status'] ?? 'disabled') : (!empty($p['enabled']) ? 'operational' : 'disabled');
-                $dot = match($st) { 'operational' => 'oh-dot-ok', 'degraded' => 'oh-dot-warn', 'unavailable' => 'oh-dot-crit', default => 'oh-dot-muted' };
-                $stLabel = match($st) { 'operational' => 'Operational', 'degraded' => 'Degraded', 'unavailable' => 'Unavailable', default => 'Disabled' };
-                $href = !empty($p['enabled']) && !empty($p['url']) ? $p['url'] : route('ops_hub.health.index');
-            @endphp
-            <a href="{{ $href }}" class="oh-tool-card" data-search="{{ strtolower($p['label'].' '.$p['description']) }}" style="{{ $st === 'disabled' ? 'opacity:.6' : '' }}">
-                <div class="oh-tool-icon" style="background:{{ $p['accent'] }}"><i class="fa {{ $p['icon'] }}"></i></div>
-                <div style="min-width:0;flex:1">
-                    <strong style="display:block;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{ $p['label'] }}</strong>
-                    <div style="display:flex;align-items:center;gap:5px;font-size:11.5px" class="oh-muted">
-                        <span class="oh-dot {{ $dot }}"></span> {{ $stLabel }}
-                    </div>
-                </div>
-            </a>
-        @endforeach
-
-        @foreach($globalTools as $tool)
-            @php
-                $probe = $toolProbeStatus[$tool['slug']] ?? null;
-                $pSt = $probe ? (string) ($probe['status'] ?? 'operational') : null;
-                $dot = $pSt ? match($pSt) { 'operational' => 'oh-dot-ok', 'degraded' => 'oh-dot-warn', default => 'oh-dot-crit' } : null;
-            @endphp
-            <a href="{{ $tool['url'] }}" @if(!empty($tool['open_new_tab'])) target="_blank" rel="noopener noreferrer" @endif
-               class="oh-tool-card" data-search="{{ strtolower($tool['name'].' '.($tool['subtitle'] ?? '').' '.($tool['category'] ?? '')) }}">
-                @if(!empty($tool['image_path']))
-                    <img src="{{ route('ops_hub.tools.logo', ['filename' => $tool['image_path']]) }}" alt="{{ $tool['name'] }}" class="oh-tool-img">
-                @else
-                    <div class="oh-tool-icon" style="background:{{ $tool['accent_color'] ?? '#3b82f6' }}"><i class="fa {{ $tool['icon'] ?? 'fa-external-link' }}"></i></div>
-                @endif
-                <div style="min-width:0;flex:1">
-                    <strong style="display:block;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{ $tool['name'] }}</strong>
-                    <div style="display:flex;align-items:center;gap:5px;font-size:11.5px" class="oh-muted">
-                        @if($dot)<span class="oh-dot {{ $dot }}"></span>@endif
-                        <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{ $tool['subtitle'] ?: $tool['category'] }}</span>
-                    </div>
-                </div>
-            </a>
-        @endforeach
-
-        @foreach($userPrefs['bookmarks'] as $bm)
-            <div class="oh-tool-card" data-search="{{ strtolower(($bm['name'] ?? '').' '.($bm['subtitle'] ?? '').' personal') }}">
-                <div class="oh-tool-icon" style="background:{{ $bm['accent_color'] ?? '#10b981' }}"><i class="fa fa-bookmark"></i></div>
-                <a href="{{ $bm['url'] }}" target="_blank" rel="noopener noreferrer" style="min-width:0;flex:1;color:inherit;text-decoration:none">
-                    <strong style="display:block;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{ $bm['name'] }}</strong>
-                    <span class="oh-muted" style="font-size:11.5px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{ $bm['subtitle'] ?: 'Personal' }}</span>
-                </a>
-                <form method="POST" action="{{ route('ops_hub.bookmarks.destroy', ['bookmarkId' => $bm['id']]) }}" style="margin:0">
-                    @csrf @method('DELETE')
-                    <button type="submit" class="btn btn-xs btn-link text-danger" title="Remove">&times;</button>
-                </form>
-            </div>
-        @endforeach
-    </div>
-</div>
-
-{{-- SIMPLE ACTIVE INCIDENTS LIST (New / Ack / Resolve) --}}
-<div class="oh-card">
-    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
-        <div style="display:flex;align-items:center;gap:8px">
-            <h4 style="margin:0;font-weight:700">Active Incidents</h4>
-            @if(($incidents['critical_count'] ?? 0) > 0)
-                <span class="oh-badge oh-b-crit">{{ (int) $incidents['critical_count'] }} critical</span>
-            @endif
-        </div>
-        @if(!empty($incList))
-            <a href="{{ route('ops_hub.incidents.index') }}" style="font-size:12.5px">View all &rarr;</a>
-        @endif
-    </div>
-
-    @if(empty($incList))
-        <div class="oh-sub" style="display:flex;align-items:center;gap:10px">
-            <i class="fa fa-check-circle text-success" style="font-size:17px"></i>
-            <div><strong>No active incidents.</strong> <span class="oh-muted">All monitored sites and devices are operating normally.</span></div>
+    @if($totalToolsCount === 0)
+        <div class="oh-sub oh-muted" style="text-align:center;padding:18px;font-size:13px">
+            No external tools added yet. Click <strong>Manage Team Tools</strong> to add links with custom logos/pictures (FortiManager, ServiceNow, Grafana, vCenter, ISP portals, etc.), or add a <strong>Personal Bookmark</strong> above.
         </div>
     @else
-        @foreach(array_slice($incList, 0, 5) as $inc)
-            @php
-                $st = (string) ($inc['status'] ?? 'new');
-                $isAck = $st !== 'new';
-            @endphp
-            <div class="oh-sub" style="margin-bottom:8px;border-left:3px solid {{ $inc['severity'] === 'critical' ? '#ef4444' : '#f59e0b' }}">
-                <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
-                    <div>
-                        <span class="oh-badge {{ $inc['severity'] === 'critical' ? 'oh-b-crit' : 'oh-b-warn' }}">{{ ucfirst($inc['severity']) }}</span>
-                        <strong style="margin-left:6px">{{ $inc['title'] }}</strong>
-                        <span class="oh-muted" style="font-size:12px;margin-left:6px">{{ $inc['site_name'] }} · {{ $inc['duration_human'] }}</span>
+        <div class="oh-tool-grid" id="ohToolGrid">
+            @foreach($globalTools as $tool)
+                @php
+                    $probe = $toolProbeStatus[$tool['slug']] ?? null;
+                    $pSt = $probe ? (string) ($probe['status'] ?? 'operational') : null;
+                    $dot = $pSt ? match($pSt) { 'operational' => 'oh-dot-ok', 'degraded' => 'oh-dot-warn', default => 'oh-dot-crit' } : null;
+                @endphp
+                <a href="{{ $tool['url'] }}" @if(!empty($tool['open_new_tab'])) target="_blank" rel="noopener noreferrer" @endif
+                   class="oh-tool-card" data-search="{{ strtolower($tool['name'].' '.($tool['subtitle'] ?? '').' '.($tool['category'] ?? '')) }}">
+                    @if(!empty($tool['image_path']))
+                        <img src="{{ route('ops_hub.tools.logo', ['filename' => $tool['image_path']]) }}" alt="{{ $tool['name'] }}" class="oh-tool-img">
+                    @else
+                        <div class="oh-tool-icon" style="background:{{ $tool['accent_color'] ?? '#3b82f6' }}"><i class="fa {{ $tool['icon'] ?? 'fa-external-link' }}"></i></div>
+                    @endif
+                    <div style="min-width:0;flex:1">
+                        <strong style="display:block;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{ $tool['name'] }}</strong>
+                        <div style="display:flex;align-items:center;gap:5px;font-size:11.5px" class="oh-muted">
+                            @if($dot)<span class="oh-dot {{ $dot }}"></span>@endif
+                            <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{ $tool['subtitle'] ?: $tool['category'] }}</span>
+                        </div>
                     </div>
-                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                        @if(($inc['location_id'] ?? 0) > 0)
-                            <a href="{{ route('ops_hub.sites.show', ['locationId' => (int) $inc['location_id']]) }}" class="btn btn-xs btn-default">Open Site</a>
-                        @endif
-                        @if(! $isAck)
-                            <form method="POST" action="{{ route('ops_hub.incidents.state') }}" style="margin:0;display:inline">
-                                @csrf
-                                @if(!empty($inc['id']))<input type="hidden" name="incident_db_id" value="{{ (int) $inc['id'] }}">@endif
-                                <input type="hidden" name="incident_key" value="{{ $inc['incident_key'] }}">
-                                <input type="hidden" name="state" value="acknowledged">
-                                <button type="submit" class="btn btn-xs btn-warning">Acknowledge</button>
-                            </form>
-                        @else
-                            <span class="oh-badge oh-b-info">Acknowledged</span>
-                        @endif
-                        <form method="POST" action="{{ route('ops_hub.incidents.state') }}" style="margin:0;display:inline">
-                            @csrf
-                            @if(!empty($inc['id']))<input type="hidden" name="incident_db_id" value="{{ (int) $inc['id'] }}">@endif
-                            <input type="hidden" name="incident_key" value="{{ $inc['incident_key'] }}">
-                            <input type="hidden" name="state" value="resolved">
-                            <button type="submit" class="btn btn-xs btn-success">Resolve</button>
-                        </form>
-                    </div>
+                </a>
+            @endforeach
+
+            @foreach($userPrefs['bookmarks'] as $bm)
+                <div class="oh-tool-card" data-search="{{ strtolower(($bm['name'] ?? '').' '.($bm['subtitle'] ?? '').' personal') }}">
+                    <div class="oh-tool-icon" style="background:{{ $bm['accent_color'] ?? '#10b981' }}"><i class="fa fa-bookmark"></i></div>
+                    <a href="{{ $bm['url'] }}" target="_blank" rel="noopener noreferrer" style="min-width:0;flex:1;color:inherit;text-decoration:none">
+                        <strong style="display:block;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{ $bm['name'] }}</strong>
+                        <span class="oh-muted" style="font-size:11.5px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{ $bm['subtitle'] ?: 'Personal' }}</span>
+                    </a>
+                    <form method="POST" action="{{ route('ops_hub.bookmarks.destroy', ['bookmarkId' => $bm['id']]) }}" style="margin:0">
+                        @csrf @method('DELETE')
+                        <button type="submit" class="btn btn-xs btn-link text-danger" title="Remove">&times;</button>
+                    </form>
                 </div>
-                @if(!empty($inc['confirmed_symptom']))
-                    <div class="oh-muted" style="font-size:12px;margin-top:4px">{{ $inc['confirmed_symptom'] }}</div>
-                @endif
-            </div>
-        @endforeach
+            @endforeach
+        </div>
     @endif
 </div>
 
-{{-- COMPACT SITE HEALTH STRIP --}}
-<div class="oh-card">
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
-        <h4 style="margin:0;font-weight:700">Site Health</h4>
-        <a href="{{ route('ops_hub.sites.index') }}" style="font-size:12.5px">All sites &rarr;</a>
+{{-- 2-COLUMN BOTTOM: LibreNMS Ecosystem (Left) + Sites Needing Attention (Right) --}}
+<div class="row">
+    <div class="col-md-5">
+        <div class="oh-card">
+            <h4 style="margin:0 0 12px;font-weight:700"><i class="fa fa-plug" style="color:#64748b"></i> LibreNMS Ecosystem</h4>
+            <div style="display:flex;flex-direction:column;gap:8px">
+                @foreach($plugins as $pKey => $p)
+                    @php
+                        $enabled = !empty($p['enabled']) && !empty($p['url']);
+                    @endphp
+                    <div class="oh-sub" style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px">
+                        <div style="display:flex;align-items:center;gap:10px;min-width:0">
+                            <div class="oh-tool-icon" style="background:{{ $p['accent'] }}"><i class="fa {{ $p['icon'] }}"></i></div>
+                            <div style="min-width:0">
+                                <strong style="display:block;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{ $p['label'] }}</strong>
+                                <div class="oh-muted" style="font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{ $p['description'] }}</div>
+                            </div>
+                        </div>
+                        @if($enabled)
+                            <a href="{{ $p['url'] }}" class="btn btn-xs btn-default" style="flex-shrink:0">Open &rarr;</a>
+                        @else
+                            <span class="oh-badge oh-b-warn" style="flex-shrink:0">Disabled</span>
+                        @endif
+                    </div>
+                @endforeach
+            </div>
+        </div>
     </div>
-    <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px">
-        @foreach(array_slice($allSites ?? [], 0, 120) as $hsItem)
-            @php
-                $st = (string) ($hsItem['status'] ?? 'healthy');
-                $bg = match($st) {
-                    'critical' => '#ef4444',
-                    'degraded' => '#f59e0b',
-                    'unknown' => '#64748b',
-                    'unmonitored' => '#475569',
-                    'maintenance' => '#3b82f6',
-                    default => '#22c55e',
-                };
-            @endphp
-            <a href="{{ route('ops_hub.sites.show', ['locationId' => (int) $hsItem['location_id']]) }}"
-               style="display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:6px;border:1px solid var(--oh-border, rgba(148,163,184,.25));text-decoration:none;color:inherit;font-size:12px"
-               title="{{ $hsItem['location_name'] }} · {{ ucfirst($st) }}">
-                <span style="width:8px;height:8px;border-radius:50%;background:{{ $bg }};display:inline-block"></span>
-                <span>{{ $hsItem['location_name'] }}</span>
-            </a>
-        @endforeach
-    </div>
-    <div class="oh-muted" style="font-size:11.5px">
-        Updated <span id="ohRenderedAt">{{ $updatedAt }}</span>
+
+    <div class="col-md-7">
+        <div class="oh-card">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+                <h4 style="margin:0;font-weight:700"><i class="fa fa-exclamation-triangle" style="color:#f59e0b"></i> Sites Needing Attention</h4>
+                <a href="{{ route('ops_hub.sites.index') }}" class="btn btn-xs btn-default">View All {{ number_format($fleet['sites_total']) }} Sites &rarr;</a>
+            </div>
+            <div class="table-responsive">
+                <table class="table table-condensed table-hover" style="margin:0">
+                    <thead>
+                        <tr class="oh-muted">
+                            <th>Site</th>
+                            <th>Status</th>
+                            <th>Score</th>
+                            <th>Devices</th>
+                            <th>Alerts</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @forelse($sitesList as $s)
+                            @php
+                                $st = (string) ($s['status'] ?? 'healthy');
+                                $bClass = match($st) {
+                                    'critical' => 'oh-b-crit',
+                                    'degraded' => 'oh-b-warn',
+                                    'unknown' => 'oh-b-muted',
+                                    'unmonitored' => 'oh-b-muted',
+                                    default => 'oh-b-ok',
+                                };
+                                $mon = (int) ($s['devices_monitored'] ?? ((int) ($s['devices_online'] ?? 0) + (int) ($s['devices_down'] ?? 0)));
+                                $scoreTxt = isset($s['health_score']) && is_numeric($s['health_score']) ? ((int) $s['health_score'].'/100') : 'N/A';
+                            @endphp
+                            <tr>
+                                <td><a href="{{ route('ops_hub.sites.show', ['locationId' => (int) $s['location_id']]) }}"><strong>{{ $s['location_name'] }}</strong></a></td>
+                                <td><span class="oh-badge {{ $bClass }}">{{ ucfirst($st) }}</span></td>
+                                <td><strong>{{ $scoreTxt }}</strong></td>
+                                <td>
+                                    {{ (int) ($s['devices_online'] ?? 0) }}/{{ $mon }}
+                                    @if(($s['devices_down'] ?? 0) > 0)<span class="text-danger">({{ (int) $s['devices_down'] }} down)</span>@endif
+                                </td>
+                                <td>
+                                    {{ (int) ($s['alerts_active'] ?? 0) }}
+                                    @if(($s['alerts_critical'] ?? 0) > 0)<span class="text-danger">({{ (int) $s['alerts_critical'] }} crit)</span>@endif
+                                </td>
+                            </tr>
+                        @empty
+                            <tr><td colspan="5" class="oh-muted" style="text-align:center;padding:16px">No sites found.</td></tr>
+                        @endforelse
+                    </tbody>
+                </table>
+            </div>
+        </div>
     </div>
 </div>
 

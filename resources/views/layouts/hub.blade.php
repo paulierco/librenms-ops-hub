@@ -78,6 +78,12 @@ body.dark-mode .oh-wrap, body.dark-mode .oh-modal-bg,
 .oh-tab { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 7px; text-decoration: none !important; font-weight: 600; font-size: 13px; color: var(--oh-muted); background: transparent; border: 1px solid transparent; transition: all .12s; }
 .oh-tab:hover { color: var(--oh-text); background: var(--oh-hover); }
 .oh-tab.active { color: #60a5fa; background: rgba(59,130,246,.14); border-color: rgba(59,130,246,.35); }
+.oh-nav-btn { display: inline-flex; align-items: center; gap: 6px; padding: 7px 14px; border-radius: 7px; font-size: 13px; font-weight: 600; text-decoration: none !important; color: #e2e8f0 !important; background: #1e293b; border: 1px solid #334155; transition: background .15s, border-color .15s; }
+.oh-nav-btn:hover { background: #334155; color: #fff !important; }
+.oh-nav-btn.active { background: #2563eb; border-color: #2563eb; color: #fff !important; }
+.oh-search-pill { display: inline-flex; align-items: center; gap: 8px; padding: 7px 14px; border-radius: 7px; background: #1e293b; border: 1px solid #334155; color: #cbd5e1; cursor: pointer; font-size: 12.5px; }
+.oh-search-pill:hover { border-color: #3b82f6; color: #fff; }
+.oh-search-pill kbd { background: rgba(255,255,255,.12); color: #e2e8f0; border: none; padding: 1px 6px; border-radius: 4px; font-size: 11px; }
 .oh-badge { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border-radius: 999px; font-size: 11.5px; font-weight: 600; white-space: nowrap; }
 .oh-b-ok { background: rgba(16,185,129,.15); color: #10b981; border: 1px solid rgba(16,185,129,.35); }
 .oh-b-warn { background: rgba(245,158,11,.15); color: #f59e0b; border: 1px solid rgba(245,158,11,.35); }
@@ -116,53 +122,26 @@ body.dark-mode .oh-wrap, body.dark-mode .oh-modal-bg,
 
 <div class="oh-wrap" id="ohRoot">
     <div class="oh-topbar">
-        <div style="display:flex;align-items:center;gap:18px;flex-wrap:wrap">
-            <div class="oh-brand">
-                <i class="fa fa-th-large" style="color:#3b82f6;font-size:19px"></i>
-                <h2>NOC Command Center</h2>
-                @php
-                    $ohFresh = $headerFreshness ?? null;
-                    if ($ohFresh === null) {
-                        $ohHb = (new \LibreNMS\Plugins\OpsHub\Services\SnapshotStore())->getJobHeartbeats();
-                        $ohTs = $ohHb['ops-hub:refresh-sites']['ran_at'] ?? null;
-                        $ohFresh = $ohTs !== null
-                            ? \LibreNMS\Plugins\OpsHub\Services\SnapshotStore::evaluateFreshness((string) $ohTs)
-                            : ['state' => 'fresh', 'label' => 'Live', 'age_human' => 'live', 'is_live' => true];
-                    }
-                    $ohPill = match($ohFresh['state'] ?? 'fresh') {
-                        'fresh' => ['oh-b-ok', 'oh-dot-ok', 'Live'],
-                        'delayed' => ['oh-b-warn', 'oh-dot-warn', 'Delayed ('.($ohFresh['age_human'] ?? '').')'],
-                        'stale' => ['oh-b-warn', 'oh-dot-warn', 'Stale ('.($ohFresh['age_human'] ?? '').')'],
-                        default => ['oh-b-crit', 'oh-dot-crit', 'Stale · Unknown'],
-                    };
-                @endphp
-                <span class="oh-badge {{ $ohPill[0] }}" title="Snapshot freshness: {{ $ohFresh['age_human'] ?? 'live' }}">
-                    <span class="oh-dot {{ $ohPill[1] }}"></span> {{ $ohPill[2] }}
-                </span>
-            </div>
-            <div class="oh-tabs">
-                <a href="{{ route('ops_hub.index') }}" class="oh-tab {{ ($activeTab ?? '') === 'hub' ? 'active' : '' }}">Overview</a>
-                <a href="{{ route('ops_hub.sites.index') }}" class="oh-tab {{ ($activeTab ?? '') === 'sites' ? 'active' : '' }}">Sites</a>
-                <a href="{{ route('ops_hub.health.index') }}" class="oh-tab {{ ($activeTab ?? '') === 'health' ? 'active' : '' }}">Integrations</a>
-            </div>
-        </div>
-
-        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-            <button type="button" class="oh-icon-btn" id="ohOpenSearch" title="Global Command Palette (Ctrl+K)">
-                <i class="fa fa-search"></i> <span>Search…</span> <kbd>Ctrl+K</kbd>
-            </button>
-            <button type="button" class="oh-icon-btn" id="ohToggleCompact" title="Toggle Compact Mode">
-                <i class="fa fa-compress"></i>
-            </button>
-            <button type="button" class="oh-icon-btn" id="ohToggleWallboard" title="Toggle NOC Wallboard Mode">
-                <i class="fa fa-television"></i>
-            </button>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <a href="{{ route('ops_hub.index') }}" class="oh-nav-btn {{ ($activeTab ?? '') === 'hub' ? 'active' : '' }}">
+                <i class="fa fa-th-large"></i> Command Center
+            </a>
+            <a href="{{ route('ops_hub.sites.index') }}" class="oh-nav-btn {{ ($activeTab ?? '') === 'sites' ? 'active' : '' }}">
+                <i class="fa fa-building-o"></i> Sites
+            </a>
+            <a href="{{ route('ops_hub.health.index') }}" class="oh-nav-btn {{ ($activeTab ?? '') === 'health' ? 'active' : '' }}">
+                <i class="fa fa-heartbeat"></i> Integration Health
+            </a>
             @if(!empty($isAdmin))
-                <a href="{{ route('ops_hub.settings') }}" class="oh-icon-btn {{ ($activeTab ?? '') === 'settings' ? 'active' : '' }}" title="Ops Hub Settings & Tools">
-                    <i class="fa fa-cog"></i>
+                <a href="{{ route('ops_hub.settings') }}" class="oh-nav-btn {{ ($activeTab ?? '') === 'settings' ? 'active' : '' }}">
+                    <i class="fa fa-cog"></i> Settings &amp; Tools
                 </a>
             @endif
         </div>
+
+        <button type="button" class="oh-search-pill" id="ohOpenSearch" title="Global Command Palette (Ctrl+K)">
+            <i class="fa fa-search"></i> <span>Jump to site, device, or tool…</span> <kbd>Ctrl+K</kbd>
+        </button>
     </div>
 
     @if(session('ops_hub_ok'))

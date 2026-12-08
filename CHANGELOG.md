@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.15.0 (2026-12-08)
+
+- **Restored the Clean Classic Command Center Layout (with Modern Accurate Backend):**
+  - Restored the crisp pill navigation bar (`Command Center`, `Sites`, `Integration Health`, `Settings & Tools`) + `Jump to site, device, or tool… Ctrl+K` search pill.
+  - Restored the clean `NOC Command Center` hero card (4 KPI cards: `Monitored Sites`, `Network Devices`, `Active Alerts`, `Launchpad Tools` + top-right Integrations pill), full-width `Tools & Bookmarks Launchpad`, and clean 2-column bottom layout (`LibreNMS Ecosystem` on the left, `Sites Needing Attention` table on the right).
+  - Keeps all backend correctness, RBAC, auto-refresh on demand, and security hardening underneath.
+
 ## v0.14.0 (2026-12-08)
 
 - **Lean, Calm & Focused UI Overhaul:**
