@@ -469,6 +469,7 @@
         <li><a href="#tab-redundancy" data-local="redundancy"><i class="fa fa-shield"></i> Redundancy ({{ (int) ($siteRedundancy['total_findings'] ?? 0) }})</a></li>
         <li><a href="#tab-endpoints" data-local="endpoints"><i class="fa fa-crosshairs"></i> Endpoints</a></li>
         <li><a href="#tab-path" data-local="path"><i class="fa fa-random"></i> Path Explorer</a></li>
+        <li><a href="#tab-ai" data-local="ai"><i class="fa fa-magic"></i> AI Investigations ({{ count($siteInvestigations ?? []) }})</a></li>
         <li><a href="#tab-async" data-section="wan">WAN &amp; BGP</a></li>
         <li><a href="#tab-async" data-section="traffic">Traffic</a></li>
         <li><a href="#tab-async" data-section="compliance">Compliance &amp; Backups</a></li>
@@ -649,6 +650,33 @@
         <div id="ohSitePathResults" class="oh-muted" style="font-size:12.5px">Reconstruct the Layer 2 forwarding / LLDP path between two endpoints inside <strong>{{ $site['location_name'] }}</strong> (checks LACP, STP, VLANs, errors &amp; optics).</div>
     </div>
 
+    {{-- In-Page Site Read-Only AI Investigations Tab (Section 6 — Delegates to librenms-ai) --}}
+    <div id="ohTabAi" style="display:none">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+            <div style="font-size:12.5px" class="oh-muted">
+                Ops Hub sends structured site context to <code>librenms-ai</code> in <strong>strict read-only mode</strong> (MCP Gateway / LibreNMS / Nautobot / Graylog / Akvorado / Oxidized / MTR) and displays the 9-section report for engineer review.
+            </div>
+            @if(!empty($canDiagnose))
+                <form method="POST" action="{{ route('ops_hub.incidents.ai_investigate') }}" style="margin:0" onsubmit="this.querySelector('button').disabled=true;this.querySelector('button').innerHTML='<i class=\'fa fa-spinner fa-spin\'></i> Investigating (Read-Only)…';">
+                    @csrf
+                    <input type="hidden" name="location_id" value="{{ (int) $site['location_id'] }}">
+                    <input type="hidden" name="site_name" value="{{ $site['location_name'] }}">
+                    <button type="submit" class="btn btn-primary btn-xs"><i class="fa fa-magic"></i> Run Read-Only AI Investigation</button>
+                </form>
+            @endif
+        </div>
+        @forelse($siteInvestigations ?? [] as $sinv)
+            @include('ops-hub::partials.ai_investigation_card', [
+                'inv' => $sinv,
+                'canManageIncidents' => !empty($canManageIncidents),
+            ])
+        @empty
+            <div class="oh-sub oh-muted" style="text-align:center;padding:20px">
+                No AI investigations recorded for <strong>{{ $site['location_name'] }}</strong> yet. Click <strong>Run Read-Only AI Investigation</strong> above to delegate a structured analysis to <code>librenms-ai</code>.
+            </div>
+        @endforelse
+    </div>
+
     <div id="ohTabAsync" style="display:none"><div id="ohAsyncBody"></div></div>
 </div>
 
@@ -697,6 +725,7 @@
     const redPane = document.getElementById('ohTabRedundancy');
     const epPane = document.getElementById('ohTabEndpoints');
     const pathPane = document.getElementById('ohTabPath');
+    const aiPane = document.getElementById('ohTabAi');
     const asyncPane = document.getElementById('ohTabAsync');
     const asyncBody = document.getElementById('ohAsyncBody');
     const cache = {};
@@ -925,12 +954,14 @@
         if (redPane) redPane.style.display = 'none';
         if (epPane) epPane.style.display = 'none';
         if (pathPane) pathPane.style.display = 'none';
+        if (aiPane) aiPane.style.display = 'none';
         asyncPane.style.display = 'none';
         if (localTab === 'devices' || (!localTab && !sec)) { devPane.style.display = ''; return; }
         if (localTab === 'lan' && lanPane) { lanPane.style.display = ''; return; }
         if (localTab === 'redundancy' && redPane) { redPane.style.display = ''; return; }
         if (localTab === 'endpoints' && epPane) { epPane.style.display = ''; return; }
         if (localTab === 'path' && pathPane) { pathPane.style.display = ''; return; }
+        if (localTab === 'ai' && aiPane) { aiPane.style.display = ''; return; }
         asyncPane.style.display = '';
         if (cache[sec]) { asyncBody.innerHTML = cache[sec]; return; }
         asyncBody.innerHTML = '<div class="oh-skel" style="width:60%"></div><div class="oh-skel"></div><div class="oh-skel" style="width:80%"></div>';

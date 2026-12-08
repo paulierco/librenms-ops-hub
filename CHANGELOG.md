@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.10.0 (2026-12-08)
+
+- **6. AI Integration Bridge (`AiInvestigationBridgeService` + `ops_hub_ai_investigations` + Incidents & Site 360°):**
+  - Delegates structured incident and site investigations directly to **`librenms-ai`** (`AiAgentService` + MCP Gateway / LibreNMS / Nautobot / Graylog / Akvorado / Oxidized / MTR) without duplicating an independent LLM engine inside Ops Hub.
+  - Enforces **strict read-only AI execution by default**, sanitizing out any config-mutating CLI commands and persisting an auditable 9-section structured investigation report:
+    1. **Confirmed facts**
+    2. **Possible root causes**
+    3. **Supporting evidence**
+    4. **Contradictory evidence**
+    5. **Missing information**
+    6. **Recommended diagnostic commands** (read-only)
+    7. **Suggested resolution**
+    8. **Confidence level & rationale**
+    9. **Previous similar incidents** (backed by real `ops_hub_incidents` history)
+  - Adds an explicit **Engineer Review Gate** (`Approve for Semaphore Execution` / `Reviewed — No Config Change` / `Dismiss`) with audit trail entries and a direct handoff link to **Semaphore** so configuration changes are always engineer-approved and audited.
+
 ## v0.9.0 (2026-12-08)
 
 - **5.2 Network Change Intelligence (`ChangeIntelligenceService` + Incidents & Site 360° Changes):**

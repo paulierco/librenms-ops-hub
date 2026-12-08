@@ -114,14 +114,34 @@
                     </form>
 
                     @if(!empty($inc['devices']))
-                        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">
-                            @foreach(array_slice($inc['devices'], 0, 8) as $dev)
-                                <button type="button" class="oh-badge oh-b-muted" style="cursor:pointer" onclick="window.openOpsHubDeviceActions({{ (int) $dev['device_id'] }})">
-                                    <span class="oh-dot {{ $dev['status'] ? 'oh-dot-ok' : 'oh-dot-crit' }}"></span>
-                                    {{ $dev['hostname'] }}
-                                </button>
-                            @endforeach
+                        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;justify-content:space-between;margin-bottom:10px">
+                            <div style="display:flex;gap:6px;flex-wrap:wrap">
+                                @foreach(array_slice($inc['devices'], 0, 8) as $dev)
+                                    <button type="button" class="oh-badge oh-b-muted" style="cursor:pointer" onclick="window.openOpsHubDeviceActions({{ (int) $dev['device_id'] }})">
+                                        <span class="oh-dot {{ $dev['status'] ? 'oh-dot-ok' : 'oh-dot-crit' }}"></span>
+                                        {{ $dev['hostname'] }}
+                                    </button>
+                                @endforeach
+                            </div>
+                            @if(!empty($canDiagnose))
+                                <form method="POST" action="{{ route('ops_hub.incidents.ai_investigate') }}" style="margin:0" onsubmit="this.querySelector('button').disabled=true;this.querySelector('button').innerHTML='<i class=\'fa fa-spinner fa-spin\'></i> Investigating (Read-Only)…';">
+                                    @csrf
+                                    @if(!empty($inc['id']))<input type="hidden" name="incident_db_id" value="{{ (int) $inc['id'] }}">@endif
+                                    <input type="hidden" name="incident_key" value="{{ $inc['incident_key'] }}">
+                                    <input type="hidden" name="location_id" value="{{ (int) ($inc['location_id'] ?? 0) }}">
+                                    <button type="submit" class="btn btn-xs btn-default" style="border-color:#a78bfa;color:#a78bfa" title="Delegates read-only structured investigation to librenms-ai">
+                                        <i class="fa fa-magic"></i> {{ !empty($inc['ai_investigation']) ? 'Re-run' : 'Run' }} AI Investigation (Read-Only)
+                                    </button>
+                                </form>
+                            @endif
                         </div>
+                    @endif
+
+                    @if(!empty($inc['ai_investigation']))
+                        @include('ops-hub::partials.ai_investigation_card', [
+                            'inv' => $inc['ai_investigation'],
+                            'canManageIncidents' => !empty($canManageIncidents),
+                        ])
                     @endif
 
                     @if(!empty($inc['change_correlation']['has_correlation']))

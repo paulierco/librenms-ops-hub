@@ -11,6 +11,7 @@ use Illuminate\Routing\Controller;
 use Illuminate\View\View;
 use LibreNMS\Plugins\OpsHub\Services\AccessGuard;
 use LibreNMS\Plugins\OpsHub\Services\Adapters\PluginDiscovery;
+use LibreNMS\Plugins\OpsHub\Services\AiInvestigationBridgeService;
 use LibreNMS\Plugins\OpsHub\Services\LanOperationsService;
 use LibreNMS\Plugins\OpsHub\Services\NautobotSiteMetadataService;
 use LibreNMS\Plugins\OpsHub\Services\ProactiveLanHealthService;
@@ -58,6 +59,7 @@ final class SiteController extends Controller
         LanOperationsService $lanService,
         RedundancyResilienceService $redundancyService,
         ProactiveLanHealthService $proactiveService,
+        AiInvestigationBridgeService $aiBridge,
         PluginDiscovery $discovery,
     ): View {
         $user = $request->user();
@@ -78,14 +80,17 @@ final class SiteController extends Controller
         $curatedDevices = $primaryMapId > 0 ? $lldpService->getCustomMapDevices($primaryMapId) : [];
         $topologyDrift = SiteLldpTopologyService::computeTopologyDrift($curatedDevices, $lldpGraph['nodes'] ?? []);
 
-        // Site-scoped LAN health, Redundancy & Proactive trends for in-page troubleshooting without leaving Site 360°
+        // Site-scoped LAN health, Redundancy, Proactive trends & persisted AI investigations
         $siteLanHealth = $lanService->getLanHealth([$locationId]);
         $siteRedundancy = $redundancyService->getDashboard($allowedLocs, $allowedDeviceIds, $locationId);
         $siteProactive = $proactiveService->getProactiveHealth($allowedLocs, $allowedDeviceIds, $locationId, 7);
+        $siteInvestigations = $aiBridge->getLatestForSite($locationId, 3);
 
         return view('ops-hub::sites.show', [
             'activeTab' => 'sites',
             'isAdmin' => AccessGuard::can($user, AccessGuard::PERM_TOPOLOGY_MANAGE),
+            'canDiagnose' => AccessGuard::can($user, AccessGuard::PERM_DIAGNOSTICS_EXECUTE),
+            'canManageIncidents' => AccessGuard::can($user, AccessGuard::PERM_INCIDENTS_MANAGE),
             'site' => $site,
             'siteMeta' => $siteMeta,
             'lldpGraph' => $lldpGraph,
@@ -93,6 +98,7 @@ final class SiteController extends Controller
             'siteLanHealth' => $siteLanHealth,
             'siteRedundancy' => $siteRedundancy,
             'siteProactive' => $siteProactive,
+            'siteInvestigations' => $siteInvestigations,
             'plugins' => $discovery->discover(),
         ]);
     }

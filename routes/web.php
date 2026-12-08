@@ -42,9 +42,13 @@ Route::middleware(['web', 'auth'])->prefix('/plugin/ops-hub')->name('ops_hub.')-
         ->where('section', '[a-z]+')
         ->name('sites.section');
 
-    // 3. Incidents — Topology-Aware Alert Correlation & Follow-the-Sun Shift Handover
+    // 3. Incidents — Topology-Aware Alert Correlation, Read-Only AI Investigations & Shift Handover
     Route::get('/incidents', [IncidentsController::class, 'index'])->name('incidents.index');
     Route::post('/incidents/state', [IncidentsController::class, 'updateState'])->name('incidents.state');
+    Route::post('/incidents/ai-investigate', [IncidentsController::class, 'runAiInvestigation'])->name('incidents.ai_investigate');
+    Route::post('/incidents/ai-investigations/{investigationId}/review', [IncidentsController::class, 'reviewAiInvestigation'])
+        ->whereNumber('investigationId')
+        ->name('incidents.ai_review');
     Route::post('/incidents/handover', [IncidentsController::class, 'addNote'])->name('incidents.handover.store');
     Route::post('/incidents/handover/{noteId}/resolve', [IncidentsController::class, 'resolveNote'])
         ->whereNumber('noteId')
