@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.4.0 (2026-12-08)
+
+- **P0 — Unified Canonical Site Health Scoring across ALL Views (`SiteAggregatorService::evaluateCanonicalSite`):**
+  - Global Overview, Site Directory, Site 360°, Global Heatmap, Wallboard, Historical Health, and AI Investigations now execute the **exact same canonical site-health evaluation** (including core/distribution vs access role classification, active/critical alerts, WAN & uplink health, CPU/memory >=90% resource issues, Oxidized backup compliance, and polling freshness) using fast batch SQL queries (zero N+1 at 600+ sites / 10,000+ devices).
+  - Eliminates severity discrepancies where a Core switch outage could show `Degraded` on Overview and `Critical` on Site 360°.
+- **P0 — Normalized Cisco & Alcatel-Lucent Switch Stack & PSU Redundancy Evaluation (`SensorHealthNormalizer`):**
+  - Replaced misleading `sensors.sensor_alert = 1` queries (which only check whether alerting is enabled!) with proper LibreNMS `sensors_to_state_indexes` + `state_translations` (`state_generic_value` + `state_descr`) joins.
+  - Normalizes stack members (`online`/`missing`/`failed`/`unknown`), stack links & VFL (`operational`/`degraded`/`failed`), stack topology (`ring`/`chain`/`disconnected`), power supplies (`present`/`absent`/`failed`), and per-device power redundancy (`redundant`/`redundancy_lost`/`unavailable`).
+  - An operational switch that loses 1 of 2 PSUs generates a `redundancy_lost` **warning** (never a device-down critical alarm), and healthy sensors produce zero false positives.
+  - Scoped all LAN telemetry availability (`has_telemetry`) checks strictly to the selected/permitted locations.
+- **P0 — Split Real Oxidized Configuration Backups from Inventory Completeness (`OxidizedBackupService`):**
+  - **Configuration Backups** (`Source: Oxidized`) fetches `/nodes.json` (auto-discovered from LibreNMS `oxidized.url` or Ops Hub Settings, cached 5m) and accurately distinguishes fresh backups, stale backups (>48h), failed backups, never-backed-up/missing devices, and 24h config changes — returning `N/A` when Oxidized is unconfigured or unreachable instead of substituting serial numbers.
+  - **Inventory Completeness** (`Source: LibreNMS / Nautobot`) is now a separate, independent module tracking missing serial numbers, missing hardware/asset info, and missing device roles/types.
+
 ## v0.3.5 (2026-12-08)
 
 - **Fixed WebSSH proxy health probe always returning HTTP 404 (`Degraded`):**

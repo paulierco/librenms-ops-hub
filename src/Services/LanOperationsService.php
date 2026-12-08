@@ -20,14 +20,23 @@ use Throwable;
  */
 final class LanOperationsService
 {
+    public function __construct(
+        private readonly OxidizedBackupService $oxidized = new OxidizedBackupService(),
+    ) {
+    }
+
     /**
      * @param array<int, int>|null $allowedLocationIds Null means all locations.
      * @return array{
      *   operational_total: int,
-     *   backup_total: int,
+     *   backup_total: ?int,
+     *   backup_compliance_pct: ?float,
+     *   backup_source: string,
+     *   backup_changed_24h: int,
+     *   inventory_total: int,
      *   summary: array<int, array{
      *     key:string, label:string, icon:string, count:?int, has_telemetry:bool,
-     *     is_compliance:bool, severity:string, criteria:string, actions:array<int, string>
+     *     is_compliance:bool, source:string, severity:string, criteria:string, actions:array<int, string>
      *   }>,
      *   details: array<string, array<int, array<string, mixed>>>
      * }
@@ -35,7 +44,16 @@ final class LanOperationsService
     public function getLanHealth(?array $allowedLocationIds = null): array
     {
         if ($allowedLocationIds === []) {
-            return ['operational_total' => 0, 'backup_total' => 0, 'summary' => [], 'details' => []];
+            return [
+                'operational_total' => 0,
+                'backup_total' => null,
+                'backup_compliance_pct' => null,
+                'backup_source' => 'Oxidized',
+                'backup_changed_24h' => 0,
+                'inventory_total' => 0,
+                'summary' => [],
+                'details' => [],
+            ];
         }
 
         $uplinks = $this->queryUplinkDegradation($allowedLocationIds);
@@ -47,37 +65,41 @@ final class LanOperationsService
         $lacp = $this->queryLacpIssues($allowedLocationIds);
         $stacks = $this->querySwitchStackIssues($allowedLocationIds);
         $psu = $this->queryPowerRedundancyIssues($allowedLocationIds);
-        $backups = $this->queryOutdatedBackups($allowedLocationIds);
+        $backups = $this->oxidized->getBackupStatus($allowedLocationIds);
+        $inventory = $this->queryInventoryCompleteness($allowedLocationIds);
 
         $modules = [
-            $this->buildModule('uplinks', 'Uplinks', 'fa-sitemap', $uplinks, false, 'Interfaces with >10 errors/discards per poll or >=85% utilization', ['Check fiber/transceiver DDM & CRC counters', 'Inspect Akvorado top talkers for spikes'], 10),
-            $this->buildModule('nac', 'NAC', 'fa-shield', $nac, false, '802.1X / MAB ports with rejected or failed authentication in ports_nac', ['Verify RADIUS / Forescout policy & VLAN assignment', 'Inspect switch AAA/802.1X logs in Graylog'], 15),
-            $this->buildModule('flapping', 'Flapping ports', 'fa-bolt', $flapping, false, 'Interfaces with >=4 up/down state transitions in the last hour', ['Check cabling, SFP seating, and duplex/speed negotiation', 'Verify STP portfast / edge-port config'], 10),
-            $this->buildModule('poe', 'PoE', 'fa-plug', $poe, false, 'Switch PoE power sensors at >=85% of budget limit', ['Audit powered APs/cameras/phones on affected switches', 'Redistribute PoE load across stack members'], 5),
-            $this->buildModule('optics', 'Optical RX', 'fa-sun-o', $optics, false, 'Optical dBm sensors at/below low threshold or <= -18 dBm', ['Clean fiber patch cords and inspect attenuation', 'Schedule proactive transceiver replacement'], 10),
-            $this->buildModule('stp', 'STP', 'fa-code-fork', $stp, false, 'Spanning-Tree topology changes or root-bridge events in last 24h', ['Check STP root bridge priority & BPDU guard logs', 'Correlate with recent interface flaps'], 3),
-            $this->buildModule('lacp', 'LACP', 'fa-link', $lacp, false, 'LAG/Port-Channel bundles with degraded or down member links', ['Verify LACP partner state and member transceiver health', 'Check matching speed/duplex across bundle members'], 2),
-            $this->buildModule('stacks', 'Switch stacks', 'fa-server', $stacks, false, 'Stack / Virtual Chassis state sensors reporting non-nominal state', ['Inspect VFL / StackWise cables and member status', 'Verify firmware version parity across stack members'], 1),
-            $this->buildModule('power', 'PSU redundancy', 'fa-battery-half', $psu, false, 'Redundant power supply state sensors in warning/critical state', ['Check local rack PDU feed and failed PSU module', 'Log hardware RMA ticket'], 1),
-            $this->buildModule('backups', 'Backups', 'fa-archive', $backups, true, 'Active monitored devices missing serial/inventory or config backup metadata', ['Verify Oxidized / Nautobot backup job reachability', 'Check device SSH/SNMP credentials'], 10),
+            $this->buildModule('uplinks', 'Uplinks', 'fa-sitemap', $uplinks, false, 'LibreNMS', 'Interfaces with >10 errors/discards per poll or >=85% utilization', ['Check fiber/transceiver DDM & CRC counters', 'Inspect Akvorado top talkers for spikes'], 10),
+            $this->buildModule('nac', 'NAC', 'fa-shield', $nac, false, 'LibreNMS', '802.1X / MAB ports with rejected or failed authentication in ports_nac', ['Verify RADIUS / Forescout policy & VLAN assignment', 'Inspect switch AAA/802.1X logs in Graylog'], 15),
+            $this->buildModule('flapping', 'Flapping ports', 'fa-bolt', $flapping, false, 'LibreNMS', 'Interfaces with >=4 up/down state transitions in the last hour', ['Check cabling, SFP seating, and duplex/speed negotiation', 'Verify STP portfast / edge-port config'], 10),
+            $this->buildModule('poe', 'PoE', 'fa-plug', $poe, false, 'LibreNMS', 'Switch PoE power sensors at >=85% of budget limit', ['Audit powered APs/cameras/phones on affected switches', 'Redistribute PoE load across stack members'], 5),
+            $this->buildModule('optics', 'Optical RX', 'fa-sun-o', $optics, false, 'LibreNMS', 'Optical dBm sensors at/below low threshold or <= -18 dBm', ['Clean fiber patch cords and inspect attenuation', 'Schedule proactive transceiver replacement'], 10),
+            $this->buildModule('stp', 'STP', 'fa-code-fork', $stp, false, 'LibreNMS', 'Spanning-Tree topology changes or root-bridge events in last 24h', ['Check STP root bridge priority & BPDU guard logs', 'Correlate with recent interface flaps'], 3),
+            $this->buildModule('lacp', 'LACP', 'fa-link', $lacp, false, 'LibreNMS', 'LAG/Port-Channel bundles with degraded or down member links', ['Verify LACP partner state and member transceiver health', 'Check matching speed/duplex across bundle members'], 2),
+            $this->buildModule('stacks', 'Switch stacks', 'fa-server', $stacks, false, 'LibreNMS', 'Normalized stack member, VFL/stack-link, and ring/chain topology states (via state_translations)', ['Inspect VFL / StackWise cables and member status', 'Verify firmware parity across stack members'], 1),
+            $this->buildModule('power', 'PSU redundancy', 'fa-battery-half', $psu, false, 'LibreNMS', 'Normalized PSU & power redundancy states (single PSU loss = redundancy_lost warning, not device-down)', ['Check local rack PDU feed and failed PSU module', 'Log hardware RMA ticket'], 1),
+            $this->buildModule('backups', 'Configuration backups', 'fa-archive', $backups, true, (string) $backups['source'], sprintf('Oxidized backup freshness: failed, missing/never backed up, or older than %dh', (int) $backups['stale_hours']), ['Inspect Oxidized node error & SSH/Telnet credentials', 'Trigger manual node backup in Oxidized'], 1),
+            $this->buildModule('inventory', 'Inventory completeness', 'fa-list-alt', $inventory, true, 'LibreNMS / Nautobot', 'Monitored devices missing serial number, hardware/asset model, or device role/type', ['Verify SNMP entity/asset MIB support or Nautobot sync', 'Assign device role and asset metadata'], 25),
         ];
 
         $operationalTotal = 0;
-        $backupTotal = 0;
         foreach ($modules as $m) {
-            if ($m['count'] === null) {
+            if ($m['count'] === null || $m['is_compliance']) {
                 continue;
             }
-            if ($m['is_compliance']) {
-                $backupTotal += $m['count'];
-            } else {
-                $operationalTotal += $m['count'];
-            }
+            $operationalTotal += $m['count'];
         }
+
+        $backupTotal = ! empty($backups['has_telemetry']) ? count($backups['items']) : null;
+        $inventoryTotal = ! empty($inventory['has_telemetry']) ? count($inventory['items']) : 0;
 
         return [
             'operational_total' => $operationalTotal,
             'backup_total' => $backupTotal,
+            'backup_compliance_pct' => $backups['compliance_pct'] ?? null,
+            'backup_source' => (string) ($backups['source'] ?? 'Oxidized'),
+            'backup_changed_24h' => (int) ($backups['changed_24h_count'] ?? 0),
+            'inventory_total' => $inventoryTotal,
             'summary' => $modules,
             'details' => [
                 'uplinks' => $uplinks['items'],
@@ -90,6 +112,7 @@ final class LanOperationsService
                 'stacks' => $stacks['items'],
                 'power' => $psu['items'],
                 'backups' => $backups['items'],
+                'inventory' => $inventory['items'],
             ],
         ];
     }
@@ -303,13 +326,13 @@ final class LanOperationsService
     }
 
     /**
-     * @param array{has_telemetry:bool, items:array<int, array<string, mixed>>} $res
+     * @param array<string, mixed> $res
      * @param array<int, string> $actions
-     * @return array{key:string, label:string, icon:string, count:?int, has_telemetry:bool, is_compliance:bool, severity:string, criteria:string, actions:array<int, string>}
+     * @return array{key:string, label:string, icon:string, count:?int, has_telemetry:bool, is_compliance:bool, source:string, severity:string, criteria:string, actions:array<int, string>}
      */
-    private function buildModule(string $key, string $label, string $icon, array $res, bool $isCompliance, string $criteria, array $actions, int $critThreshold): array
+    private function buildModule(string $key, string $label, string $icon, array $res, bool $isCompliance, string $source, string $criteria, array $actions, int $critThreshold): array
     {
-        if (! $res['has_telemetry']) {
+        if (empty($res['has_telemetry'])) {
             return [
                 'key' => $key,
                 'label' => $label,
@@ -317,14 +340,37 @@ final class LanOperationsService
                 'count' => null,
                 'has_telemetry' => false,
                 'is_compliance' => $isCompliance,
+                'source' => $source,
                 'severity' => 'unavailable',
                 'criteria' => $criteria,
                 'actions' => $actions,
             ];
         }
 
-        $c = count($res['items']);
-        $sev = $c >= $critThreshold ? ($isCompliance ? 'warning' : 'critical') : ($c > 0 ? 'warning' : 'ok');
+        $items = is_array($res['items'] ?? null) ? $res['items'] : [];
+        $c = count($items);
+        if ($c === 0) {
+            $sev = 'ok';
+        } elseif ($isCompliance) {
+            $sev = 'warning';
+        } else {
+            // Respect per-item normalized severity (e.g., PSU redundancy_lost = warning, not critical)
+            $hasExplicitSeverity = false;
+            $hasCriticalItem = false;
+            foreach ($items as $it) {
+                if (isset($it['severity'])) {
+                    $hasExplicitSeverity = true;
+                    if ($it['severity'] === 'critical') {
+                        $hasCriticalItem = true;
+                    }
+                }
+            }
+            if ($hasExplicitSeverity) {
+                $sev = $hasCriticalItem ? 'critical' : 'warning';
+            } else {
+                $sev = $c >= $critThreshold ? 'critical' : 'warning';
+            }
+        }
 
         return [
             'key' => $key,
@@ -333,6 +379,7 @@ final class LanOperationsService
             'count' => $c,
             'has_telemetry' => true,
             'is_compliance' => $isCompliance,
+            'source' => $source,
             'severity' => $sev,
             'criteria' => $criteria,
             'actions' => $actions,
@@ -343,24 +390,26 @@ final class LanOperationsService
     private function queryUplinkDegradation(?array $locs): array
     {
         try {
-            $has = DB::table('ports')->where('deleted', 0)->exists();
-            if (! $has) {
+            $base = DB::table('ports as p')
+                ->join('devices as d', 'd.device_id', '=', 'p.device_id')
+                ->where('d.disabled', 0)->where('d.ignore', 0)
+                ->where('p.deleted', 0);
+            if ($locs !== null) {
+                $base->whereIn('d.location_id', $locs);
+            }
+            if (! (clone $base)->exists()) {
                 return ['has_telemetry' => false, 'items' => []];
             }
-            $q = DB::table('ports as p')
-                ->join('devices as d', 'd.device_id', '=', 'p.device_id')
+
+            $q = $base
                 ->leftJoin('ports_statistics as ps', 'ps.port_id', '=', 'p.port_id')
                 ->leftJoin('locations as l', 'l.id', '=', 'd.location_id')
-                ->where('d.disabled', 0)->where('d.ignore', 0)
-                ->where('p.deleted', 0)->where('p.disabled', 0)->where('p.ignore', 0)
+                ->where('p.disabled', 0)->where('p.ignore', 0)
                 ->where('p.ifOperStatus', 'up')
                 ->where(function ($w): void {
                     $w->whereRaw('(COALESCE(p.ifInErrors_delta,0) + COALESCE(p.ifOutErrors_delta,0) + COALESCE(ps.ifInDiscards_delta,0) + COALESCE(ps.ifOutDiscards_delta,0)) > 10')
                         ->orWhereRaw('(p.ifSpeed > 0 AND (GREATEST(COALESCE(p.ifInOctets_rate,0), COALESCE(p.ifOutOctets_rate,0)) * 8 / p.ifSpeed * 100) >= 85)');
                 })->limit(50);
-            if ($locs !== null) {
-                $q->whereIn('d.location_id', $locs);
-            }
 
             return ['has_telemetry' => true, 'items' => $q->get(['d.device_id', 'd.hostname', 'l.location as site', 'p.port_id', 'p.ifName', 'p.ifAlias'])->map(static fn ($r): array => (array) $r)->all()];
         } catch (Throwable) {
@@ -372,22 +421,27 @@ final class LanOperationsService
     private function queryNacIssues(?array $locs): array
     {
         try {
-            if (! Schema::hasTable('ports_nac') || ! DB::table('ports_nac')->exists()) {
+            if (! Schema::hasTable('ports_nac')) {
                 return ['has_telemetry' => false, 'items' => []];
             }
-            $q = DB::table('ports_nac as n')
+            $base = DB::table('ports_nac as n')
                 ->join('devices as d', 'd.device_id', '=', 'n.device_id')
+                ->where('d.disabled', 0);
+            if ($locs !== null) {
+                $base->whereIn('d.location_id', $locs);
+            }
+            if (! (clone $base)->exists()) {
+                return ['has_telemetry' => false, 'items' => []];
+            }
+
+            $q = $base
                 ->leftJoin('locations as l', 'l.id', '=', 'd.location_id')
-                ->where('d.disabled', 0)
                 ->where(function ($w): void {
                     $w->where('n.authz_status', 'like', '%unauth%')
                         ->orWhere('n.authz_status', 'like', '%fail%')
                         ->orWhere('n.authz_status', 'like', '%reject%')
                         ->orWhere('n.authc_status', 'like', '%fail%');
                 })->limit(50);
-            if ($locs !== null) {
-                $q->whereIn('d.location_id', $locs);
-            }
 
             return ['has_telemetry' => true, 'items' => $q->get(['d.device_id', 'd.hostname', 'l.location as site', 'n.mac_address', 'n.username', 'n.authz_status', 'n.vlan'])->map(static fn ($r): array => (array) $r)->all()];
         } catch (Throwable) {
@@ -421,18 +475,19 @@ final class LanOperationsService
     private function queryPoeIssues(?array $locs): array
     {
         try {
-            $has = DB::table('sensors')->where('sensor_class', 'power')->where('sensor_descr', 'like', '%PoE%')->exists();
-            if (! $has) {
+            $base = DB::table('sensors as s')
+                ->join('devices as d', 'd.device_id', '=', 's.device_id')
+                ->where('d.disabled', 0)->where('s.sensor_class', 'power')->where('s.sensor_descr', 'like', '%PoE%');
+            if ($locs !== null) {
+                $base->whereIn('d.location_id', $locs);
+            }
+            if (! (clone $base)->exists()) {
                 return ['has_telemetry' => false, 'items' => []];
             }
-            $q = DB::table('sensors as s')
-                ->join('devices as d', 'd.device_id', '=', 's.device_id')
+
+            $q = $base
                 ->leftJoin('locations as l', 'l.id', '=', 'd.location_id')
-                ->where('d.disabled', 0)->where('s.sensor_class', 'power')->where('s.sensor_descr', 'like', '%PoE%')
                 ->whereNotNull('s.sensor_limit')->whereRaw('s.sensor_current >= (s.sensor_limit * 0.85)')->limit(40);
-            if ($locs !== null) {
-                $q->whereIn('d.location_id', $locs);
-            }
 
             return ['has_telemetry' => true, 'items' => $q->get(['d.device_id', 'd.hostname', 'l.location as site', 's.sensor_descr', 's.sensor_current', 's.sensor_limit'])->map(static fn ($r): array => (array) $r)->all()];
         } catch (Throwable) {
@@ -444,21 +499,23 @@ final class LanOperationsService
     private function queryLowOpticalRx(?array $locs): array
     {
         try {
-            $has = DB::table('sensors')->where('sensor_class', 'dbm')->exists();
-            if (! $has) {
+            $base = DB::table('sensors as s')
+                ->join('devices as d', 'd.device_id', '=', 's.device_id')
+                ->where('d.disabled', 0)->where('s.sensor_class', 'dbm');
+            if ($locs !== null) {
+                $base->whereIn('d.location_id', $locs);
+            }
+            if (! (clone $base)->exists()) {
                 return ['has_telemetry' => false, 'items' => []];
             }
-            $q = DB::table('sensors as s')
-                ->join('devices as d', 'd.device_id', '=', 's.device_id')
+
+            $q = $base
                 ->leftJoin('locations as l', 'l.id', '=', 'd.location_id')
-                ->where('d.disabled', 0)->where('s.sensor_class', 'dbm')->where('s.sensor_current', '>', -40)
+                ->where('s.sensor_current', '>', -40)
                 ->where(function ($w): void {
                     $w->whereRaw('(s.sensor_limit_low IS NOT NULL AND s.sensor_current <= s.sensor_limit_low)')
                         ->orWhere('s.sensor_current', '<=', -18);
                 })->orderBy('s.sensor_current')->limit(50);
-            if ($locs !== null) {
-                $q->whereIn('d.location_id', $locs);
-            }
 
             return ['has_telemetry' => true, 'items' => $q->get(['d.device_id', 'd.hostname', 'l.location as site', 's.sensor_descr', 's.sensor_current', 's.sensor_limit_low'])->map(static fn ($r): array => (array) $r)->all()];
         } catch (Throwable) {
@@ -492,18 +549,19 @@ final class LanOperationsService
     private function queryLacpIssues(?array $locs): array
     {
         try {
-            $has = DB::table('ports')->where('deleted', 0)->where('ifType', 'ieee8023adLag')->exists();
-            if (! $has) {
+            $base = DB::table('ports as p')
+                ->join('devices as d', 'd.device_id', '=', 'p.device_id')
+                ->where('d.disabled', 0)->where('p.deleted', 0)->where('p.ifType', 'ieee8023adLag');
+            if ($locs !== null) {
+                $base->whereIn('d.location_id', $locs);
+            }
+            if (! (clone $base)->exists()) {
                 return ['has_telemetry' => false, 'items' => []];
             }
-            $q = DB::table('ports as p')
-                ->join('devices as d', 'd.device_id', '=', 'p.device_id')
+
+            $q = $base
                 ->leftJoin('locations as l', 'l.id', '=', 'd.location_id')
-                ->where('d.disabled', 0)->where('p.deleted', 0)->where('p.ifType', 'ieee8023adLag')
                 ->where('p.ifAdminStatus', 'up')->where('p.ifOperStatus', '!=', 'up')->limit(40);
-            if ($locs !== null) {
-                $q->whereIn('d.location_id', $locs);
-            }
 
             return ['has_telemetry' => true, 'items' => $q->get(['d.device_id', 'd.hostname', 'l.location as site', 'p.port_id', 'p.ifName', 'p.ifAlias', 'p.ifOperStatus'])->map(static fn ($r): array => (array) $r)->all()];
         } catch (Throwable) {
@@ -511,72 +569,184 @@ final class LanOperationsService
         }
     }
 
-    /** @param array<int, int>|null $locs @return array{has_telemetry:bool, items:array<int, array<string, mixed>>} */
+    /**
+     * Evaluate actual normalized switch stack / VFL / virtual-chassis state sensors via `state_translations`.
+     * Scopes telemetry existence strictly to `$locs` and never misuses `sensor_alert = 1`.
+     *
+     * @param array<int, int>|null $locs
+     * @return array{has_telemetry:bool, items:array<int, array<string, mixed>>}
+     */
     private function querySwitchStackIssues(?array $locs): array
     {
         try {
-            $has = DB::table('sensors')->where('sensor_class', 'state')
-                ->where(function ($w): void { $w->where('sensor_descr', 'like', '%stack%')->orWhere('sensor_descr', 'like', '%chassis%')->orWhere('sensor_descr', 'like', '%VFL%'); })
-                ->exists();
-            if (! $has) {
+            $base = DB::table('sensors as s')
+                ->join('devices as d', 'd.device_id', '=', 's.device_id')
+                ->where('d.disabled', 0)->where('d.ignore', 0)
+                ->where('s.sensor_class', 'state')
+                ->where(function ($w): void {
+                    $w->where('s.sensor_descr', 'like', '%stack%')
+                        ->orWhere('s.sensor_descr', 'like', '%chassis%')
+                        ->orWhere('s.sensor_descr', 'like', '%VFL%')
+                        ->orWhere('s.sensor_descr', 'like', '%Virtual Chassis%');
+                });
+            if ($locs !== null) {
+                $base->whereIn('d.location_id', $locs);
+            }
+            if (! (clone $base)->exists()) {
                 return ['has_telemetry' => false, 'items' => []];
             }
-            $q = DB::table('sensors as s')
-                ->join('devices as d', 'd.device_id', '=', 's.device_id')
-                ->leftJoin('locations as l', 'l.id', '=', 'd.location_id')
-                ->where('d.disabled', 0)->where('s.sensor_class', 'state')
-                ->where(function ($w): void { $w->where('s.sensor_descr', 'like', '%stack%')->orWhere('s.sensor_descr', 'like', '%chassis%')->orWhere('s.sensor_descr', 'like', '%VFL%'); })
-                ->where('s.sensor_alert', 1)->limit(40);
-            if ($locs !== null) {
-                $q->whereIn('d.location_id', $locs);
-            }
 
-            return ['has_telemetry' => true, 'items' => $q->get(['d.device_id', 'd.hostname', 'l.location as site', 's.sensor_descr', 's.sensor_current'])->map(static fn ($r): array => (array) $r)->all()];
+            $rows = $base
+                ->leftJoin('locations as l', 'l.id', '=', 'd.location_id')
+                ->leftJoin('sensors_to_state_indexes as ssi', 'ssi.sensor_id', '=', 's.sensor_id')
+                ->leftJoin('state_translations as st', function ($j): void {
+                    $j->on('st.state_index_id', '=', 'ssi.state_index_id')
+                        ->whereColumn('st.state_value', '=', 's.sensor_current');
+                })
+                ->where(function ($w): void {
+                    // Only pull rows that are non-nominal (warning/critical/unknown) or untranslated
+                    $w->whereNull('st.state_generic_value')
+                        ->orWhere('st.state_generic_value', '!=', SensorHealthNormalizer::GENERIC_OK);
+                })
+                ->limit(200)
+                ->get(['d.device_id', 'd.hostname', 'l.location as site', 's.sensor_descr', 's.sensor_current', 'st.state_descr', 'st.state_generic_value'])
+                ->map(static fn ($r): array => (array) $r)
+                ->all();
+
+            return [
+                'has_telemetry' => true,
+                'items' => array_slice(SensorHealthNormalizer::evaluateStackSensors($rows), 0, 50),
+            ];
         } catch (Throwable) {
             return ['has_telemetry' => false, 'items' => []];
         }
     }
 
-    /** @param array<int, int>|null $locs @return array{has_telemetry:bool, items:array<int, array<string, mixed>>} */
+    /**
+     * Evaluate actual normalized PSU & power redundancy state sensors via `state_translations`.
+     * Pulls ALL PSU sensors for devices that have at least one non-OK PSU sensor so per-device
+     * redundancy (`1/2 PSUs healthy` = `redundancy_lost` warning) is evaluated accurately!
+     *
+     * @param array<int, int>|null $locs
+     * @return array{has_telemetry:bool, items:array<int, array<string, mixed>>}
+     */
     private function queryPowerRedundancyIssues(?array $locs): array
     {
         try {
-            $has = DB::table('sensors')->where('sensor_class', 'state')
-                ->where(function ($w): void { $w->where('sensor_descr', 'like', '%PSU%')->orWhere('sensor_descr', 'like', '%Power Supply%'); })
-                ->exists();
-            if (! $has) {
+            $base = DB::table('sensors as s')
+                ->join('devices as d', 'd.device_id', '=', 's.device_id')
+                ->where('d.disabled', 0)->where('d.ignore', 0)
+                ->where('s.sensor_class', 'state')
+                ->where(function ($w): void {
+                    $w->where('s.sensor_descr', 'like', '%PSU%')
+                        ->orWhere('s.sensor_descr', 'like', '%Power Supply%')
+                        ->orWhere('s.sensor_descr', 'like', '%Power Redundancy%');
+                });
+            if ($locs !== null) {
+                $base->whereIn('d.location_id', $locs);
+            }
+            if (! (clone $base)->exists()) {
                 return ['has_telemetry' => false, 'items' => []];
             }
-            $q = DB::table('sensors as s')
-                ->join('devices as d', 'd.device_id', '=', 's.device_id')
-                ->leftJoin('locations as l', 'l.id', '=', 'd.location_id')
-                ->where('d.disabled', 0)->where('s.sensor_class', 'state')
-                ->where(function ($w): void { $w->where('s.sensor_descr', 'like', '%PSU%')->orWhere('s.sensor_descr', 'like', '%Power Supply%'); })
-                ->where('s.sensor_alert', 1)->limit(40);
-            if ($locs !== null) {
-                $q->whereIn('d.location_id', $locs);
+
+            // Step 1: find device_ids with any non-OK PSU/redundancy state sensor
+            $affectedDeviceIds = (clone $base)
+                ->leftJoin('sensors_to_state_indexes as ssi', 'ssi.sensor_id', '=', 's.sensor_id')
+                ->leftJoin('state_translations as st', function ($j): void {
+                    $j->on('st.state_index_id', '=', 'ssi.state_index_id')
+                        ->whereColumn('st.state_value', '=', 's.sensor_current');
+                })
+                ->where(function ($w): void {
+                    $w->whereNull('st.state_generic_value')
+                        ->orWhere('st.state_generic_value', '!=', SensorHealthNormalizer::GENERIC_OK);
+                })
+                ->distinct()
+                ->limit(100)
+                ->pluck('d.device_id')
+                ->map(static fn ($v): int => (int) $v)
+                ->all();
+
+            if ($affectedDeviceIds === []) {
+                return ['has_telemetry' => true, 'items' => []];
             }
 
-            return ['has_telemetry' => true, 'items' => $q->get(['d.device_id', 'd.hostname', 'l.location as site', 's.sensor_descr', 's.sensor_current'])->map(static fn ($r): array => (array) $r)->all()];
+            // Step 2: fetch ALL PSU/redundancy state sensors for those devices so redundancy (e.g. 1/2 up) is computed accurately
+            $rows = $base
+                ->whereIn('d.device_id', $affectedDeviceIds)
+                ->leftJoin('locations as l', 'l.id', '=', 'd.location_id')
+                ->leftJoin('sensors_to_state_indexes as ssi', 'ssi.sensor_id', '=', 's.sensor_id')
+                ->leftJoin('state_translations as st', function ($j): void {
+                    $j->on('st.state_index_id', '=', 'ssi.state_index_id')
+                        ->whereColumn('st.state_value', '=', 's.sensor_current');
+                })
+                ->get(['d.device_id', 'd.hostname', 'l.location as site', 's.sensor_descr', 's.sensor_current', 'st.state_descr', 'st.state_generic_value'])
+                ->map(static fn ($r): array => (array) $r)
+                ->all();
+
+            return [
+                'has_telemetry' => true,
+                'items' => array_slice(SensorHealthNormalizer::evaluatePowerSensors($rows), 0, 50),
+            ];
         } catch (Throwable) {
             return ['has_telemetry' => false, 'items' => []];
         }
     }
 
-    /** @param array<int, int>|null $locs @return array{has_telemetry:bool, items:array<int, array<string, mixed>>} */
-    private function queryOutdatedBackups(?array $locs): array
+    /**
+     * Independent Inventory Completeness module (missing serial, missing hardware/asset info, missing device role).
+     * Never conflated with Oxidized configuration backups.
+     *
+     * @param array<int, int>|null $locs
+     * @return array{has_telemetry:bool, items:array<int, array<string, mixed>>}
+     */
+    private function queryInventoryCompleteness(?array $locs): array
     {
         try {
-            $q = DB::table('devices as d')
-                ->leftJoin('locations as l', 'l.id', '=', 'd.location_id')
-                ->where('d.disabled', 0)->where('d.ignore', 0)->where('d.status', 1)
-                ->where(function ($w): void { $w->whereNull('d.serial')->orWhere('d.serial', ''); })
-                ->limit(100);
+            $base = DB::table('devices as d')
+                ->where('d.disabled', 0)->where('d.ignore', 0);
             if ($locs !== null) {
-                $q->whereIn('d.location_id', $locs);
+                $base->whereIn('d.location_id', $locs);
+            }
+            if (! (clone $base)->exists()) {
+                return ['has_telemetry' => false, 'items' => []];
             }
 
-            return ['has_telemetry' => true, 'items' => $q->get(['d.device_id', 'd.hostname', 'l.location as site', 'd.os', 'd.version'])->map(static fn ($r): array => (array) $r)->all()];
+            $rows = $base
+                ->leftJoin('locations as l', 'l.id', '=', 'd.location_id')
+                ->where(function ($w): void {
+                    $w->whereNull('d.serial')->orWhere('d.serial', '')
+                        ->orWhereNull('d.hardware')->orWhere('d.hardware', '')
+                        ->orWhereNull('d.type')->orWhere('d.type', '')->orWhere('d.type', 'unknown');
+                })
+                ->limit(150)
+                ->get(['d.device_id', 'd.hostname', 'l.location as site', 'd.os', 'd.version', 'd.serial', 'd.hardware', 'd.type']);
+
+            $items = [];
+            foreach ($rows as $r) {
+                $gaps = [];
+                if (trim((string) ($r->serial ?? '')) === '') {
+                    $gaps[] = 'missing serial';
+                }
+                if (trim((string) ($r->hardware ?? '')) === '') {
+                    $gaps[] = 'missing hardware/asset';
+                }
+                $type = strtolower(trim((string) ($r->type ?? '')));
+                if ($type === '' || $type === 'unknown') {
+                    $gaps[] = 'missing device role';
+                }
+                $items[] = [
+                    'device_id' => (int) $r->device_id,
+                    'hostname' => (string) $r->hostname,
+                    'site' => (string) ($r->site ?? '—'),
+                    'os' => (string) ($r->os ?? ''),
+                    'version' => (string) ($r->version ?? ''),
+                    'missing_fields' => $gaps,
+                    'severity' => 'warning',
+                    'message' => ucfirst(implode(', ', $gaps)),
+                ];
+            }
+
+            return ['has_telemetry' => true, 'items' => $items];
         } catch (Throwable) {
             return ['has_telemetry' => false, 'items' => []];
         }

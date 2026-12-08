@@ -6,7 +6,10 @@
     $monitoredSites = max(1, $fleet['sites_total'] - $fleet['sites_unmonitored']);
     $healthyPct = round(($fleet['sites_healthy'] / $monitoredSites) * 100, 1);
     $lanOpTotal = (int) ($lanHealth['operational_total'] ?? 0);
-    $backupTotal = (int) ($lanHealth['backup_total'] ?? 0);
+    $backupTotal = $lanHealth['backup_total'] ?? null;
+    $backupPct = $lanHealth['backup_compliance_pct'] ?? null;
+    $backupSource = (string) ($lanHealth['backup_source'] ?? 'Oxidized');
+    $inventoryTotal = (int) ($lanHealth['inventory_total'] ?? 0);
     $covColor = $fleet['coverage_pct'] >= 90 ? '#10b981' : ($fleet['coverage_pct'] >= 70 ? '#f59e0b' : '#f97316');
 @endphp
 
@@ -77,9 +80,16 @@
     </a>
 
     <a href="{{ route('ops_hub.operations.index', ['tab' => 'lan']) }}" class="oh-kpi-card">
-        <div class="oh-muted" style="font-size:12px">Backup / Inventory findings</div>
-        <div class="oh-kpi-val" style="color:{{ $backupTotal > 0 ? '#f97316' : '#10b981' }}">{{ number_format($backupTotal) }}</div>
-        <div class="oh-muted" style="font-size:12px">Missing or outdated</div>
+        <div class="oh-muted" style="font-size:12px">Configuration backups</div>
+        @if($backupPct !== null)
+            <div class="oh-kpi-val" style="color:{{ $backupPct >= 95 ? '#10b981' : ($backupPct >= 80 ? '#f59e0b' : '#ef4444') }}">{{ number_format((float) $backupPct, 1) }}%</div>
+            <div class="oh-muted" style="font-size:12px">
+                {{ number_format((int) $backupTotal) }} failed/stale/missing · {{ number_format($inventoryTotal) }} inventory gaps
+            </div>
+        @else
+            <div class="oh-kpi-val oh-muted">N/A</div>
+            <div class="oh-muted" style="font-size:12px">{{ $backupSource }} · {{ number_format($inventoryTotal) }} inventory gaps</div>
+        @endif
     </a>
 </div>
 

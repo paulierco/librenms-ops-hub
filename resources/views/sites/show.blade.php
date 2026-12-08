@@ -573,15 +573,41 @@
         if (sec === 'compliance') {
             const pct = Number(data.inventory_serial_completeness_pct || 0);
             const missing = data.missing_serial_devices || [];
-            let html = `<div class="oh-kpi-grid" style="grid-template-columns:repeat(auto-fit,minmax(190px,1fr));margin-bottom:14px">
-                <div class="oh-sub"><div class="oh-muted" style="font-size:11.5px">Authoritative Compliance SoT</div><strong style="font-size:18px;text-transform:capitalize">${esc(data.authoritative_compliance_sot || 'nautobot')}</strong></div>
-                <div class="oh-sub"><div class="oh-muted" style="font-size:11.5px">Inventory Serial Completeness</div><strong style="font-size:20px;color:${pct >= 90 ? '#10b981' : '#f59e0b'}">${pct.toFixed(1)}%</strong><div class="oh-bar-track"><div class="oh-bar-fill" style="width:${pct}%;background:${pct >= 90 ? '#10b981' : '#f59e0b'}"></div></div></div>
-                <div class="oh-sub"><div class="oh-muted" style="font-size:11.5px">Devices Missing Serial</div><strong style="font-size:20px;color:${missing.length > 0 ? '#f59e0b' : '#10b981'}">${Number(data.missing_serial_count || 0)}</strong> <span class="oh-muted">/ ${Number(data.total_devices || 0)} monitored</span></div>
+            const bk = data.backups || { has_telemetry: false, source: 'Oxidized (not configured)', items: [] };
+            const bkPct = bk.compliance_pct != null ? Number(bk.compliance_pct) : null;
+
+            let html = `<h5 style="font-weight:700;margin:0 0 8px"><i class="fa fa-archive"></i> Configuration Backups <span class="oh-badge oh-b-muted">${esc(bk.source || 'Oxidized')}</span></h5>`;
+            if (!bk.has_telemetry) {
+                html += `<div class="oh-sub oh-muted" style="margin-bottom:16px">Oxidized telemetry unavailable (${esc(bk.source || 'not configured')}). Configure Oxidized in LibreNMS or Ops Hub Settings to track real backup freshness.</div>`;
+            } else {
+                html += `<div class="oh-kpi-grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr));margin-bottom:12px">
+                    <div class="oh-sub"><div class="oh-muted" style="font-size:11.5px">Backup Compliance (&le;${Number(bk.stale_hours || 48)}h)</div><strong style="font-size:20px;color:${bkPct === null ? '#64748b' : (bkPct >= 95 ? '#10b981' : '#f59e0b')}">${bkPct !== null ? bkPct.toFixed(1)+'%' : 'N/A'}</strong></div>
+                    <div class="oh-sub"><div class="oh-muted" style="font-size:11.5px">Failed Backups</div><strong style="font-size:20px;color:${Number(bk.failed_count || 0) > 0 ? '#ef4444' : '#10b981'}">${Number(bk.failed_count || 0)}</strong></div>
+                    <div class="oh-sub"><div class="oh-muted" style="font-size:11.5px">Stale / Never Backed Up</div><strong style="font-size:20px;color:${(Number(bk.stale_count || 0) + Number(bk.missing_count || 0)) > 0 ? '#f59e0b' : '#10b981'}">${Number(bk.stale_count || 0)} / ${Number(bk.missing_count || 0)}</strong></div>
+                    <div class="oh-sub"><div class="oh-muted" style="font-size:11.5px">Config Changes (24h)</div><strong style="font-size:20px">${Number(bk.changed_24h_count || 0)}</strong></div>
+                </div>`;
+                const bkItems = bk.items || [];
+                if (bkItems.length) {
+                    html += '<div class="table-responsive" style="margin-bottom:16px"><table class="table table-condensed table-hover" style="margin:0;font-size:12.5px"><thead><tr class="oh-muted"><th>Device</th><th>Status</th><th>Last Backup</th><th>Details</th></tr></thead><tbody>';
+                    bkItems.forEach(b => {
+                        const bCls = b.backup_status === 'failed' ? 'oh-b-crit' : 'oh-b-warn';
+                        html += `<tr><td>${devLink(b.device_id, b.hostname)}</td><td><span class="oh-badge ${bCls}">${esc(b.backup_status || 'issue')}</span></td><td class="oh-muted">${esc(b.age_human || 'Never')}</td><td class="oh-muted">${esc(b.message || '')}</td></tr>`;
+                    });
+                    html += '</tbody></table></div>';
+                } else {
+                    html += '<div class="oh-sub text-success" style="margin-bottom:16px"><i class="fa fa-check-circle"></i> All eligible devices backed up cleanly within policy.</div>';
+                }
+            }
+
+            html += `<h5 style="font-weight:700;margin:0 0 8px"><i class="fa fa-list-alt"></i> Inventory Completeness <span class="oh-badge oh-b-muted">SoT: ${esc(data.authoritative_compliance_sot || 'nautobot')}</span></h5>
+            <div class="oh-kpi-grid" style="grid-template-columns:repeat(auto-fit,minmax(190px,1fr));margin-bottom:12px">
+                <div class="oh-sub"><div class="oh-muted" style="font-size:11.5px">Serial Completeness</div><strong style="font-size:20px;color:${pct >= 90 ? '#10b981' : '#f59e0b'}">${pct.toFixed(1)}%</strong><div class="oh-bar-track"><div class="oh-bar-fill" style="width:${pct}%;background:${pct >= 90 ? '#10b981' : '#f59e0b'}"></div></div></div>
+                <div class="oh-sub"><div class="oh-muted" style="font-size:11.5px">Devices Missing Serial</div><strong style="font-size:20px;color:${Number(data.missing_serial_count || 0) > 0 ? '#f59e0b' : '#10b981'}">${Number(data.missing_serial_count || 0)}</strong> <span class="oh-muted">/ ${Number(data.total_devices || 0)} monitored</span></div>
             </div>`;
             if (missing.length) {
-                html += '<h5 style="font-weight:700;margin:0 0 8px">Devices Missing Serial / Asset Inventory</h5><div class="table-responsive"><table class="table table-condensed" style="margin:0;font-size:12.5px"><thead><tr class="oh-muted"><th>Device</th><th>OS</th><th>Hardware</th></tr></thead><tbody>';
+                html += '<div class="table-responsive"><table class="table table-condensed" style="margin:0;font-size:12.5px"><thead><tr class="oh-muted"><th>Device</th><th>OS</th><th>Hardware</th><th>Role / Type</th><th>Serial</th></tr></thead><tbody>';
                 missing.forEach(d => {
-                    html += `<tr><td>${devLink(d.device_id, d.hostname)}</td><td>${esc(d.os || '—')}</td><td class="oh-muted">${esc(d.hardware || '—')}</td></tr>`;
+                    html += `<tr><td>${devLink(d.device_id, d.hostname)}</td><td>${esc(d.os || '—')}</td><td class="oh-muted">${esc(d.hardware || 'Missing')}</td><td class="oh-muted">${esc(d.type || 'Missing')}</td><td class="oh-muted">${esc(d.serial || 'Missing')}</td></tr>`;
                 });
                 html += '</tbody></table></div>';
             }

@@ -20,7 +20,7 @@ use Throwable;
 final class OpsHubServiceProvider extends ServiceProvider
 {
     public const NAME = 'ops-hub';
-    public const VERSION = '0.3.5';
+    public const VERSION = '0.4.0';
 
     public function register(): void
     {

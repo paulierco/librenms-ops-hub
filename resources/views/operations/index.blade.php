@@ -25,7 +25,10 @@
             <h4 style="margin:0;font-weight:700">LAN Operational Health</h4>
             <div class="oh-muted" style="font-size:12px">
                 <strong>{{ (int) ($lanHealth['operational_total'] ?? 0) }}</strong> operational finding(s) ·
-                <strong>{{ (int) ($lanHealth['backup_total'] ?? 0) }}</strong> backup/inventory finding(s) ·
+                Backups ({{ $lanHealth['backup_source'] ?? 'Oxidized' }}):
+                <strong>{{ ($lanHealth['backup_total'] ?? null) !== null ? (int) $lanHealth['backup_total'].' issue(s)' : 'N/A' }}</strong>
+                @if(($lanHealth['backup_compliance_pct'] ?? null) !== null) ({{ number_format((float) $lanHealth['backup_compliance_pct'], 1) }}%) @endif ·
+                Inventory gaps: <strong>{{ (int) ($lanHealth['inventory_total'] ?? 0) }}</strong> ·
                 <code>N/A</code> indicates telemetry is not collected for that module
             </div>
         </div>
@@ -44,7 +47,7 @@
                     @if(!$hasTel)
                         <span class="oh-badge oh-b-muted">No telemetry</span>
                     @elseif($m['is_compliance'])
-                        <span class="oh-badge oh-b-muted">Compliance</span>
+                        <span class="oh-badge oh-b-muted">{{ $m['source'] ?? 'Compliance' }}</span>
                     @endif
                 </div>
                 <div style="font-size:28px;font-weight:700;margin:6px 0 2px;color:{{ $col }}">{{ $hasTel ? (int) $m['count'] : 'N/A' }}</div>
@@ -89,11 +92,17 @@
                                     </td>
                                     <td class="oh-muted">{{ $it['site'] ?? '—' }}</td>
                                     <td>
-                                        {{ $it['ifName'] ?? $it['sensor_descr'] ?? $it['mac_address'] ?? $it['os'] ?? '' }}
+                                        @if(!empty($it['normalized_state']))
+                                            <span class="oh-badge {{ ($it['severity'] ?? '') === 'critical' ? 'oh-b-crit' : 'oh-b-warn' }}">{{ str_replace('_', ' ', (string) $it['normalized_state']) }}</span>
+                                        @elseif(!empty($it['backup_status']))
+                                            <span class="oh-badge {{ ($it['backup_status'] ?? '') === 'failed' ? 'oh-b-crit' : 'oh-b-warn' }}">{{ ucfirst((string) $it['backup_status']) }}</span>
+                                        @endif
+                                        {{ $it['ifName'] ?? $it['sensor_descr'] ?? $it['mac_address'] ?? '' }}
                                         @if(!empty($it['ifAlias'])) <span class="oh-muted">({{ $it['ifAlias'] }})</span> @endif
-                                        @if(isset($it['sensor_current'])) <strong>{{ $it['sensor_current'] }}</strong> @endif
+                                        @if(!empty($it['age_human'])) <span class="oh-muted">· {{ $it['age_human'] }}</span> @endif
+                                        @if(isset($it['sensor_current']) && empty($it['normalized_state'])) <strong>{{ $it['sensor_current'] }}</strong> @endif
                                         @if(!empty($it['transitions'])) <span class="text-warning">{{ (int) $it['transitions'] }} flaps/hr</span> @endif
-                                        @if(!empty($it['message'])) {{ mb_substr((string) $it['message'], 0, 140) }} @endif
+                                        @if(!empty($it['message'])) <span class="oh-muted">{{ mb_substr((string) $it['message'], 0, 160) }}</span> @endif
                                     </td>
                                 </tr>
                             @endforeach
