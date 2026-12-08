@@ -235,7 +235,7 @@ final class SiteLldpTopologyService
 
         // Assign clean hierarchical tiers (0 = Upstream/FW, 1 = Core/Dist, 2 = Access, 3 = Leaf/Edge)
         $tiers = [0 => [], 1 => [], 2 => [], 3 => []];
-        $maxDegree = max(1, ...array_map(static fn (array $n): int => (int) $n['degree'], $activeNodes ?: [['degree' => 1]]));
+        $maxDegree = max(1, ...array_values(array_map(static fn (array $n): int => (int) $n['degree'], $activeNodes ?: [['degree' => 1]])));
 
         foreach ($activeNodes as $key => $n) {
             $tier = self::assignTier($n, $maxDegree);
@@ -256,7 +256,7 @@ final class SiteLldpTopologyService
 
         $rows = [];
         foreach ($nonEmptyTiers as $tKeys) {
-            usort($tKeys, static fn (string $a, string $b) use ($activeNodes): int => $activeNodes[$b]['degree'] <=> $activeNodes[$a]['degree']
+            usort($tKeys, static fn (string $a, string $b): int => $activeNodes[$b]['degree'] <=> $activeNodes[$a]['degree']
                 ?: strcmp($activeNodes[$a]['label'], $activeNodes[$b]['label']));
             foreach (array_chunk($tKeys, $maxPerRow) as $chunk) {
                 $rows[] = $chunk;
