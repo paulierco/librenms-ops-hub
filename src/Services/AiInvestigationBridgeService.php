@@ -6,6 +6,8 @@ namespace LibreNMS\Plugins\OpsHub\Services;
 
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use ReflectionObject;
+use RuntimeException;
 use Throwable;
 
 /**
@@ -87,13 +89,15 @@ final class AiInvestigationBridgeService
             'device_id' => ! empty($context['device_ids'][0]) ? (int) $context['device_ids'][0] : null,
         ];
 
-        // 3. Delegate directly to `librenms-ai` (never build a separate LLM engine in Ops Hub)
+        // 3. Delegate directly to `librenms-ai` with hard tool-layer read-only enforcement (4.9)
         $aiClass = 'LibreNMS\\Plugins\\Ai\\Services\\AiAgentService';
         $engine = 'librenms-ai';
         $status = 'completed';
         $rawReply = '';
         $toolsUsed = [];
         $errorMessage = null;
+        $toolLayerVerified = false;
+        $writeToolViolations = [];
 
         if (! class_exists($aiClass)) {
             $engine = 'librenms-ai-unavailable';
@@ -101,9 +105,13 @@ final class AiInvestigationBridgeService
             $errorMessage = 'The `librenms-ai` plugin is not installed or enabled. Ops Hub delegates AI investigations to `librenms-ai` rather than duplicating an LLM engine.';
         } else {
             try {
+                // Enforce tool-layer read-only execution by passing a non-admin read-only user proxy
+                // so `librenms-ai` `SettingsStore::canUserWrite()` is guaranteed FALSE even when an
+                // admin triggers the investigation from Ops Hub (4.9).
+                $readOnlyUser = self::buildReadOnlyUserProxy($user);
                 /** @var object $agent */
                 $agent = $aiClass::fromSettingsForQuery(
-                    user: $user,
+                    user: $readOnlyUser,
                     question: $prompt,
                     pageContext: $pageContext,
                     modelProfileId: 'auto',
@@ -111,10 +119,17 @@ final class AiInvestigationBridgeService
                     personaId: null,
                     investigationMode: 'investigate',
                 );
+                self::assertAgentIsReadOnly($agent);
+                $toolLayerVerified = true;
+
                 $res = $agent->ask($prompt, [], $pageContext);
                 $rawReply = trim((string) ($res['reply'] ?? ''));
                 $toolsUsed = is_array($res['tools_used'] ?? null) ? $res['tools_used'] : [];
-                if ($rawReply === '') {
+                $writeToolViolations = self::detectWriteToolCalls($toolsUsed);
+                if ($writeToolViolations !== []) {
+                    $status = 'policy_violation';
+                    $errorMessage = 'Read-only policy violation detected: write-capable tool(s) invoked ('.implode(', ', $writeToolViolations).').';
+                } elseif ($rawReply === '') {
                     $status = 'failed';
                     $errorMessage = 'librenms-ai returned an empty response.';
                 }
@@ -126,6 +141,12 @@ final class AiInvestigationBridgeService
 
         // 4. Parse & validate all 9 mandatory structured sections (merging deterministic facts & history)
         $report = self::parseStructuredInvestigation($rawReply, $context, $toolsUsed, $errorMessage);
+        $report['context_device_ids'] = array_values(array_unique(array_filter(
+            array_map('intval', (array) ($context['device_ids'] ?? [])),
+            static fn (int $id): bool => $id > 0
+        )));
+        $report['tool_layer_read_only_verified'] = $toolLayerVerified;
+        $report['write_tool_violations'] = $writeToolViolations;
 
         // 5. Persist auditable investigation record for Engineer Review
         $persisted = $this->persistInvestigation([
@@ -204,27 +225,134 @@ final class AiInvestigationBridgeService
     }
 
     /**
-     * Load recent AI investigations for a specific site (Site 360°).
+     * Load recent AI investigations for a specific site (Site 360°), enforcing device-level RBAC (4.3).
      *
      * @return array<int, array<string, mixed>>
      */
-    public function getLatestForSite(int $locationId, int $limit = 3): array
+    public function getLatestForSite(int $locationId, int $limit = 3, ?OpsHubAccessScope $scope = null): array
     {
         if ($locationId <= 0 || ! Schema::hasTable(self::TABLE)) {
             return [];
         }
+        if ($scope !== null && ! $scope->canAccessLocation($locationId)) {
+            return [];
+        }
 
         try {
-            return DB::table(self::TABLE)
+            $fetchLimit = ($scope !== null && $scope->isDeviceRestricted()) ? max($limit * 5, 20) : $limit;
+            $rows = DB::table(self::TABLE)
                 ->where('location_id', $locationId)
                 ->orderByDesc('id')
-                ->limit($limit)
+                ->limit($fetchLimit)
                 ->get()
                 ->map(static fn ($r): array => self::hydrateRow((array) $r))
                 ->all();
+
+            if ($scope !== null && $scope->isDeviceRestricted()) {
+                $rows = array_values(array_filter(
+                    $rows,
+                    static fn (array $rec): bool => self::canScopeAccessInvestigation($scope, $rec)
+                ));
+            }
+
+            return array_slice($rows, 0, $limit);
         } catch (Throwable) {
             return [];
         }
+    }
+
+    /**
+     * Device-level RBAC check for a persisted AI investigation record (4.3).
+     *
+     * @param array<string, mixed> $investigation
+     */
+    public static function canScopeAccessInvestigation(OpsHubAccessScope $scope, array $investigation): bool
+    {
+        $locId = (int) ($investigation['location_id'] ?? 0);
+        if ($scope->isGlobal()) {
+            return true;
+        }
+        $deviceIds = (array) ($investigation['report']['context_device_ids'] ?? []);
+
+        return $scope->canAccessDeviceSet($deviceIds, $locId);
+    }
+
+    /**
+     * Build a non-admin read-only user proxy so `librenms-ai` disables write tools at the tool layer (4.9).
+     */
+    public static function buildReadOnlyUserProxy(mixed $user): object
+    {
+        $userId = is_object($user) ? (int) ($user->user_id ?? $user->id ?? 0) : 0;
+        $username = is_object($user) ? (string) ($user->username ?? 'ops-hub-ro') : 'ops-hub-ro';
+        $realname = is_object($user) ? (string) ($user->realname ?? $username) : $username;
+
+        return new class($userId, $username, $realname) {
+            public int $level = 5; // LibreNMS normal read-only user level (admin = 10)
+
+            public function __construct(
+                public int $user_id,
+                public string $username,
+                public string $realname,
+            ) {}
+
+            public function isAdmin(): bool
+            {
+                return false;
+            }
+
+            public function hasGlobalRead(): bool
+            {
+                return false;
+            }
+
+            public function can(string $ability): bool
+            {
+                return false;
+            }
+        };
+    }
+
+    /**
+     * Verify at runtime that the instantiated `librenms-ai` agent has `canWrite === false` before calling `ask()` (4.9).
+     */
+    public static function assertAgentIsReadOnly(object $agent): void
+    {
+        if (method_exists($agent, 'isReadOnly') && $agent->isReadOnly() === false) {
+            throw new RuntimeException('Blocked AI execution: agent reports read-only mode disabled.');
+        }
+
+        $ref = new ReflectionObject($agent);
+        foreach (['canWrite', 'writeEnabled', 'allowWrite'] as $propName) {
+            if ($ref->hasProperty($propName)) {
+                $prop = $ref->getProperty($propName);
+                if ($prop->isInitialized($agent) && $prop->getValue($agent) === true) {
+                    throw new RuntimeException("Blocked AI execution: agent property {$propName} is enabled (write tools must be disabled).");
+                }
+            }
+        }
+    }
+
+    /**
+     * Audit `tools_used` returned by `librenms-ai` to detect any write/mutating tool invocation (4.9).
+     *
+     * @param array<int, array<string, mixed>> $toolsUsed
+     * @return array<int, string>
+     */
+    public static function detectWriteToolCalls(array $toolsUsed): array
+    {
+        $violations = [];
+        $writePattern = '/(?:^|_|-)(?:write|exec|ssh_command|deploy|playbook|modify|update|delete|create|set|remediate|config_push|run_task|acknowledge|mute|unmute)(?:$|_|-)/i';
+        foreach ($toolsUsed as $t) {
+            if (! is_array($t)) {
+                continue;
+            }
+            $name = trim((string) ($t['tool'] ?? $t['name'] ?? ''));
+            if ($name !== '' && preg_match($writePattern, $name) === 1) {
+                $violations[] = $name;
+            }
+        }
+
+        return array_values(array_unique($violations));
     }
 
     /**

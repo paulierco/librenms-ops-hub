@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.13.0 (2026-12-08)
+
+- **P0/P1 Correctness, Security & Architecture Hardening (Production Stabilization):**
+  - **Strict 4-Tier LAN Path Explorer Verification & STP Exclusion (`LanPathExplorerService`):** Enforces destination-only MAC FDB egress isolation, never treats missing STP state as `forwarding`, strictly excludes STP-blocked links from usable forwarding paths (2-pass Dijkstra), and classifies paths cleanly into `validated_l2`, `partially_validated`, `inferred_lldp`, `blocked_inconsistent`, or `cross_vlan_l3`.
+  - **Endpoint Disambiguation for Overlapping OT IPs/VRFs (`LanPathExplorerService` + Operations UI):** Stops silently selecting the first matching candidate when an IP/MAC matches across multiple sites or VRFs, returning an interactive candidate picker instead.
+  - **Centralized Device-Level RBAC (`OpsHubAccessScope` + `AccessGuard::scopeFor`):** Closes remaining device-level authorization gaps across `LanOperationsService` (including scoped cache keys and Oxidized backup filtering), `OperationsController`, `SiteController`, `HubController`, `IncidentHandoverService::canUserAccessIncident()`, `IncidentsController::reviewAiInvestigation()`, and `AiInvestigationBridgeService::getLatestForSite()`.
+  - **Background Canonical Incident Sync & Safe Automatic Recovery (`IncidentHandoverService` + `RefreshSnapshotsCommand`):** Moves canonical incident upserts out of HTTP `GET` into `ops-hub:refresh --sites` (making `getCorrelatedIncidents()` strictly read-only) and adds deterministic `monitoring_recovery -> resolved` reconciliation with stability windows, recurrence detection, and hard safety guards (never auto-resolving on failed queries, stale monitoring, scoped views, or alert-storm truncation).
+  - **Durable SQL-Based History Rollups (`SnapshotStore::rollupAndPruneHistory`):** Replaces in-memory PHP rollup loading with native SQL `GROUP BY` aggregation over completed buckets only using durable watermarks, and enforces verify-before-prune so raw history is never deleted if rollup fails or destination buckets are missing.
+  - **Hardened HTTP Prober (`ExternalHttpProber`):** Blocks HTTPS-to-HTTP downgrades and cross-origin redirects on authenticated probes, validates both IPv4 (`DNS_A`) and IPv6 (`DNS_AAAA`) including IPv4-mapped IPv6 addresses, pins resolved IPs via `CURLOPT_RESOLVE`, enforces hard response byte caps via `CURLOPT_WRITEFUNCTION`, and supports optional per-integration `proxy` / `no_proxy`.
+  - **Tool-Layer Read-Only AI Execution (`AiInvestigationBridgeService`):** Enforces real tool-layer read-only execution when delegating to `librenms-ai` via a non-admin read-only user proxy, runtime reflection assertion (`canWrite === false` before `ask()`), and post-run write-tool audit.
+  - **Honest Proactive LAN Coverage (`ProactiveLanHealthService` + Operations UI):** Reports real `sampled_count`, `eligible_total`, `coverage_pct`, and `strategy` (`complete` vs `prioritized_sampling`).
+  - **Full Nautobot Pagination & 4-State Compliance (`ConfigComplianceService` + `NautobotSiteMetadataService`):** Paginates `/api/dcim/locations/` and Golden Config compliance across all pages (with explicit `is_incomplete` flag) and classifies compliance into 4 explicit states (`compliant`, `non_compliant`, `not_applicable`, `unknown`).
+  - **Real Scale Benchmark Scoring (`ScaleBenchmarkService`):** Fixes `SiteHealthScorer::evaluate()` input keys (`devices_monitored`, `alerts_active`, `alerts_critical`) and asserts every benchmarked site produces a real non-null score.
+  - **Regression Suite (`tests/HardeningV013Test.php`):** Added dedicated PHPUnit tests covering every v0.13.0 security, correctness, and scalability invariant.
+
 ## v0.12.0 (2026-12-08)
 
 - **10. Complete 19-Scenario Integration & Regression Test Suite (`ProductionScenariosIntegrationTest`) + Bugs Caught by Tests:**

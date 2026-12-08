@@ -117,16 +117,148 @@ final class ProactiveLanHealthService
             }
         }
 
+        $coverage = $this->measureSamplingCoverage($scopedLocs, $allowedDeviceIds);
+
         return [
             'generated_at' => gmdate('c'),
             'window_days' => $days,
             'sample_days_collected' => $samplesAvailable,
             'total_findings' => $totalAlerts,
             'critical_findings' => $highPriority,
+            'coverage' => $coverage,
             'modules' => $modules,
             'featured_optical' => $featuredOptical,
             'findings' => array_slice($allItems, 0, 80),
         ];
+    }
+
+    /**
+     * Pure helper summarizing proactive sampling coverage so large fleets never misread
+     * prioritized top-N sampling as 100% fleet-wide coverage (4.10).
+     *
+     * @param array<string, array{sampled:int, eligible:int}> $perMetric
+     * @return array{
+     *   strategy: 'complete'|'prioritized_sampling',
+     *   sampled_count: int,
+     *   eligible_total: int,
+     *   coverage_pct: float,
+     *   metrics: array<string, array{sampled:int, eligible:int, coverage_pct:float, strategy:'complete'|'prioritized_sampling'}>
+     * }
+     */
+    public static function summarizeCoverage(array $perMetric): array
+    {
+        $totalSampled = 0;
+        $totalEligible = 0;
+        $anySampledBelowEligible = false;
+        $metrics = [];
+
+        foreach ($perMetric as $key => $counts) {
+            $s = max(0, (int) ($counts['sampled'] ?? 0));
+            $e = max(0, (int) ($counts['eligible'] ?? 0));
+            $effS = $e > 0 ? min($s, $e) : $s;
+            $pct = $e > 0 ? round(($effS / $e) * 100, 1) : 100.0;
+            $strat = ($e > 0 && $s < $e) ? 'prioritized_sampling' : 'complete';
+            if ($strat === 'prioritized_sampling') {
+                $anySampledBelowEligible = true;
+            }
+            $totalSampled += $effS;
+            $totalEligible += $e;
+            $metrics[$key] = [
+                'sampled' => $s,
+                'eligible' => $e,
+                'coverage_pct' => $pct,
+                'strategy' => $strat,
+            ];
+        }
+
+        $overallPct = $totalEligible > 0 ? round(($totalSampled / $totalEligible) * 100, 1) : 100.0;
+
+        return [
+            'strategy' => $anySampledBelowEligible ? 'prioritized_sampling' : 'complete',
+            'sampled_count' => $totalSampled,
+            'eligible_total' => $totalEligible,
+            'coverage_pct' => $overallPct,
+            'metrics' => $metrics,
+        ];
+    }
+
+    /**
+     * Compute real sampled vs eligible counts across the primary proactive metrics (4.10).
+     *
+     * @param array<int, int>|null $allowedLocationIds
+     * @param array<int, int>|null $allowedDeviceIds
+     * @return array<string, mixed>
+     */
+    private function measureSamplingCoverage(?array $allowedLocationIds, ?array $allowedDeviceIds): array
+    {
+        $counts = [
+            'optical_rx' => ['sampled' => 0, 'eligible' => 0],
+            'temperature' => ['sampled' => 0, 'eligible' => 0],
+            'cpu' => ['sampled' => 0, 'eligible' => 0],
+        ];
+
+        try {
+            if (Schema::hasTable(self::TABLE)) {
+                $latestDate = DB::table(self::TABLE)->max('sample_date');
+                if (is_string($latestDate) && $latestDate !== '') {
+                    $sq = DB::table(self::TABLE)
+                        ->where('sample_date', $latestDate)
+                        ->whereIn('metric_type', ['optical_rx', 'temperature', 'cpu']);
+                    if ($allowedLocationIds !== null) {
+                        $sq->whereIn('location_id', $allowedLocationIds);
+                    }
+                    if ($allowedDeviceIds !== null) {
+                        $sq->whereIn('device_id', $allowedDeviceIds);
+                    }
+                    foreach ($sq->groupBy('metric_type')->selectRaw('metric_type, COUNT(*) as cnt')->get() as $r) {
+                        $mt = (string) $r->metric_type;
+                        if (isset($counts[$mt])) {
+                            $counts[$mt]['sampled'] = (int) $r->cnt;
+                        }
+                    }
+                }
+            }
+
+            if (Schema::hasTable('sensors')) {
+                $optQ = DB::table('sensors as s')
+                    ->join('devices as d', 'd.device_id', '=', 's.device_id')
+                    ->where('s.sensor_deleted', 0)->where('s.sensor_class', 'dbm')
+                    ->where('d.disabled', 0)->where('d.ignore', 0)
+                    ->whereNotNull('s.sensor_current')->where('s.sensor_current', '<', 0)->where('s.sensor_current', '>', -45);
+                $tmpQ = DB::table('sensors as s')
+                    ->join('devices as d', 'd.device_id', '=', 's.device_id')
+                    ->where('s.sensor_deleted', 0)->where('s.sensor_class', 'temperature')
+                    ->where('d.disabled', 0)->where('d.ignore', 0)
+                    ->whereNotNull('s.sensor_current')->where('s.sensor_current', '>', 0);
+                if ($allowedLocationIds !== null) {
+                    $optQ->whereIn('d.location_id', $allowedLocationIds);
+                    $tmpQ->whereIn('d.location_id', $allowedLocationIds);
+                }
+                if ($allowedDeviceIds !== null) {
+                    $optQ->whereIn('d.device_id', $allowedDeviceIds);
+                    $tmpQ->whereIn('d.device_id', $allowedDeviceIds);
+                }
+                $counts['optical_rx']['eligible'] = (int) $optQ->count();
+                $counts['temperature']['eligible'] = (int) $tmpQ->count();
+            }
+
+            if (Schema::hasTable('processors')) {
+                $cpuQ = DB::table('processors as pr')
+                    ->join('devices as d', 'd.device_id', '=', 'pr.device_id')
+                    ->where('d.disabled', 0)->where('d.ignore', 0);
+                if ($allowedLocationIds !== null) {
+                    $cpuQ->whereIn('d.location_id', $allowedLocationIds);
+                }
+                if ($allowedDeviceIds !== null) {
+                    $cpuQ->whereIn('d.device_id', $allowedDeviceIds);
+                }
+                $counts['cpu']['eligible'] = (int) $cpuQ->distinct()->count('pr.device_id');
+            }
+        } catch (Throwable) {
+            // Non-fatal
+        }
+
+        return self::summarizeCoverage($counts);
     }
 
     /**

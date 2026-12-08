@@ -177,10 +177,9 @@ final class IncidentsController extends Controller
         if ($existing === null) {
             abort(404, 'Investigation not found.');
         }
-        $allowedLocs = AccessGuard::authorizedLocationIds($user);
-        $locId = (int) ($existing['location_id'] ?? 0);
-        if ($allowedLocs !== null && $locId > 0 && ! in_array($locId, $allowedLocs, true)) {
-            abort(403, 'Access denied for this site.');
+        $scope = AccessGuard::scopeFor($user);
+        if (! AiInvestigationBridgeService::canScopeAccessInvestigation($scope, $existing)) {
+            abort(403, 'Access denied for this investigation (device/site scope).');
         }
 
         $reviewStatus = trim((string) $request->input('review_status', AiInvestigationBridgeService::REVIEW_NO_ACTION));

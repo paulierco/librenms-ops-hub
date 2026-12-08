@@ -61,8 +61,29 @@ final class LanPathExplorerService
             ];
         }
 
-        $src = $this->resolveEndpoint($srcQ, $allowedLocationIds, $allowedDeviceIds, $filters);
-        $dst = $this->resolveEndpoint($dstQ, $allowedLocationIds, $allowedDeviceIds, $filters);
+        $srcRes = $this->resolveEndpointCandidates($srcQ, $allowedLocationIds, $allowedDeviceIds, $filters, 'src');
+        $dstRes = $this->resolveEndpointCandidates($dstQ, $allowedLocationIds, $allowedDeviceIds, $filters, 'dst');
+
+        if ($srcRes['ambiguous'] || $dstRes['ambiguous']) {
+            return [
+                'ok' => false,
+                'needs_disambiguation' => true,
+                'error' => 'Multiple credible endpoints matched your query. Select the exact source/destination endpoint below.',
+                'source_query' => $srcQ,
+                'dest_query' => $dstQ,
+                'source' => $srcRes['selected'],
+                'destination' => $dstRes['selected'],
+                'source_candidates' => $srcRes['candidates'],
+                'destination_candidates' => $dstRes['candidates'],
+                'verification' => 'ambiguous',
+                'verification_label' => 'Endpoint disambiguation required',
+                'hops' => [],
+                'bottlenecks' => [],
+            ];
+        }
+
+        $src = $srcRes['selected'];
+        $dst = $dstRes['selected'];
 
         if ($src === null || $dst === null) {
             $missing = [];
@@ -75,6 +96,7 @@ final class LanPathExplorerService
 
             return [
                 'ok' => false,
+                'needs_disambiguation' => false,
                 'error' => implode(' and ', $missing).' could not be resolved in LibreNMS ARP/FDB/NAC/Devices within your permitted scope.',
                 'source_query' => $srcQ,
                 'dest_query' => $dstQ,
@@ -100,14 +122,17 @@ final class LanPathExplorerService
         ])));
 
         $links = $this->loadCandidateLinks($graphLocIds, $allowedDeviceIds);
-        $fdbDevs = $this->loadFdbPortsForMacs(
-            array_values(array_filter([$src['mac_norm'] ?? null, $dst['mac_norm'] ?? null])),
+        // Preserve MAC identity! Forward path src -> dst validates destination MAC FDB egress, not merged src+dst FDB.
+        $dstMacNorm = $dst['mac_norm'] ?? null;
+        $fdbByMac = $this->loadFdbPortsByMac(
+            array_values(array_filter([$dstMacNorm])),
             $allowedDeviceIds,
         );
+        $dstFdbDevs = ($dstMacNorm !== null && isset($fdbByMac[$dstMacNorm])) ? $fdbByMac[$dstMacNorm] : [];
         $linkPortIds = array_values(array_unique(array_filter(array_map(static fn (array $l): int => (int) ($l['local_port_id'] ?? 0), $links))));
         $stpByPort = $this->loadStpStates($linkPortIds);
 
-        $pathResult = self::computeShortestPath($srcDevId, $dstDevId, $links, $fdbDevs, $stpByPort);
+        $pathResult = self::computeShortestPath($srcDevId, $dstDevId, $links, $dstFdbDevs, $stpByPort);
 
         // Collect all involved device IDs & port IDs along the path for deep telemetry enrichment
         $pathDeviceIds = array_values(array_unique(array_merge([$srcDevId, $dstDevId], $pathResult['device_ids'])));
@@ -205,7 +230,33 @@ final class LanPathExplorerService
             }
         }
 
-        // Dijkstra-style shortest path preferring forwarding (non-STP-blocked) and FDB-confirmed edges
+        // Pass 1: Strict forwarding search — EXCLUDE STP-blocked links completely.
+        // Pass 2 (only if no unblocked path exists): Allow blocked links so we can report the blocked physical path explicitly.
+        $res = self::runPathDijkstra($srcDeviceId, $dstDeviceId, $adj, $fdbPortsByDevice, $stpStateByPort, false);
+        if (! $res['found']) {
+            $blockedRes = self::runPathDijkstra($srcDeviceId, $dstDeviceId, $adj, $fdbPortsByDevice, $stpStateByPort, true);
+            if ($blockedRes['found']) {
+                return $blockedRes;
+            }
+        }
+
+        return $res;
+    }
+
+    /**
+     * @param array<int, array<int, array{ports:array<int, int>, remote_ports:array<int, int>}>> $adj
+     * @param array<int, array<int, int>> $fdbPortsByDevice
+     * @param array<int, string> $stpStateByPort
+     * @return array<string, mixed>
+     */
+    private static function runPathDijkstra(
+        int $srcDeviceId,
+        int $dstDeviceId,
+        array $adj,
+        array $fdbPortsByDevice,
+        array $stpStateByPort,
+        bool $allowBlockedLinks,
+    ): array {
         $dist = [$srcDeviceId => 0];
         $prev = [];
         $visited = [];
@@ -214,7 +265,7 @@ final class LanPathExplorerService
         while ($queue !== []) {
             asort($queue);
             $u = (int) array_key_first($queue);
-            $du = $queue[$u];
+            $du = (int) $queue[$u];
             unset($queue[$u]);
 
             if (isset($visited[$u])) {
@@ -225,7 +276,7 @@ final class LanPathExplorerService
                 break;
             }
             if ($du > 120) {
-                continue; // Max ~12 normal hops
+                continue;
             }
 
             foreach (($adj[$u] ?? []) as $v => $edgeMeta) {
@@ -233,26 +284,34 @@ final class LanPathExplorerService
                     continue;
                 }
                 $ports = array_values($edgeMeta['ports']);
-                $hasForwarding = false;
+                $hasExplicitForwarding = false;
+                $hasNonBlocked = false;
                 $allBlocked = $ports !== [];
                 $fdbMatch = false;
                 $devFdb = $fdbPortsByDevice[$u] ?? [];
 
                 foreach ($ports as $pid) {
-                    $st = strtolower($stpStateByPort[$pid] ?? 'forwarding');
-                    if (in_array($st, ['blocking', 'discarding', 'disabled', 'broken'], true)) {
-                        // Blocked
-                    } else {
-                        $hasForwarding = true;
+                    // Missing STP data is 'unknown', NEVER assumed 'forwarding'!
+                    $st = strtolower((string) ($stpStateByPort[$pid] ?? 'unknown'));
+                    $isBlocked = in_array($st, ['blocking', 'discarding', 'disabled', 'broken'], true);
+                    if (! $isBlocked) {
+                        $hasNonBlocked = true;
                         $allBlocked = false;
-                    }
-                    if (in_array($pid, $devFdb, true)) {
-                        $fdbMatch = true;
+                        if ($st === 'forwarding') {
+                            $hasExplicitForwarding = true;
+                        }
+                        if (in_array($pid, $devFdb, true)) {
+                            $fdbMatch = true;
+                        }
                     }
                 }
 
-                // Weight: 10 per normal hop, -2 if FDB confirmed, +50 penalty if all links STP-blocked
-                $cost = 10 + ($allBlocked ? 50 : 0) - ($fdbMatch ? 2 : 0);
+                $edgeBlocked = $allBlocked && ! $hasNonBlocked;
+                if ($edgeBlocked && ! $allowBlockedLinks) {
+                    continue; // Strictly exclude STP-blocked links from usable forwarding paths
+                }
+
+                $cost = 10 + ($edgeBlocked ? 50 : 0) - ($fdbMatch ? 2 : 0) - ($hasExplicitForwarding ? 1 : 0);
                 $alt = $du + $cost;
                 if (! isset($dist[$v]) || $alt < $dist[$v]) {
                     $dist[$v] = $alt;
@@ -261,7 +320,8 @@ final class LanPathExplorerService
                         'ports' => $ports,
                         'remote_ports' => array_values($edgeMeta['remote_ports']),
                         'fdb_confirmed' => $fdbMatch,
-                        'stp_blocked' => $allBlocked && ! $hasForwarding,
+                        'stp_confirmed_forwarding' => $hasExplicitForwarding,
+                        'stp_blocked' => $edgeBlocked,
                     ];
                     $queue[$v] = $alt;
                 }
@@ -273,18 +333,23 @@ final class LanPathExplorerService
                 'found' => false,
                 'same_device' => false,
                 'fdb_validated' => false,
+                'stp_validated' => false,
+                'any_fdb_confirmed' => false,
+                'any_stp_blocked' => false,
                 'device_ids' => [$srcDeviceId, $dstDeviceId],
                 'port_ids' => [],
                 'segments' => [],
             ];
         }
 
-        // Reconstruct path src -> dst
         $segments = [];
         $deviceIds = [];
         $portIds = [];
         $cur = $dstDeviceId;
         $allFdbConfirmed = true;
+        $allStpConfirmed = true;
+        $anyFdbConfirmed = false;
+        $anyStpBlocked = false;
 
         while ($cur !== $srcDeviceId && isset($prev[$cur])) {
             $step = $prev[$cur];
@@ -296,6 +361,14 @@ final class LanPathExplorerService
 
             if (! $step['fdb_confirmed']) {
                 $allFdbConfirmed = false;
+            } else {
+                $anyFdbConfirmed = true;
+            }
+            if (! $step['stp_confirmed_forwarding']) {
+                $allStpConfirmed = false;
+            }
+            if (! empty($step['stp_blocked'])) {
+                $anyStpBlocked = true;
             }
 
             array_unshift($segments, [
@@ -305,6 +378,7 @@ final class LanPathExplorerService
                 'ingress_port_id' => $remotePort,
                 'parallel_ports' => $pList,
                 'fdb_confirmed' => (bool) $step['fdb_confirmed'],
+                'stp_confirmed_forwarding' => (bool) $step['stp_confirmed_forwarding'],
                 'stp_blocked' => (bool) $step['stp_blocked'],
             ]);
             array_unshift($deviceIds, $cur);
@@ -321,7 +395,10 @@ final class LanPathExplorerService
         return [
             'found' => true,
             'same_device' => false,
-            'fdb_validated' => $allFdbConfirmed && $segments !== [],
+            'fdb_validated' => $allFdbConfirmed && $segments !== [] && ! $anyStpBlocked,
+            'stp_validated' => $allStpConfirmed && $segments !== [] && ! $anyStpBlocked,
+            'any_fdb_confirmed' => $anyFdbConfirmed,
+            'any_stp_blocked' => $anyStpBlocked,
             'device_ids' => array_values(array_unique($deviceIds)),
             'port_ids' => array_values(array_unique(array_filter($portIds))),
             'segments' => $segments,
@@ -483,6 +560,30 @@ final class LanPathExplorerService
             ];
         }
 
+        // Detect any forwarding-blocking condition along the path (STP blocked, port down, VLAN missing)
+        $hasForwardingBlocker = ! empty($pathResult['any_stp_blocked']);
+        foreach ($hops as $h) {
+            if (($h['status'] ?? '') === 'critical') {
+                $hasForwardingBlocker = true;
+                break;
+            }
+        }
+        foreach ($bottlenecks as $bn) {
+            $tLower = strtolower((string) ($bn['title'] ?? ''));
+            if (str_contains($tLower, 'stp') || str_contains($tLower, 'down') || str_contains($tLower, 'vlan')) {
+                $hasForwardingBlocker = true;
+                break;
+            }
+        }
+
+        $srcPortId = (int) ($source['port_id'] ?? 0);
+        $dstPortId = (int) ($destination['port_id'] ?? 0);
+        $srcPortUp = $srcPortId === 0 || strtolower((string) ($portInfo[$srcPortId]['ifOperStatus'] ?? 'up')) === 'up';
+        $dstPortUp = $dstPortId === 0 || strtolower((string) ($portInfo[$dstPortId]['ifOperStatus'] ?? 'up')) === 'up';
+        $sameSwitchStpOk = ($srcPortId > 0 && strtolower((string) ($stpByPort[$srcPortId] ?? '')) === 'forwarding')
+            && ($dstPortId > 0 && strtolower((string) ($stpByPort[$dstPortId] ?? '')) === 'forwarding');
+        $sameSwitchVlanOk = $srcVlan !== null && $dstVlan !== null && $srcVlan === $dstVlan;
+
         if (empty($pathResult['found'])) {
             $verification = 'no_path_found';
             $verificationLabel = 'No continuous LLDP/CDP path found between switches';
@@ -493,15 +594,27 @@ final class LanPathExplorerService
             ];
         } elseif ($crossVlan) {
             $verification = 'cross_vlan_l3';
-            $verificationLabel = 'Inferred physical path · Cross-VLAN L3 boundary';
-        } elseif (! empty($pathResult['fdb_validated']) || ! empty($pathResult['same_device'])) {
+            $verificationLabel = 'Layer 3 routed boundary (cross-VLAN — end-to-end L2 trace stops at SVI/router)';
+        } elseif ($hasForwardingBlocker || ! $srcPortUp || ! $dstPortUp) {
+            $verification = 'blocked_inconsistent';
+            $verificationLabel = 'Blocked / inconsistent forwarding path (STP, VLAN, or operational interface state prevents forwarding)';
+        } elseif (! empty($pathResult['same_device'])) {
+            if ($sameSwitchVlanOk && $sameSwitchStpOk && ! empty($destination['mac'])) {
+                $verification = 'validated_l2';
+                $verificationLabel = 'Validated local L2 path (same switch · MAC, VLAN & STP forwarding confirmed)';
+            } else {
+                $verification = 'partially_validated';
+                $verificationLabel = 'Partially validated local L2 path (same switch — STP or VLAN telemetry incomplete)';
+            }
+        } elseif (! empty($pathResult['fdb_validated']) && ! empty($pathResult['stp_validated']) && ! empty($destination['mac'])) {
             $verification = 'validated_l2';
-            $verificationLabel = ! empty($pathResult['same_device'])
-                ? 'Validated local L2 path (same switch)'
-                : 'Validated L2 forwarding path (FDB + LLDP + STP)';
+            $verificationLabel = 'Validated L2 forwarding path (Destination MAC FDB + VLAN + STP forwarding + operational links confirmed)';
+        } elseif (! empty($pathResult['any_fdb_confirmed']) || ! empty($pathResult['stp_validated'])) {
+            $verification = 'partially_validated';
+            $verificationLabel = 'Partially validated L2 path (partial FDB/STP evidence; not all transit hops confirmed)';
         } else {
             $verification = 'inferred_lldp';
-            $verificationLabel = 'Inferred LLDP/CDP topology path (FDB not observed on all intermediate hops)';
+            $verificationLabel = 'Inferred LLDP/CDP topology path (topology only — FDB & STP forwarding not confirmed)';
         }
 
         return [
@@ -692,17 +805,91 @@ final class LanPathExplorerService
         ];
     }
 
-    /** @param array<int, int>|null $allowedLocs @param array<int, int>|null $allowedDevs @param array<string, mixed> $filters @return array<string, mixed>|null */
-    private function resolveEndpoint(string $query, ?array $allowedLocs, ?array $allowedDevs, array $filters): ?array
+    /**
+     * Pure endpoint disambiguator (unit-testable, 4.2).
+     * Never silently picks `$candidates[0]` when multiple credible endpoints match across
+     * different sites, VRFs, or MAC addresses (e.g. overlapping industrial OT IPs).
+     *
+     * @param array<int, array<string, mixed>> $candidates
+     * @return array{ambiguous:bool, selected:?array<string, mixed>, candidates:array<int, array<string, mixed>>}
+     */
+    public static function disambiguateCandidates(
+        array $candidates,
+        ?int $selectedDeviceId = null,
+        ?int $selectedPortId = null,
+        ?string $selectedMac = null,
+    ): array {
+        if ($candidates === []) {
+            return ['ambiguous' => false, 'selected' => null, 'candidates' => []];
+        }
+
+        if ($selectedDeviceId !== null && $selectedDeviceId > 0) {
+            $normSelMac = $selectedMac !== null ? EndpointFinderService::normalizeMac($selectedMac) : null;
+            foreach ($candidates as $c) {
+                $devOk = (int) ($c['device_id'] ?? 0) === $selectedDeviceId;
+                $portOk = $selectedPortId === null || $selectedPortId <= 0 || (int) ($c['port_id'] ?? 0) === $selectedPortId;
+                $macOk = $normSelMac === null || EndpointFinderService::normalizeMac((string) ($c['mac'] ?? '')) === $normSelMac;
+                if ($devOk && $portOk && $macOk) {
+                    return ['ambiguous' => false, 'selected' => $c, 'candidates' => [$c]];
+                }
+            }
+        }
+
+        $distinct = [];
+        foreach ($candidates as $c) {
+            $locId = (int) ($c['location_id'] ?? 0);
+            $vrf = strtolower(trim((string) ($c['vrf'] ?? '')));
+            $mac = EndpointFinderService::normalizeMac((string) ($c['mac'] ?? '')) ?? '';
+            $key = $locId.'|'.$vrf.'|'.$mac;
+            if (! isset($distinct[$key])) {
+                $distinct[$key] = $c;
+            }
+        }
+
+        $uniqueList = array_values($distinct);
+        if (count($uniqueList) > 1) {
+            return [
+                'ambiguous' => true,
+                'selected' => null,
+                'candidates' => array_slice($uniqueList, 0, 12),
+            ];
+        }
+
+        return [
+            'ambiguous' => false,
+            'selected' => $uniqueList[0],
+            'candidates' => $uniqueList,
+        ];
+    }
+
+    /**
+     * @param array<int, int>|null $allowedLocs
+     * @param array<int, int>|null $allowedDevs
+     * @param array<string, mixed> $filters
+     * @return array{ambiguous:bool, selected:?array<string, mixed>, candidates:array<int, array<string, mixed>>}
+     */
+    private function resolveEndpointCandidates(string $query, ?array $allowedLocs, ?array $allowedDevs, array $filters, string $rolePrefix): array
     {
         $ep = $this->endpointFinder->find($query, $allowedLocs, $allowedDevs, $filters);
-        if (! empty($ep['results'][0])) {
-            $best = $ep['results'][0];
-            $best['query'] = $query;
-            $best['mac_norm'] = EndpointFinderService::normalizeMac((string) ($best['mac'] ?? ''));
-            $best['label'] = trim((string) (($best['ip'] ?? '') ?: ($best['mac'] ?? '') ?: $query));
+        $rawResults = (array) ($ep['results'] ?? []);
 
-            return $best;
+        if ($rawResults !== []) {
+            $enriched = [];
+            foreach ($rawResults as $r) {
+                $r['query'] = $query;
+                $r['mac_norm'] = EndpointFinderService::normalizeMac((string) ($r['mac'] ?? ''));
+                $r['label'] = trim((string) (($r['ip'] ?? '') ?: ($r['mac'] ?? '') ?: $query));
+                $enriched[] = $r;
+            }
+
+            $selDev = isset($filters[$rolePrefix.'_device_id']) && is_numeric($filters[$rolePrefix.'_device_id'])
+                ? (int) $filters[$rolePrefix.'_device_id'] : null;
+            $selPort = isset($filters[$rolePrefix.'_port_id']) && is_numeric($filters[$rolePrefix.'_port_id'])
+                ? (int) $filters[$rolePrefix.'_port_id'] : null;
+            $selMac = isset($filters[$rolePrefix.'_mac']) && is_string($filters[$rolePrefix.'_mac']) && trim($filters[$rolePrefix.'_mac']) !== ''
+                ? trim($filters[$rolePrefix.'_mac']) : null;
+
+            return self::disambiguateCandidates($enriched, $selDev, $selPort, $selMac);
         }
 
         // Fallback: resolve directly as a LibreNMS device hostname or IP
@@ -727,7 +914,7 @@ final class LanPathExplorerService
             }
             $dev = $dq->first(['d.device_id', 'd.hostname', 'd.ip', 'd.location_id', 'l.location as site_name', 'd.status']);
             if ($dev !== null) {
-                return [
+                $sel = [
                     'query' => $query,
                     'label' => (string) $dev->hostname,
                     'ip' => (string) ($dev->ip ?? $dev->hostname),
@@ -746,12 +933,14 @@ final class LanPathExplorerService
                     'nac_user' => null,
                     'port_status' => ((int) ($dev->status ?? 0)) === 1 ? 'Up' : 'Down',
                 ];
+
+                return ['ambiguous' => false, 'selected' => $sel, 'candidates' => [$sel]];
             }
         } catch (Throwable) {
             // Non-fatal
         }
 
-        return null;
+        return ['ambiguous' => false, 'selected' => null, 'candidates' => []];
     }
 
     /** @param array<int, int> $locIds @param array<int, int>|null $allowedDevs @return array<int, array<string, mixed>> */
@@ -787,8 +976,15 @@ final class LanPathExplorerService
         }
     }
 
-    /** @param array<int, string> $macNorms @param array<int, int>|null $allowedDevs @return array<int, array<int, int>> */
-    private function loadFdbPortsForMacs(array $macNorms, ?array $allowedDevs): array
+    /**
+     * Load FDB egress ports keyed by normalized MAC address so source and destination MACs
+     * are NEVER mixed together (4.1).
+     *
+     * @param array<int, string> $macNorms
+     * @param array<int, int>|null $allowedDevs
+     * @return array<string, array<int, array<int, int>>> [mac_norm => [device_id => [port_id, ...]]]
+     */
+    private function loadFdbPortsByMac(array $macNorms, ?array $allowedDevs): array
     {
         if ($macNorms === [] || ! Schema::hasTable('ports_fdb')) {
             return [];
@@ -800,11 +996,15 @@ final class LanPathExplorerService
             }
             $q = DB::table('ports_fdb')->whereIn('mac_address', array_values(array_unique($variants)));
             if ($allowedDevs !== null) {
-                $q->whereIn('device_id', $allowedDevs);
+                $q->whereIn('device_id', $allowedDevs === [] ? [-1] : $allowedDevs);
             }
             $out = [];
-            foreach ($q->limit(500)->get(['device_id', 'port_id']) as $r) {
-                $out[(int) $r->device_id][] = (int) $r->port_id;
+            foreach ($q->limit(500)->get(['mac_address', 'device_id', 'port_id']) as $r) {
+                $norm = EndpointFinderService::normalizeMac((string) ($r->mac_address ?? ''));
+                if ($norm === null) {
+                    continue;
+                }
+                $out[$norm][(int) $r->device_id][] = (int) $r->port_id;
             }
 
             return $out;

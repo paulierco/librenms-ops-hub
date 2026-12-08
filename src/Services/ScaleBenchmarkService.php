@@ -32,13 +32,13 @@ final class ScaleBenchmarkService
             $activeAlerts = ($s % 15 === 0) ? 3 : 0;
             $critAlerts = ($s % 60 === 0) ? 1 : 0;
             $scored = SiteHealthScorer::evaluate([
-                'monitored_devices' => $devsPerSite,
+                'devices_monitored' => $devsPerSite,
                 'core_total' => 2,
                 'core_down' => $coreDown,
                 'access_total' => max(1, $devsPerSite - 2),
                 'access_down' => $down,
-                'active_alerts' => $activeAlerts,
-                'critical_alerts' => $critAlerts,
+                'alerts_active' => $activeAlerts,
+                'alerts_critical' => $critAlerts,
                 'wan_total' => 2,
                 'wan_degraded' => ($s % 40 === 0) ? 1 : 0,
                 'wan_down' => 0,
@@ -46,6 +46,9 @@ final class ScaleBenchmarkService
                 'compliance_pct' => 96.0,
                 'stale_devices' => 0,
             ]);
+            if ($scored['score'] === null) {
+                throw new \RuntimeException("Scale benchmark invariant failed: SiteHealthScorer returned null score for site {$s}.");
+            }
             $sites[] = [
                 'location_id' => $s,
                 'location_name' => $regions[$s % 3].' - '.$countries[$s % 6].' Plant '.$s,

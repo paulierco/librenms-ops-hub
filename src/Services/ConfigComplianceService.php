@@ -25,6 +25,34 @@ use Throwable;
  */
 final class ConfigComplianceService
 {
+    public const STATE_COMPLIANT = 'compliant';
+    public const STATE_NON_COMPLIANT = 'non_compliant';
+    public const STATE_NOT_APPLICABLE = 'not_applicable';
+    public const STATE_UNKNOWN = 'unknown';
+
+    /**
+     * Explicit 4-state compliance classifier (4.11): never coerces null/missing data into non-compliant.
+     *
+     * @param array<string, mixed> $row
+     */
+    public static function classifyComplianceState(array $row): string
+    {
+        if (array_key_exists('compliance', $row)) {
+            if ($row['compliance'] === true || $row['compliance'] === 1 || $row['compliance'] === 'true') {
+                return self::STATE_COMPLIANT;
+            }
+            if ($row['compliance'] === false || $row['compliance'] === 0 || $row['compliance'] === 'false') {
+                return self::STATE_NON_COMPLIANT;
+            }
+        }
+        $rawStatus = strtolower(trim((string) ($row['status'] ?? $row['state'] ?? '')));
+        if ($rawStatus === 'not_applicable' || $rawStatus === 'n/a' || ! empty($row['not_applicable'])) {
+            return self::STATE_NOT_APPLICABLE;
+        }
+
+        return self::STATE_UNKNOWN;
+    }
+
     /** Canonical policy catalog surfaced in the Compliance view. */
     public const POLICY_CATALOG = [
         'ntp' => ['label' => 'NTP servers configured', 'keywords' => ['ntp', 'clock', 'time']],
@@ -160,7 +188,8 @@ final class ConfigComplianceService
 
                 $featureRaw = (string) ($row['rule']['feature']['name'] ?? $row['rule']['name'] ?? $row['rule']['display'] ?? 'Policy');
                 $ruleName = (string) ($row['rule']['name'] ?? $featureRaw);
-                $isCompliant = (bool) ($row['compliance'] ?? false);
+                $state = self::classifyComplianceState($row);
+                $isCompliant = $state === self::STATE_COMPLIANT;
                 $missing = trim((string) ($row['missing'] ?? ''));
                 $extra = trim((string) ($row['extra'] ?? ''));
 
@@ -175,16 +204,24 @@ final class ConfigComplianceService
                         'total' => 0,
                         'compliant' => 0,
                         'non_compliant' => 0,
+                        'not_applicable' => 0,
+                        'unknown' => 0,
                         'pct' => 100.0,
                     ];
                 }
-                $policies[$policyKey]['total']++;
-                $totalChecks++;
-                if ($isCompliant) {
+                if ($state === self::STATE_COMPLIANT) {
+                    $policies[$policyKey]['total']++;
                     $policies[$policyKey]['compliant']++;
+                    $totalChecks++;
                     $compliantChecks++;
-                } else {
+                } elseif ($state === self::STATE_NON_COMPLIANT) {
+                    $policies[$policyKey]['total']++;
                     $policies[$policyKey]['non_compliant']++;
+                    $totalChecks++;
+                } elseif ($state === self::STATE_NOT_APPLICABLE) {
+                    $policies[$policyKey]['not_applicable']++;
+                } else {
+                    $policies[$policyKey]['unknown']++;
                 }
 
                 $dKey = $did > 0 ? 'id:'.$did : 'name:'.$devName;
@@ -245,12 +282,16 @@ final class ConfigComplianceService
                 'golden_config_installed' => true,
                 'nautobot_ui_url' => $gcBaseUrl !== '' ? $gcBaseUrl.'/plugins/golden-config/config-compliance/overview/' : '',
                 'oxidized_configured' => $oxConfigured,
-                'error' => null,
+                'is_incomplete' => ! empty($gcFetch['is_incomplete']),
+                'pages_fetched' => (int) ($gcFetch['pages_fetched'] ?? 1),
+                'error' => $gcFetch['error'] ?? null,
                 'summary' => [
                     'compliance_pct' => $totalChecks > 0 ? round(($compliantChecks / $totalChecks) * 100, 1) : 100.0,
                     'total_rules_checked' => $totalChecks,
                     'compliant_rules' => $compliantChecks,
                     'non_compliant_rules' => $totalChecks - $compliantChecks,
+                    'not_applicable_rules' => array_sum(array_column($policies, 'not_applicable')),
+                    'unknown_rules' => array_sum(array_column($policies, 'unknown')),
                     'devices_evaluated' => count($deviceStates),
                     'devices_compliant' => $devicesCompliant,
                     'devices_non_compliant' => count($nonCompliantList),
@@ -529,13 +570,16 @@ final class ConfigComplianceService
         $error = null;
         $nextUrl = rtrim($cfg['url'], '/').'/api/plugins/golden-config/config-compliance/?depth=1&limit=250';
         $pages = 0;
+        $maxPages = 100; // Up to 25,000 compliance records (4.11)
+        $maxRecords = 25000;
 
-        while ($nextUrl !== '' && $pages < 10 && count($items) < 2500) {
+        while ($nextUrl !== '' && $pages < $maxPages && count($items) < $maxRecords) {
             $pages++;
             $res = $this->httpGetJson($nextUrl, $cfg['token'], $cfg['verify_ssl']);
             if ($res['status'] === 404 || $res['status'] === 405) {
                 $installed = false;
                 $error = null;
+                $nextUrl = '';
                 break;
             }
             if ($res['status'] < 200 || $res['status'] >= 300 || ! is_array($res['json'])) {
@@ -552,8 +596,10 @@ final class ConfigComplianceService
                     }
                 }
             }
-            $nextUrl = is_string($res['json']['next'] ?? null) ? $res['json']['next'] : '';
+            $nextUrl = is_string($res['json']['next'] ?? null) ? trim($res['json']['next']) : '';
         }
+
+        $isIncomplete = $nextUrl !== '' || $error !== null;
 
         $payload = [
             'configured' => true,
@@ -561,6 +607,8 @@ final class ConfigComplianceService
             'base_url' => rtrim($cfg['url'], '/'),
             'error' => $error,
             'items' => $items,
+            'pages_fetched' => $pages,
+            'is_incomplete' => $isIncomplete,
         ];
 
         try {

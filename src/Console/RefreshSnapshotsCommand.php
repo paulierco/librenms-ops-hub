@@ -6,6 +6,7 @@ namespace LibreNMS\Plugins\OpsHub\Console;
 
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Cache;
+use LibreNMS\Plugins\OpsHub\Services\IncidentHandoverService;
 use LibreNMS\Plugins\OpsHub\Services\IntegrationHealthService;
 use LibreNMS\Plugins\OpsHub\Services\LanOperationsService;
 use LibreNMS\Plugins\OpsHub\Services\ProactiveLanHealthService;
@@ -32,6 +33,7 @@ final class RefreshSnapshotsCommand extends Command
         SnapshotStore $store,
         ProactiveLanHealthService $proactive,
         LanOperationsService $lan,
+        IncidentHandoverService $incidents,
     ): int {
         $onlySites = (bool) $this->option('sites');
         $onlyHealth = (bool) $this->option('health');
@@ -57,14 +59,16 @@ final class RefreshSnapshotsCommand extends Command
             if ($runSites) {
                 $res = $sites->refreshAllSiteSnapshots();
                 $sampleRes = $proactive->captureDailySamples();
+                // 4.4 & 4.5: Canonical incident correlation, persistence & safe recovery reconciliation in background
+                $incRes = $incidents->syncCanonicalIncidentsInBackground(10, ($res['sites_refreshed'] ?? 0) > 0);
                 // Pre-warm global LAN operational health cache in the background (avoids request-time full-network scans)
                 $lan->getLanHealth(null, true);
                 $store->recordJobHeartbeat(
                     'ops-hub:refresh-sites',
                     'ok',
-                    "{$res['sites_refreshed']} sites in {$res['duration_ms']}ms · {$sampleRes['samples_written']} proactive samples"
+                    "{$res['sites_refreshed']} sites in {$res['duration_ms']}ms · {$incRes['synced']} incidents ({$incRes['auto_resolved']} auto-resolved) · {$sampleRes['samples_written']} proactive samples"
                 );
-                $this->info("Refreshed {$res['sites_refreshed']} site snapshot(s) in {$res['duration_ms']} ms ({$sampleRes['samples_written']} proactive samples + LAN cache warmed).");
+                $this->info("Refreshed {$res['sites_refreshed']} site snapshot(s) in {$res['duration_ms']} ms ({$incRes['synced']} incidents synced, {$incRes['moved_to_recovery']} entering recovery, {$incRes['auto_resolved']} auto-resolved, {$sampleRes['samples_written']} proactive samples + LAN cache warmed).");
             }
 
             if ($runHealth) {

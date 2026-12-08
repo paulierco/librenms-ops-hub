@@ -79,8 +79,9 @@ final class SiteController extends Controller
             abort(404, 'Site not found or access denied.');
         }
 
-        $allowedLocs = AccessGuard::authorizedLocationIds($user);
-        $allowedDeviceIds = AccessGuard::authorizedDeviceIds($user);
+        $scope = AccessGuard::scopeFor($user);
+        $allowedLocs = $scope->locationIds;
+        $allowedDeviceIds = $scope->deviceIds;
         $topoStart = microtime(true);
         $lldpGraph = $lldpService->buildForSite($site['devices'] ?? [], $allowedDeviceIds);
         PerformanceMonitorService::record(
@@ -95,11 +96,11 @@ final class SiteController extends Controller
         $curatedDevices = $primaryMapId > 0 ? $lldpService->getCustomMapDevices($primaryMapId) : [];
         $topologyDrift = SiteLldpTopologyService::computeTopologyDrift($curatedDevices, $lldpGraph['nodes'] ?? []);
 
-        // Site-scoped LAN health, Redundancy, Proactive trends & persisted AI investigations
-        $siteLanHealth = $lanService->getLanHealth([$locationId]);
+        // Site-scoped LAN health, Redundancy, Proactive trends & persisted AI investigations (strictly device-scoped!)
+        $siteLanHealth = $lanService->getLanHealth([$locationId], false, $allowedDeviceIds);
         $siteRedundancy = $redundancyService->getDashboard($allowedLocs, $allowedDeviceIds, $locationId);
         $siteProactive = $proactiveService->getProactiveHealth($allowedLocs, $allowedDeviceIds, $locationId, 7);
-        $siteInvestigations = $aiBridge->getLatestForSite($locationId, 3);
+        $siteInvestigations = $aiBridge->getLatestForSite($locationId, 3, $scope);
 
         PerformanceMonitorService::record(
             'site_360_initial',

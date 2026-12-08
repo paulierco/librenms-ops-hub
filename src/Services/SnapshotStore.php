@@ -312,13 +312,51 @@ final class SnapshotStore
     }
 
     /**
-     * Deterministic scheduled rollup & bounded-chunk cleanup:
-     *  - Keeps raw 5-minute history for 48 hours (instead of 5.18M 30-day raw rows)
-     *  - Maintains hourly rollups for 30 days
-     *  - Maintains daily rollups for 365 days
-     *  - Prunes query metrics older than 14 days
+     * Pure safety guard verifying raw history may be pruned ONLY when rollups succeeded
+     * and destination aggregates exist for the window being pruned (4.6 & 4.7).
+     */
+    public static function canSafelyPruneRawHistory(bool $rollupSucceeded, int $rawRowsToPrune, int $verifiedRollupBuckets): bool
+    {
+        if (! $rollupSucceeded) {
+            return false;
+        }
+        if ($rawRowsToPrune <= 0) {
+            return true;
+        }
+
+        return $verifiedRollupBuckets > 0;
+    }
+
+    /**
+     * Pure helper returning the exclusive upper bound for completed buckets only (4.7).
+     * Never aggregates or prunes the currently in-progress hour or UTC day.
+     */
+    public static function completedBucketBoundary(string $granularity, ?int $nowTs = null): string
+    {
+        $ts = $nowTs ?? time();
+
+        return $granularity === 'daily'
+            ? gmdate('Y-m-d 00:00:00', $ts)
+            : gmdate('Y-m-d H:00:00', $ts);
+    }
+
+    /**
+     * Deterministic SQL-based scheduled rollup & verify-before-prune cleanup (4.6 & 4.7):
+     *  - Aggregates COMPLETED buckets only directly inside SQL (`GROUP BY`) using durable watermarks
+     *  - Verifies destination rollup aggregates exist before pruning raw rows
+     *  - NEVER deletes raw rows if rollup aggregation fails or throws
+     *  - Keeps raw 5-minute history for 48 hours, hourly rollups for 30 days, daily rollups for 365 days
      *
-     * @return array{hourly_upserted:int, daily_upserted:int, raw_pruned:int, hourly_pruned:int, daily_pruned:int, metrics_pruned:int}
+     * @return array{
+     *   hourly_upserted:int,
+     *   daily_upserted:int,
+     *   raw_pruned:int,
+     *   hourly_pruned:int,
+     *   daily_pruned:int,
+     *   metrics_pruned:int,
+     *   rollup_succeeded:bool,
+     *   raw_prune_skipped_reason:string|null
+     * }
      */
     public function rollupAndPruneHistory(
         int $rawRetentionHours = 48,
@@ -332,23 +370,59 @@ final class SnapshotStore
             'hourly_pruned' => 0,
             'daily_pruned' => 0,
             'metrics_pruned' => 0,
+            'rollup_succeeded' => false,
+            'raw_prune_skipped_reason' => null,
         ];
 
         $hasRaw = class_exists(Schema::class) && Schema::hasTable('ops_hub_site_health_history');
         $hasRollups = class_exists(Schema::class) && Schema::hasTable('ops_hub_site_history_rollups');
+        $nowTs = time();
+        $nowSql = gmdate('Y-m-d H:i:s', $nowTs);
+        $completedHourEnd = self::completedBucketBoundary('hourly', $nowTs);
+        $completedDayEnd = self::completedBucketBoundary('daily', $nowTs);
 
-        // 1. Roll up recent raw samples (last 72h) into hourly & daily buckets in SQL
+        // 1. Native SQL GROUP BY rollups for COMPLETED buckets only (bounded memory at 10k devices)
         if ($hasRaw && $hasRollups) {
             try {
-                $sinceRaw = gmdate('Y-m-d H:i:s', time() - (72 * 3600));
-                $rawRows = DB::table('ops_hub_site_health_history')
-                    ->where('recorded_at', '>=', $sinceRaw)
-                    ->get(['location_id', 'health_score', 'devices_down', 'alerts_active', 'recorded_at'])
-                    ->map(static fn ($r): array => (array) $r)
-                    ->all();
+                $driver = (string) DB::connection()->getDriverName();
+                $hourExpr = $driver === 'sqlite'
+                    ? "strftime('%Y-%m-%d %H:00:00', recorded_at)"
+                    : "DATE_FORMAT(recorded_at, '%Y-%m-%d %H:00:00')";
+                $dayExpr = $driver === 'sqlite'
+                    ? "strftime('%Y-%m-%d 00:00:00', recorded_at)"
+                    : "DATE_FORMAT(recorded_at, '%Y-%m-%d 00:00:00')";
 
-                $hourly = self::computeRollups($rawRows, 'hourly');
-                foreach (array_chunk($hourly, 200) as $chunk) {
+                // Durable hourly watermark: resume from last completed hourly bucket (or 72h back on first run)
+                $lastHourly = DB::table('ops_hub_site_history_rollups')
+                    ->where('granularity', 'hourly')
+                    ->max('bucket_start');
+                $hourlySince = is_string($lastHourly) && $lastHourly !== ''
+                    ? $lastHourly
+                    : gmdate('Y-m-d H:00:00', $nowTs - (72 * 3600));
+
+                $hourlyAgg = DB::table('ops_hub_site_health_history')
+                    ->selectRaw("location_id, {$hourExpr} as bucket_start, ROUND(AVG(health_score), 2) as avg_score, MIN(health_score) as min_score, MAX(health_score) as max_score, MAX(devices_down) as max_devices_down, MAX(alerts_active) as max_active_alerts, COUNT(*) as sample_count")
+                    ->where('recorded_at', '>=', $hourlySince)
+                    ->where('recorded_at', '<', $completedHourEnd)
+                    ->groupBy('location_id', DB::raw($hourExpr))
+                    ->get();
+
+                $hourlyPayload = [];
+                foreach ($hourlyAgg as $r) {
+                    $hourlyPayload[] = [
+                        'location_id' => (int) $r->location_id,
+                        'granularity' => 'hourly',
+                        'bucket_start' => (string) $r->bucket_start,
+                        'avg_score' => $r->avg_score !== null ? (float) $r->avg_score : null,
+                        'min_score' => $r->min_score !== null ? (int) $r->min_score : null,
+                        'max_score' => $r->max_score !== null ? (int) $r->max_score : null,
+                        'max_devices_down' => (int) ($r->max_devices_down ?? 0),
+                        'max_active_alerts' => (int) ($r->max_active_alerts ?? 0),
+                        'sample_count' => (int) ($r->sample_count ?? 0),
+                        'updated_at' => $nowSql,
+                    ];
+                }
+                foreach (array_chunk($hourlyPayload, 200) as $chunk) {
                     DB::table('ops_hub_site_history_rollups')->upsert(
                         $chunk,
                         ['location_id', 'granularity', 'bucket_start'],
@@ -357,8 +431,37 @@ final class SnapshotStore
                     $stats['hourly_upserted'] += count($chunk);
                 }
 
-                $daily = self::computeRollups($rawRows, 'daily');
-                foreach (array_chunk($daily, 200) as $chunk) {
+                // Durable daily watermark: aggregate completed UTC days only
+                $lastDaily = DB::table('ops_hub_site_history_rollups')
+                    ->where('granularity', 'daily')
+                    ->max('bucket_start');
+                $dailySince = is_string($lastDaily) && $lastDaily !== ''
+                    ? $lastDaily
+                    : gmdate('Y-m-d 00:00:00', $nowTs - (14 * 86400));
+
+                $dailyAgg = DB::table('ops_hub_site_health_history')
+                    ->selectRaw("location_id, {$dayExpr} as bucket_start, ROUND(AVG(health_score), 2) as avg_score, MIN(health_score) as min_score, MAX(health_score) as max_score, MAX(devices_down) as max_devices_down, MAX(alerts_active) as max_active_alerts, COUNT(*) as sample_count")
+                    ->where('recorded_at', '>=', $dailySince)
+                    ->where('recorded_at', '<', $completedDayEnd)
+                    ->groupBy('location_id', DB::raw($dayExpr))
+                    ->get();
+
+                $dailyPayload = [];
+                foreach ($dailyAgg as $r) {
+                    $dailyPayload[] = [
+                        'location_id' => (int) $r->location_id,
+                        'granularity' => 'daily',
+                        'bucket_start' => (string) $r->bucket_start,
+                        'avg_score' => $r->avg_score !== null ? (float) $r->avg_score : null,
+                        'min_score' => $r->min_score !== null ? (int) $r->min_score : null,
+                        'max_score' => $r->max_score !== null ? (int) $r->max_score : null,
+                        'max_devices_down' => (int) ($r->max_devices_down ?? 0),
+                        'max_active_alerts' => (int) ($r->max_active_alerts ?? 0),
+                        'sample_count' => (int) ($r->sample_count ?? 0),
+                        'updated_at' => $nowSql,
+                    ];
+                }
+                foreach (array_chunk($dailyPayload, 200) as $chunk) {
                     DB::table('ops_hub_site_history_rollups')->upsert(
                         $chunk,
                         ['location_id', 'granularity', 'bucket_start'],
@@ -366,26 +469,54 @@ final class SnapshotStore
                     );
                     $stats['daily_upserted'] += count($chunk);
                 }
+
+                $stats['rollup_succeeded'] = true;
             } catch (Throwable) {
-                // Non-fatal
+                $stats['rollup_succeeded'] = false;
+                $stats['raw_prune_skipped_reason'] = 'rollup_failed';
+            }
+        } elseif (! $hasRollups) {
+            $stats['raw_prune_skipped_reason'] = 'rollups_table_missing';
+        }
+
+        // 2. Verify-before-prune: NEVER delete raw rows unless SQL rollup succeeded and destination buckets exist!
+        if ($hasRaw && $hasRollups) {
+            $rawCutoff = gmdate('Y-m-d H:i:s', $nowTs - (max(24, $rawRetentionHours) * 3600));
+            if ($rawCutoff > $completedHourEnd) {
+                $rawCutoff = $completedHourEnd;
+            }
+            if ($stats['rollup_succeeded']) {
+                try {
+                    $rawToPrune = (int) DB::table('ops_hub_site_health_history')
+                        ->where('recorded_at', '<', $rawCutoff)
+                        ->count();
+                    $verifiedBuckets = $rawToPrune > 0
+                        ? (int) DB::table('ops_hub_site_history_rollups')
+                            ->where('granularity', 'hourly')
+                            ->where('bucket_start', '<', $rawCutoff)
+                            ->count()
+                        : 0;
+
+                    if (self::canSafelyPruneRawHistory(true, $rawToPrune, $verifiedBuckets)) {
+                        $stats['raw_pruned'] = $this->deleteOldRowsChunked('ops_hub_site_health_history', 'recorded_at', $rawCutoff);
+                    } else {
+                        $stats['raw_prune_skipped_reason'] = 'missing_verified_rollups';
+                    }
+                } catch (Throwable) {
+                    $stats['raw_prune_skipped_reason'] = 'verification_query_failed';
+                }
             }
         }
 
-        // 2. Bounded-chunk deterministic deletes (avoids long InnoDB locks)
-        if ($hasRaw) {
-            $rawCutoff = gmdate('Y-m-d H:i:s', time() - (max(24, $rawRetentionHours) * 3600));
-            $stats['raw_pruned'] = $this->deleteOldRowsChunked('ops_hub_site_health_history', 'recorded_at', $rawCutoff);
-        }
-
-        if ($hasRollups) {
+        if ($hasRollups && $stats['rollup_succeeded']) {
             try {
-                $hCutoff = gmdate('Y-m-d H:i:s', time() - (max(7, $hourlyRetentionDays) * 86400));
+                $hCutoff = gmdate('Y-m-d H:i:s', $nowTs - (max(7, $hourlyRetentionDays) * 86400));
                 $stats['hourly_pruned'] = (int) DB::table('ops_hub_site_history_rollups')
                     ->where('granularity', 'hourly')
                     ->where('bucket_start', '<', $hCutoff)
                     ->delete();
 
-                $dCutoff = gmdate('Y-m-d H:i:s', time() - (max(30, $dailyRetentionDays) * 86400));
+                $dCutoff = gmdate('Y-m-d H:i:s', $nowTs - (max(30, $dailyRetentionDays) * 86400));
                 $stats['daily_pruned'] = (int) DB::table('ops_hub_site_history_rollups')
                     ->where('granularity', 'daily')
                     ->where('bucket_start', '<', $dCutoff)
@@ -396,7 +527,7 @@ final class SnapshotStore
         }
 
         if (class_exists(Schema::class) && Schema::hasTable('ops_hub_query_metrics')) {
-            $mCutoff = gmdate('Y-m-d H:i:s', time() - (14 * 86400));
+            $mCutoff = gmdate('Y-m-d H:i:s', $nowTs - (14 * 86400));
             $stats['metrics_pruned'] = $this->deleteOldRowsChunked('ops_hub_query_metrics', 'recorded_at', $mCutoff);
         }
 

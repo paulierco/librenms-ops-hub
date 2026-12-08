@@ -20,6 +20,9 @@ use Throwable;
  */
 final class LanOperationsService
 {
+    /** Active per-request device RBAC filter (set during getLanHealth / getLanModulePage, reset in finally). @var array<int, int>|null */
+    private ?array $activeDeviceScope = null;
+
     public function __construct(
         private readonly OxidizedBackupService $oxidized = new OxidizedBackupService(),
     ) {
@@ -41,9 +44,9 @@ final class LanOperationsService
      *   details: array<string, array<int, array<string, mixed>>>
      * }
      */
-    public function getLanHealth(?array $allowedLocationIds = null, bool $forceRefresh = false): array
+    public function getLanHealth(?array $allowedLocationIds = null, bool $forceRefresh = false, ?array $allowedDeviceIds = null): array
     {
-        if ($allowedLocationIds === []) {
+        if ($allowedLocationIds === [] || $allowedDeviceIds === []) {
             return [
                 'operational_total' => 0,
                 'backup_total' => null,
@@ -56,7 +59,10 @@ final class LanOperationsService
             ];
         }
 
-        $cacheKey = 'ops_hub:lan_health:'.($allowedLocationIds === null ? 'global' : md5(implode(',', array_map('intval', $allowedLocationIds))));
+        // Include BOTH location and device scope in cache key so restricted users NEVER read admin caches (4.3)
+        $locPart = $allowedLocationIds === null ? 'all' : implode(',', array_map('intval', $allowedLocationIds));
+        $devPart = $allowedDeviceIds === null ? 'all' : implode(',', array_map('intval', $allowedDeviceIds));
+        $cacheKey = 'ops_hub:lan_health:'.(($allowedLocationIds === null && $allowedDeviceIds === null) ? 'global' : md5($locPart.'|'.$devPart));
         if (! $forceRefresh && class_exists(Cache::class)) {
             try {
                 $cached = Cache::get($cacheKey);
@@ -69,17 +75,22 @@ final class LanOperationsService
         }
 
         $t0 = microtime(true);
-        $uplinks = $this->queryUplinkDegradation($allowedLocationIds);
-        $nac = $this->queryNacIssues($allowedLocationIds);
-        $flapping = $this->queryFlappingInterfaces($allowedLocationIds);
-        $poe = $this->queryPoeIssues($allowedLocationIds);
-        $optics = $this->queryLowOpticalRx($allowedLocationIds);
-        $stp = $this->queryStpAnomalies($allowedLocationIds);
-        $lacp = $this->queryLacpIssues($allowedLocationIds);
-        $stacks = $this->querySwitchStackIssues($allowedLocationIds);
-        $psu = $this->queryPowerRedundancyIssues($allowedLocationIds);
-        $backups = $this->oxidized->getBackupStatus($allowedLocationIds);
-        $inventory = $this->queryInventoryCompleteness($allowedLocationIds);
+        $this->activeDeviceScope = $allowedDeviceIds;
+        try {
+            $uplinks = $this->queryUplinkDegradation($allowedLocationIds);
+            $nac = $this->queryNacIssues($allowedLocationIds);
+            $flapping = $this->queryFlappingInterfaces($allowedLocationIds);
+            $poe = $this->queryPoeIssues($allowedLocationIds);
+            $optics = $this->queryLowOpticalRx($allowedLocationIds);
+            $stp = $this->queryStpAnomalies($allowedLocationIds);
+            $lacp = $this->queryLacpIssues($allowedLocationIds);
+            $stacks = $this->querySwitchStackIssues($allowedLocationIds);
+            $psu = $this->queryPowerRedundancyIssues($allowedLocationIds);
+            $backups = $this->filterBackupsByDeviceScope($this->oxidized->getBackupStatus($allowedLocationIds), $allowedDeviceIds);
+            $inventory = $this->queryInventoryCompleteness($allowedLocationIds);
+        } finally {
+            $this->activeDeviceScope = null;
+        }
 
         $modules = [
             $this->buildModule('uplinks', 'Uplinks', 'fa-sitemap', $uplinks, false, 'LibreNMS', 'Interfaces with >10 errors/discards per poll or >=85% utilization', ['Check fiber/transceiver DDM & CRC counters', 'Inspect Akvorado top talkers for spikes'], 10),
@@ -166,28 +177,33 @@ final class LanOperationsService
      * @param array<int, int>|null $allowedLocationIds
      * @return array{has_telemetry:bool, total:int, returned:int, has_more:bool, page:int, per_page:int, items:array<int, array<string, mixed>>}
      */
-    public function getLanModulePage(string $module, ?array $allowedLocationIds = null, int $page = 1, int $perPage = 40): array
+    public function getLanModulePage(string $module, ?array $allowedLocationIds = null, int $page = 1, int $perPage = 40, ?array $allowedDeviceIds = null): array
     {
         $p = max(1, $page);
         $pp = max(10, min(200, $perPage));
-        if ($allowedLocationIds === []) {
+        if ($allowedLocationIds === [] || $allowedDeviceIds === []) {
             return self::paginatedResult(false, 0, [], $p, $pp);
         }
 
-        return match ($module) {
-            'uplinks' => $this->queryUplinkDegradation($allowedLocationIds, $p, $pp),
-            'nac' => $this->queryNacIssues($allowedLocationIds, $p, $pp),
-            'flapping' => $this->queryFlappingInterfaces($allowedLocationIds, $p, $pp),
-            'poe' => $this->queryPoeIssues($allowedLocationIds, $p, $pp),
-            'optics' => $this->queryLowOpticalRx($allowedLocationIds, $p, $pp),
-            'stp' => $this->queryStpAnomalies($allowedLocationIds, $p, $pp),
-            'lacp' => $this->queryLacpIssues($allowedLocationIds, $p, $pp),
-            'stacks' => $this->querySwitchStackIssues($allowedLocationIds, $p, $pp),
-            'power' => $this->queryPowerRedundancyIssues($allowedLocationIds, $p, $pp),
-            'backups' => $this->oxidized->getBackupStatus($allowedLocationIds, false, $p, $pp),
-            'inventory' => $this->queryInventoryCompleteness($allowedLocationIds, $p, $pp),
-            default => self::paginatedResult(false, 0, [], $p, $pp),
-        };
+        $this->activeDeviceScope = $allowedDeviceIds;
+        try {
+            return match ($module) {
+                'uplinks' => $this->queryUplinkDegradation($allowedLocationIds, $p, $pp),
+                'nac' => $this->queryNacIssues($allowedLocationIds, $p, $pp),
+                'flapping' => $this->queryFlappingInterfaces($allowedLocationIds, $p, $pp),
+                'poe' => $this->queryPoeIssues($allowedLocationIds, $p, $pp),
+                'optics' => $this->queryLowOpticalRx($allowedLocationIds, $p, $pp),
+                'stp' => $this->queryStpAnomalies($allowedLocationIds, $p, $pp),
+                'lacp' => $this->queryLacpIssues($allowedLocationIds, $p, $pp),
+                'stacks' => $this->querySwitchStackIssues($allowedLocationIds, $p, $pp),
+                'power' => $this->queryPowerRedundancyIssues($allowedLocationIds, $p, $pp),
+                'backups' => $this->filterBackupsByDeviceScope($this->oxidized->getBackupStatus($allowedLocationIds, false, $p, $pp), $allowedDeviceIds),
+                'inventory' => $this->queryInventoryCompleteness($allowedLocationIds, $p, $pp),
+                default => self::paginatedResult(false, 0, [], $p, $pp),
+            };
+        } finally {
+            $this->activeDeviceScope = null;
+        }
     }
 
     /**
@@ -249,8 +265,9 @@ final class LanOperationsService
         int $hours = 24,
         int $limit = 150,
         ?int $beforeId = null,
+        ?array $allowedDeviceIds = null,
     ): array {
-        if ($allowedLocationIds === []) {
+        if ($allowedLocationIds === [] || $allowedDeviceIds === []) {
             return ['raw_count' => 0, 'group_count' => 0, 'groups' => [], 'raw' => [], 'next_before_id' => null, 'has_more' => false];
         }
 
@@ -276,6 +293,9 @@ final class LanOperationsService
                 $q->where('d.location_id', $locationId);
             } elseif ($allowedLocationIds !== null) {
                 $q->whereIn('d.location_id', $allowedLocationIds);
+            }
+            if ($allowedDeviceIds !== null) {
+                $q->whereIn('e.device_id', $allowedDeviceIds);
             }
 
             $rows = $q->get(['e.event_id', 'e.datetime', 'e.type', 'e.message', 'e.username', 'd.device_id', 'd.hostname', 'l.location']);
@@ -543,9 +563,7 @@ final class LanOperationsService
                 ->join('devices as d', 'd.device_id', '=', 'p.device_id')
                 ->where('d.disabled', 0)->where('d.ignore', 0)
                 ->where('p.deleted', 0);
-            if ($locs !== null) {
-                $base->whereIn('d.location_id', $locs);
-            }
+            $this->scopeQuery($base, $locs);
             if (! (clone $base)->exists()) {
                 return self::paginatedResult(false, 0, [], $page, $perPage);
             }
@@ -581,9 +599,7 @@ final class LanOperationsService
             $base = DB::table('ports_nac as n')
                 ->join('devices as d', 'd.device_id', '=', 'n.device_id')
                 ->where('d.disabled', 0);
-            if ($locs !== null) {
-                $base->whereIn('d.location_id', $locs);
-            }
+            $this->scopeQuery($base, $locs);
             if (! (clone $base)->exists()) {
                 return self::paginatedResult(false, 0, [], $page, $perPage);
             }
@@ -620,9 +636,7 @@ final class LanOperationsService
                 ->selectRaw('d.device_id, d.hostname, l.location as site, e.reference as port_id, COUNT(*) as transitions, MAX(e.datetime) as last_seen')
                 ->groupBy('d.device_id', 'd.hostname', 'l.location', 'e.reference')
                 ->havingRaw('COUNT(*) >= 4');
-            if ($locs !== null) {
-                $q->whereIn('d.location_id', $locs);
-            }
+            $this->scopeQuery($q, $locs);
 
             $total = (int) DB::query()->fromSub(clone $q, 'oh_flapping')->count();
             $items = $q->orderByDesc('transitions')->offset(($page - 1) * $perPage)->limit($perPage)
@@ -641,9 +655,7 @@ final class LanOperationsService
             $base = DB::table('sensors as s')
                 ->join('devices as d', 'd.device_id', '=', 's.device_id')
                 ->where('d.disabled', 0)->where('s.sensor_class', 'power')->where('s.sensor_descr', 'like', '%PoE%');
-            if ($locs !== null) {
-                $base->whereIn('d.location_id', $locs);
-            }
+            $this->scopeQuery($base, $locs);
             if (! (clone $base)->exists()) {
                 return self::paginatedResult(false, 0, [], $page, $perPage);
             }
@@ -670,9 +682,7 @@ final class LanOperationsService
             $base = DB::table('sensors as s')
                 ->join('devices as d', 'd.device_id', '=', 's.device_id')
                 ->where('d.disabled', 0)->where('s.sensor_class', 'dbm');
-            if ($locs !== null) {
-                $base->whereIn('d.location_id', $locs);
-            }
+            $this->scopeQuery($base, $locs);
             if (! (clone $base)->exists()) {
                 return self::paginatedResult(false, 0, [], $page, $perPage);
             }
@@ -708,9 +718,7 @@ final class LanOperationsService
                 ->where(function ($w): void {
                     $w->where('e.type', 'stp')->orWhere('e.message', 'like', '%spanning%')->orWhere('e.message', 'like', '%root bridge%')->orWhere('e.message', 'like', '%topology change%');
                 });
-            if ($locs !== null) {
-                $q->whereIn('d.location_id', $locs);
-            }
+            $this->scopeQuery($q, $locs);
 
             $total = (int) (clone $q)->count();
             $items = $q->orderByDesc('e.datetime')->offset(($page - 1) * $perPage)->limit($perPage)
@@ -730,9 +738,7 @@ final class LanOperationsService
             $base = DB::table('ports as p')
                 ->join('devices as d', 'd.device_id', '=', 'p.device_id')
                 ->where('d.disabled', 0)->where('p.deleted', 0)->where('p.ifType', 'ieee8023adLag');
-            if ($locs !== null) {
-                $base->whereIn('d.location_id', $locs);
-            }
+            $this->scopeQuery($base, $locs);
             if (! (clone $base)->exists()) {
                 return self::paginatedResult(false, 0, [], $page, $perPage);
             }
@@ -772,9 +778,7 @@ final class LanOperationsService
                         ->orWhere('s.sensor_descr', 'like', '%VFL%')
                         ->orWhere('s.sensor_descr', 'like', '%Virtual Chassis%');
                 });
-            if ($locs !== null) {
-                $base->whereIn('d.location_id', $locs);
-            }
+            $this->scopeQuery($base, $locs);
             if (! (clone $base)->exists()) {
                 return self::paginatedResult(false, 0, [], $page, $perPage);
             }
@@ -822,9 +826,7 @@ final class LanOperationsService
                         ->orWhere('s.sensor_descr', 'like', '%Power Supply%')
                         ->orWhere('s.sensor_descr', 'like', '%Power Redundancy%');
                 });
-            if ($locs !== null) {
-                $base->whereIn('d.location_id', $locs);
-            }
+            $this->scopeQuery($base, $locs);
             if (! (clone $base)->exists()) {
                 return self::paginatedResult(false, 0, [], $page, $perPage);
             }
@@ -881,9 +883,7 @@ final class LanOperationsService
         try {
             $base = DB::table('devices as d')
                 ->where('d.disabled', 0)->where('d.ignore', 0);
-            if ($locs !== null) {
-                $base->whereIn('d.location_id', $locs);
-            }
+            $this->scopeQuery($base, $locs);
             if (! (clone $base)->exists()) {
                 return self::paginatedResult(false, 0, [], $page, $perPage);
             }
@@ -992,5 +992,46 @@ final class LanOperationsService
             'ai-plugin', 'ai' => 'LibreNMS AI',
             default => 'LibreNMS',
         };
+    }
+
+    /**
+     * Apply both location-level and device-level RBAC to any query joined on `devices as d` (4.3).
+     *
+     * @param \Illuminate\Database\Query\Builder $query
+     * @param array<int, int>|null $locs
+     */
+    private function scopeQuery(object $query, ?array $locs): void
+    {
+        if ($locs !== null) {
+            $query->whereIn('d.location_id', $locs === [] ? [-1] : $locs);
+        }
+        if ($this->activeDeviceScope !== null) {
+            $query->whereIn('d.device_id', $this->activeDeviceScope === [] ? [-1] : $this->activeDeviceScope);
+        }
+    }
+
+    /**
+     * Filter Oxidized backup results strictly to permitted device IDs for device-restricted users (4.3).
+     *
+     * @param array<string, mixed> $backups
+     * @param array<int, int>|null $allowedDeviceIds
+     * @return array<string, mixed>
+     */
+    private function filterBackupsByDeviceScope(array $backups, ?array $allowedDeviceIds): array
+    {
+        if ($allowedDeviceIds === null || empty($backups['items'])) {
+            return $backups;
+        }
+        $allowedSet = array_flip($allowedDeviceIds);
+        $filtered = array_values(array_filter(
+            (array) $backups['items'],
+            static fn (array $it): bool => isset($allowedSet[(int) ($it['device_id'] ?? 0)])
+        ));
+        $backups['items'] = $filtered;
+        $backups['total'] = count($filtered);
+        $backups['returned'] = count($filtered);
+        $backups['has_more'] = false;
+
+        return $backups;
     }
 }

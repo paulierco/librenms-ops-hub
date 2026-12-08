@@ -502,15 +502,54 @@ function loadLanPage(key, delta) {
     </form>
 
     @if($pathResult !== null)
-        @if(empty($pathResult['ok']))
+        @if(!empty($pathResult['needs_disambiguation']))
+            <div class="oh-sub" style="padding:14px;border-left:3px solid #f59e0b">
+                <div style="font-weight:700;margin-bottom:6px"><i class="fa fa-sitemap" style="color:#f59e0b"></i> Endpoint Disambiguation Required</div>
+                <div class="oh-muted" style="font-size:12.5px;margin-bottom:10px">{{ $pathResult['error'] ?? 'Multiple candidate endpoints match across sites or VRFs. Select the exact source and destination to trace.' }}</div>
+                <form method="GET" action="{{ route('ops_hub.operations.index') }}" style="display:flex;gap:12px;flex-wrap:wrap;align-items:flex-end">
+                    <input type="hidden" name="tab" value="path">
+                    <input type="hidden" name="path_src" value="{{ $pathSrc ?? '' }}">
+                    <input type="hidden" name="path_dst" value="{{ $pathDst ?? '' }}">
+                    <input type="hidden" name="path_site" value="{{ $pathSite ?? '' }}">
+                    <input type="hidden" name="path_vrf" value="{{ $pathVrf ?? '' }}">
+                    @if(!empty($pathResult['source_candidates']))
+                        <div style="min-width:260px;flex:1">
+                            <label style="font-size:11.5px;display:block;margin-bottom:4px">Source candidate</label>
+                            <select name="src_device_id" class="form-control input-sm">
+                                @foreach($pathResult['source_candidates'] as $cand)
+                                    <option value="{{ (int) ($cand['device_id'] ?? 0) }}">
+                                        {{ $cand['site'] ?? 'Site' }} · {{ $cand['hostname'] ?? 'Switch' }} ({{ $cand['port'] ?? 'port' }}) · VLAN {{ $cand['vlan'] ?? '?' }} · {{ $cand['mac'] ?? '' }}
+                                    </option>
+                                @endforeach
+                            </select>
+                        </div>
+                    @endif
+                    @if(!empty($pathResult['destination_candidates']))
+                        <div style="min-width:260px;flex:1">
+                            <label style="font-size:11.5px;display:block;margin-bottom:4px">Destination candidate</label>
+                            <select name="dst_device_id" class="form-control input-sm">
+                                @foreach($pathResult['destination_candidates'] as $cand)
+                                    <option value="{{ (int) ($cand['device_id'] ?? 0) }}">
+                                        {{ $cand['site'] ?? 'Site' }} · {{ $cand['hostname'] ?? 'Switch' }} ({{ $cand['port'] ?? 'port' }}) · VLAN {{ $cand['vlan'] ?? '?' }} · {{ $cand['mac'] ?? '' }}
+                                    </option>
+                                @endforeach
+                            </select>
+                        </div>
+                    @endif
+                    <button type="submit" class="btn btn-sm btn-primary"><i class="fa fa-check"></i> Trace Selected Endpoints</button>
+                </form>
+            </div>
+        @elseif(empty($pathResult['ok']))
             <div class="alert alert-warning" style="margin:0">{{ $pathResult['error'] ?? 'Could not reconstruct path.' }}</div>
         @else
             @php
                 $vType = (string) ($pathResult['verification'] ?? 'inferred_lldp');
                 $vBadge = match($vType) {
                     'validated_l2' => 'oh-b-ok',
+                    'partially_validated' => 'oh-b-info',
                     'cross_vlan_l3' => 'oh-b-info',
                     'inferred_lldp' => 'oh-b-warn',
+                    'blocked_inconsistent' => 'oh-b-crit',
                     default => 'oh-b-crit',
                 };
             @endphp
@@ -877,6 +916,14 @@ function ohFilterRedundancy(key) {
             <div class="oh-muted" style="font-size:12px">
                 Detects developing issues before failure across 10 LAN telemetry signals ·
                 Baseline history: <strong>{{ (int) ($pro['sample_days_collected'] ?? 0) }}</strong> day(s) captured (auto-collected by <code>ops-hub:refresh</code>)
+                @php $cov = (array) ($pro['coverage'] ?? []); @endphp
+                @if(!empty($cov['eligible_total']))
+                    · Coverage: <strong>{{ (int) ($cov['sampled_count'] ?? 0) }} / {{ (int) ($cov['eligible_total'] ?? 0) }}</strong>
+                    ({{ number_format((float) ($cov['coverage_pct'] ?? 0), 1) }}% ·
+                    <span class="oh-badge {{ ($cov['strategy'] ?? '') === 'complete' ? 'oh-b-ok' : 'oh-b-warn' }}" style="font-size:10.5px">
+                        {{ ($cov['strategy'] ?? '') === 'complete' ? 'Complete coverage' : 'Prioritized sampling' }}
+                    </span>)
+                @endif
             </div>
         </div>
         <form method="GET" action="{{ route('ops_hub.operations.index') }}" style="display:flex;gap:6px;align-items:center">

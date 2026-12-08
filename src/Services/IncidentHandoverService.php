@@ -63,8 +63,8 @@ final class IncidentHandoverService
      * @var array<string, array<int, string>>
      */
     public const ALLOWED_TRANSITIONS = [
-        self::STATE_NEW => [self::STATE_ACKNOWLEDGED, self::STATE_INVESTIGATING, self::STATE_RESOLVED],
-        self::STATE_ACKNOWLEDGED => [self::STATE_INVESTIGATING, self::STATE_MITIGATED, self::STATE_RESOLVED],
+        self::STATE_NEW => [self::STATE_ACKNOWLEDGED, self::STATE_INVESTIGATING, self::STATE_MONITORING_RECOVERY, self::STATE_RESOLVED],
+        self::STATE_ACKNOWLEDGED => [self::STATE_INVESTIGATING, self::STATE_MITIGATED, self::STATE_MONITORING_RECOVERY, self::STATE_RESOLVED],
         self::STATE_INVESTIGATING => [self::STATE_MITIGATED, self::STATE_MONITORING_RECOVERY, self::STATE_RESOLVED],
         self::STATE_MITIGATED => [self::STATE_MONITORING_RECOVERY, self::STATE_INVESTIGATING, self::STATE_RESOLVED],
         self::STATE_MONITORING_RECOVERY => [self::STATE_RESOLVED, self::STATE_INVESTIGATING],
@@ -137,8 +137,9 @@ final class IncidentHandoverService
             $openPersisted = $this->loadOpenIncidents($allowedLocationIds);
             $correlated = self::correlateAlerts($raw, null, $openPersisted, $topology);
 
-            // Sync active clusters with independent persistent incident rows (without inheriting closed outages!)
-            $allIncidents = $this->syncActiveIncidents($correlated['incidents']);
+            // 4.4: HTTP GET is strictly read-only! Never mutate canonical shared incidents on page load.
+            // Canonical incident creation, updates, and recovery transitions run in `ops-hub:refresh --sites`.
+            $allIncidents = $correlated['incidents'];
             $totalIncidents = count($allIncidents);
             $safePage = max(1, $page);
             $safePerPage = max(5, min(100, $perPage));
@@ -153,7 +154,7 @@ final class IncidentHandoverService
             $correlated['per_page'] = $safePerPage;
             $correlated['has_more'] = ($offset + count($pageIncidents)) < $totalIncidents;
             $correlated['incidents'] = $pageIncidents;
-            $correlated['recent_closed'] = $this->listRecentClosedIncidents($allowedLocationIds, 15);
+            $correlated['recent_closed'] = $this->listRecentClosedIncidents($allowedLocationIds, 15, $allowedDeviceIds);
 
             return $correlated;
         } catch (Throwable) {
@@ -162,32 +163,320 @@ final class IncidentHandoverService
     }
 
     /**
-     * Verify whether the user is authorized to manage a specific persisted incident (location & device RBAC).
+     * Background canonical incident synchronization & automatic recovery reconciliation (4.4 & 4.5).
+     * Invoked exclusively by `ops-hub:refresh --sites` with global (unscoped) visibility.
+     *
+     * @return array{
+     *   synced: int,
+     *   moved_to_recovery: int,
+     *   auto_resolved: int,
+     *   reopened_recurrence: int,
+     *   recovery_skipped_reason: string|null,
+     *   storm_truncated: bool
+     * }
+     */
+    public function syncCanonicalIncidentsInBackground(int $defaultStabilityMinutes = 10, bool $monitoringFresh = true): array
+    {
+        $summary = [
+            'synced' => 0,
+            'moved_to_recovery' => 0,
+            'auto_resolved' => 0,
+            'reopened_recurrence' => 0,
+            'recovery_skipped_reason' => null,
+            'storm_truncated' => false,
+        ];
+
+        try {
+            $base = DB::table('alerts as a')
+                ->join('devices as d', 'd.device_id', '=', 'a.device_id')
+                ->leftJoin('locations as l', 'l.id', '=', 'd.location_id')
+                ->leftJoin('alert_rules as r', 'r.id', '=', 'a.rule_id')
+                ->where('a.state', '>', 0)
+                ->where('d.disabled', 0)
+                ->where('d.ignore', 0);
+
+            $totalRawAlerts = (int) (clone $base)->count();
+            $raw = (clone $base)
+                ->orderByRaw("CASE WHEN r.severity = 'critical' THEN 0 ELSE 1 END ASC")
+                ->orderByDesc('a.timestamp')
+                ->limit(2000)
+                ->get([
+                    'a.id as alert_id',
+                    'a.timestamp',
+                    'a.state',
+                    'd.device_id',
+                    'd.hostname',
+                    'd.sysName',
+                    'd.status as device_status',
+                    'd.type as device_type',
+                    'd.location_id',
+                    'l.location as site_name',
+                    'r.name as rule_name',
+                    'r.severity',
+                ])->map(static fn ($r): array => (array) $r)->all();
+
+            $stormTruncated = $totalRawAlerts > count($raw);
+            $summary['storm_truncated'] = $stormTruncated;
+
+            $deviceIds = array_values(array_unique(array_filter(array_map(static fn (array $r): int => (int) ($r['device_id'] ?? 0), $raw))));
+            $topology = $this->loadTopologyForDevices($deviceIds);
+
+            $openPersisted = $this->loadOpenIncidents(null);
+            $correlated = self::correlateAlerts($raw, null, $openPersisted, $topology);
+            $synced = $this->syncActiveIncidents($correlated['incidents']);
+            $summary['synced'] = count($synced);
+
+            $activeFingerprints = array_values(array_unique(array_filter(array_map(
+                static fn (array $i): string => (string) ($i['fingerprint'] ?? ''),
+                $synced
+            ))));
+
+            // Re-read open persisted incidents after upsert and run safe recovery reconciliation (4.5)
+            $plan = self::reconcileRecoveredIncidents(
+                $openPersisted,
+                $activeFingerprints,
+                [
+                    'query_failed' => false,
+                    'monitoring_fresh' => $monitoringFresh,
+                    'scoped_view' => false,
+                    'storm_truncated' => $stormTruncated,
+                ],
+                time(),
+                $defaultStabilityMinutes
+            );
+
+            $summary['recovery_skipped_reason'] = $plan['skipped_reason'];
+            foreach ($plan['transitions'] as $tr) {
+                $ok = $this->transitionIncident(
+                    (int) $tr['incident_db_id'],
+                    (string) $tr['fingerprint'],
+                    (string) $tr['to_state'],
+                    'Ops Hub Recovery',
+                    null,
+                    null,
+                    (string) $tr['reason']
+                );
+                if (! $ok) {
+                    continue;
+                }
+                if ($tr['action'] === 'enter_monitoring_recovery') {
+                    $summary['moved_to_recovery']++;
+                } elseif ($tr['action'] === 'auto_resolved') {
+                    $summary['auto_resolved']++;
+                } elseif ($tr['action'] === 'recurrence_detected') {
+                    $summary['reopened_recurrence']++;
+                }
+            }
+        } catch (Throwable) {
+            $summary['recovery_skipped_reason'] = 'query_failed';
+        }
+
+        return $summary;
+    }
+
+    /**
+     * Pure deterministic recovery reconciliation planner (4.5 — directly unit-testable).
+     *
+     * Safety rules:
+     *  - NEVER auto-resolves if `query_failed`, `monitoring_fresh === false`, `scoped_view === true`,
+     *    or `storm_truncated === true`.
+     *  - Cleared active incidents first enter `monitoring_recovery` for a stability window (default 10m).
+     *  - Only after remaining clear across the full stability window do they auto-transition to `resolved`.
+     *  - If an alert recurs while in `monitoring_recovery`, it immediately loops back to `investigating`.
+     *
+     * @param array<int, array<string, mixed>> $openPersistedIncidents
+     * @param array<int, string> $activeFingerprints
+     * @param array{query_failed?:bool, monitoring_fresh?:bool, scoped_view?:bool, storm_truncated?:bool} $safetyContext
+     * @return array{
+     *   skipped_reason: string|null,
+     *   transitions: array<int, array{incident_db_id:int, fingerprint:string, from_state:string, to_state:string, action:string, reason:string}>
+     * }
+     */
+    public static function reconcileRecoveredIncidents(
+        array $openPersistedIncidents,
+        array $activeFingerprints,
+        array $safetyContext = [],
+        ?int $now = null,
+        int $defaultStabilityMinutes = 10,
+    ): array {
+        if (! empty($safetyContext['query_failed'])) {
+            return ['skipped_reason' => 'query_failed', 'transitions' => []];
+        }
+        if (array_key_exists('monitoring_fresh', $safetyContext) && $safetyContext['monitoring_fresh'] === false) {
+            return ['skipped_reason' => 'stale_monitoring', 'transitions' => []];
+        }
+        if (! empty($safetyContext['scoped_view'])) {
+            return ['skipped_reason' => 'scoped_view', 'transitions' => []];
+        }
+        if (! empty($safetyContext['storm_truncated'])) {
+            return ['skipped_reason' => 'alert_storm_truncated', 'transitions' => []];
+        }
+
+        $tsNow = $now ?? time();
+        $activeSet = array_flip($activeFingerprints);
+        $categoryWindows = [
+            'availability' => max(5, $defaultStabilityMinutes),
+            'optical_physical' => max(15, $defaultStabilityMinutes),
+            'power_hardware' => max(15, $defaultStabilityMinutes),
+            'security_nac' => max(10, $defaultStabilityMinutes),
+        ];
+
+        $transitions = [];
+        foreach ($openPersistedIncidents as $inc) {
+            $id = (int) ($inc['id'] ?? 0);
+            $fp = (string) ($inc['fingerprint'] ?? '');
+            $state = self::normalizeState((string) ($inc['state'] ?? self::STATE_NEW));
+            if ($id <= 0 || $fp === '' || in_array($state, self::CLOSED_STATES, true)) {
+                continue;
+            }
+
+            $stillActive = isset($activeSet[$fp]);
+            if ($stillActive) {
+                if ($state === self::STATE_MONITORING_RECOVERY) {
+                    $transitions[] = [
+                        'incident_db_id' => $id,
+                        'fingerprint' => $fp,
+                        'from_state' => $state,
+                        'to_state' => self::STATE_INVESTIGATING,
+                        'action' => 'recurrence_detected',
+                        'reason' => 'Underlying alert recurred during monitoring recovery window.',
+                    ];
+                }
+                continue;
+            }
+
+            // Underlying alerts are gone!
+            if ($state !== self::STATE_MONITORING_RECOVERY) {
+                // Only transition states that allow monitoring_recovery directly (or route new/ack safely)
+                $transitions[] = [
+                    'incident_db_id' => $id,
+                    'fingerprint' => $fp,
+                    'from_state' => $state,
+                    'to_state' => self::STATE_MONITORING_RECOVERY,
+                    'action' => 'enter_monitoring_recovery',
+                    'reason' => 'All correlated LibreNMS alerts cleared; entering stability verification window.',
+                ];
+                continue;
+            }
+
+            // Already in monitoring_recovery — check stability window before auto-resolving
+            $cat = (string) ($inc['category'] ?? 'other');
+            $windowMin = $categoryWindows[$cat] ?? max(5, $defaultStabilityMinutes);
+            $enteredAtTs = self::findRecoveryEnteredTimestamp($inc);
+            if ($enteredAtTs !== null && ($tsNow - $enteredAtTs) >= ($windowMin * 60)) {
+                $transitions[] = [
+                    'incident_db_id' => $id,
+                    'fingerprint' => $fp,
+                    'from_state' => $state,
+                    'to_state' => self::STATE_RESOLVED,
+                    'action' => 'auto_resolved',
+                    'reason' => "Auto-resolved after {$windowMin}m stable alert-free recovery window.",
+                ];
+            }
+        }
+
+        return ['skipped_reason' => null, 'transitions' => $transitions];
+    }
+
+    /** @param array<string, mixed> $inc */
+    private static function findRecoveryEnteredTimestamp(array $inc): ?int
+    {
+        $hist = (array) ($inc['investigation_history'] ?? []);
+        for ($i = count($hist) - 1; $i >= 0; $i--) {
+            $h = $hist[$i] ?? null;
+            if (is_array($h) && ($h['to_state'] ?? '') === self::STATE_MONITORING_RECOVERY && ! empty($h['at'])) {
+                $ts = strtotime((string) $h['at']);
+                if ($ts !== false) {
+                    return $ts;
+                }
+            }
+        }
+        $fallback = (string) ($inc['updated_at'] ?? $inc['last_occurrence_at'] ?? '');
+        if ($fallback !== '') {
+            $ts = strtotime($fallback);
+            if ($ts !== false) {
+                return $ts;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Verify whether the user is authorized to manage a specific persisted incident (location & device RBAC — 4.3).
      */
     public function canUserAccessIncident(mixed $user, ?int $incidentDbId, string $fingerprint): bool
     {
-        if (AccessGuard::isAdmin($user)) {
+        $scope = AccessGuard::scopeFor($user);
+        if ($scope->isGlobal()) {
             return true;
         }
-        $allowedLocs = AccessGuard::authorizedLocationIds($user);
-        if ($allowedLocs === null) {
-            return true;
-        }
-        if ($allowedLocs === []) {
+        if ($scope->locationIds === [] || $scope->deviceIds === []) {
             return false;
         }
 
-        if ($this->hasIncidentsTable() && $incidentDbId !== null && $incidentDbId > 0) {
-            $row = DB::table('ops_hub_incidents')->where('id', $incidentDbId)->first(['location_id']);
-            if ($row !== null) {
-                return in_array((int) $row->location_id, $allowedLocs, true);
+        $row = null;
+        if ($this->hasIncidentsTable()) {
+            try {
+                if ($incidentDbId !== null && $incidentDbId > 0) {
+                    $row = DB::table('ops_hub_incidents')
+                        ->where('id', $incidentDbId)
+                        ->first(['location_id', 'related_alert_ids_json']);
+                } elseif ($fingerprint !== '') {
+                    $row = DB::table('ops_hub_incidents')
+                        ->where('fingerprint', $fingerprint)
+                        ->whereNotIn('state', self::CLOSED_STATES)
+                        ->orderByDesc('id')
+                        ->first(['location_id', 'related_alert_ids_json']);
+                }
+            } catch (Throwable) {
+                $row = null;
             }
         }
-        if (preg_match('/^loc:(\d+):/', $fingerprint, $m)) {
-            return in_array((int) $m[1], $allowedLocs, true);
+
+        if ($row !== null) {
+            $locId = (int) $row->location_id;
+            if (! $scope->canAccessLocation($locId)) {
+                return false;
+            }
+            if (! $scope->isDeviceRestricted()) {
+                return true;
+            }
+            $alertIds = json_decode((string) ($row->related_alert_ids_json ?? '[]'), true);
+            $deviceIds = $this->resolveDeviceIdsForAlerts(is_array($alertIds) ? $alertIds : []);
+
+            return $scope->canAccessDeviceSet($deviceIds, $locId);
+        }
+
+        if (! $scope->isDeviceRestricted() && preg_match('/^loc:(\d+):/', $fingerprint, $m)) {
+            return $scope->canAccessLocation((int) $m[1]);
         }
 
         return false;
+    }
+
+    /**
+     * Resolve device IDs from LibreNMS `alerts` rows for device-level incident RBAC (4.3).
+     *
+     * @param array<int, mixed> $alertIds
+     * @return array<int, int>
+     */
+    private function resolveDeviceIdsForAlerts(array $alertIds): array
+    {
+        $clean = array_values(array_unique(array_filter(array_map('intval', $alertIds), static fn (int $id): bool => $id > 0)));
+        if ($clean === []) {
+            return [];
+        }
+        try {
+            return DB::table('alerts')
+                ->whereIn('id', $clean)
+                ->distinct()
+                ->pluck('device_id')
+                ->map(static fn ($id): int => (int) $id)
+                ->all();
+        } catch (Throwable) {
+            return [];
+        }
     }
 
     /**
@@ -576,8 +865,16 @@ final class IncidentHandoverService
     }
 
     /** @param array<int, int>|null $allowedLocationIds @return array<int, array<string, mixed>> */
-    public function listRecentClosedIncidents(?array $allowedLocationIds = null, int $limit = 15): array
+    /**
+     * @param array<int, int>|null $allowedLocationIds
+     * @param array<int, int>|null $allowedDeviceIds
+     * @return array<int, array<string, mixed>>
+     */
+    public function listRecentClosedIncidents(?array $allowedLocationIds = null, int $limit = 15, ?array $allowedDeviceIds = null): array
     {
+        if ($allowedLocationIds === [] || $allowedDeviceIds === []) {
+            return [];
+        }
         if (! $this->hasIncidentsTable()) {
             $all = $this->readJsonIncidents();
             $closed = array_values(array_filter($all, static function (array $r) use ($allowedLocationIds): bool {
@@ -592,15 +889,26 @@ final class IncidentHandoverService
         }
 
         try {
+            $fetchLimit = $allowedDeviceIds !== null ? max($limit * 4, 40) : $limit;
             $q = DB::table('ops_hub_incidents')
                 ->whereIn('state', self::CLOSED_STATES)
                 ->orderByDesc('updated_at')
-                ->limit($limit);
+                ->limit($fetchLimit);
             if ($allowedLocationIds !== null) {
                 $q->whereIn('location_id', $allowedLocationIds);
             }
 
-            return $q->get()->map(fn ($r): array => $this->hydrateRow((array) $r))->all();
+            $rows = $q->get()->map(fn ($r): array => $this->hydrateRow((array) $r))->all();
+            if ($allowedDeviceIds !== null) {
+                $scope = new OpsHubAccessScope($allowedLocationIds, $allowedDeviceIds);
+                $rows = array_values(array_filter($rows, function (array $rec) use ($scope): bool {
+                    $devIds = $this->resolveDeviceIdsForAlerts((array) ($rec['related_alert_ids'] ?? []));
+
+                    return $scope->canAccessDeviceSet($devIds, (int) ($rec['location_id'] ?? 0));
+                }));
+            }
+
+            return array_slice($rows, 0, $limit);
         } catch (Throwable) {
             return [];
         }

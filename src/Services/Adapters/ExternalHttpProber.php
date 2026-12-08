@@ -15,8 +15,20 @@ final class ExternalHttpProber
 {
     public const MAX_REDIRECTS = 3;
 
+    /** @var array<int, string> Sensitive headers that must never leak across origins or HTTPS->HTTP downgrades (4.8). */
+    private const SENSITIVE_HEADER_NAMES = [
+        'authorization',
+        'proxy-authorization',
+        'cookie',
+        'x-api-key',
+        'api-key',
+        'x-auth-token',
+    ];
+
     /**
      * Probe an HTTP/HTTPS URL and return granular DNS, TLS, status, latency, HTTP code, and optional body.
+     * Hardened (4.8): IPv4+IPv6 DNS validation, CURLOPT_RESOLVE IP pinning, cross-origin/downgrade auth
+     * redirect protection, hard CURLOPT_WRITEFUNCTION byte cap, and optional proxy/no_proxy support.
      *
      * @param array<int, string> $headers Optional HTTP headers (e.g. Authorization, x-api-key).
      * @return array{
@@ -39,6 +51,8 @@ final class ExternalHttpProber
         array $headers = [],
         bool $captureBody = false,
         int $maxBytes = 2048,
+        ?string $proxy = null,
+        ?string $noProxy = null,
     ): array {
         $currentUrl = ToolCatalogStore::sanitizeUrl($url);
         if ($currentUrl === '') {
@@ -50,6 +64,10 @@ final class ExternalHttpProber
         }
 
         $timeout = max(1, min(15, $timeoutSeconds));
+        $hardCap = $captureBody
+            ? max(4096, min(65536, $maxBytes > 2048 ? $maxBytes : 65536))
+            : max(512, min(8192, $maxBytes));
+        $activeHeaders = $headers;
         $start = microtime(true);
         $hops = 0;
 
@@ -63,26 +81,67 @@ final class ExternalHttpProber
 
             $isHttps = str_starts_with(strtolower($currentUrl), 'https://');
             $ch = curl_init($currentUrl);
+            if ($ch === false) {
+                $ms = (int) round((microtime(true) - $start) * 1000);
+
+                return $this->failResult(true, null, 0, $ms, null, 'cURL init failed');
+            }
+
+            // Hard response byte cap enforced via CURLOPT_WRITEFUNCTION (never trusts server Range support)
+            $bodyBuffer = '';
+            $truncatedByCap = false;
+
             $opts = [
-                CURLOPT_RETURNTRANSFER => true,
+                CURLOPT_RETURNTRANSFER => false,
                 CURLOPT_NOBODY => false,
-                CURLOPT_FOLLOWLOCATION => false, // Enforced manually below to prevent SSRF via redirects!
+                CURLOPT_FOLLOWLOCATION => false, // Enforced manually below to prevent SSRF & credential leaks!
                 CURLOPT_CONNECTTIMEOUT => min(3, $timeout),
                 CURLOPT_TIMEOUT => $timeout,
                 CURLOPT_SSL_VERIFYPEER => $verifySsl,
                 CURLOPT_SSL_VERIFYHOST => $verifySsl ? 2 : 0,
                 CURLOPT_CERTINFO => $isHttps,
-                CURLOPT_USERAGENT => 'LibreNMS-OpsHub-Prober/0.6',
+                CURLOPT_USERAGENT => 'LibreNMS-OpsHub-Prober/0.13',
+                CURLOPT_WRITEFUNCTION => static function ($curl, string $chunk) use (&$bodyBuffer, &$truncatedByCap, $hardCap): int {
+                    $len = strlen($chunk);
+                    $remaining = $hardCap - strlen($bodyBuffer);
+                    if ($remaining <= 0) {
+                        $truncatedByCap = true;
+
+                        return 0; // Abort transfer cleanly at hard byte cap
+                    }
+                    if ($len <= $remaining) {
+                        $bodyBuffer .= $chunk;
+
+                        return $len;
+                    }
+                    $bodyBuffer .= substr($chunk, 0, $remaining);
+                    $truncatedByCap = true;
+
+                    return 0; // Abort transfer cleanly at hard byte cap
+                },
             ];
-            if ($headers !== []) {
-                $opts[CURLOPT_HTTPHEADER] = $headers;
+            if ($activeHeaders !== []) {
+                $opts[CURLOPT_HTTPHEADER] = $activeHeaders;
             }
-            if (! $captureBody && $maxBytes > 0) {
-                $opts[CURLOPT_RANGE] = '0-'.$maxBytes;
+            if (! $captureBody && $hardCap > 0) {
+                $opts[CURLOPT_RANGE] = '0-'.$hardCap;
             }
+
+            $proxyClean = trim((string) $proxy);
+            if ($proxyClean !== '') {
+                $opts[CURLOPT_PROXY] = $proxyClean;
+                $noProxyClean = trim((string) $noProxy);
+                if ($noProxyClean !== '') {
+                    $opts[CURLOPT_NOPROXY] = $noProxyClean;
+                }
+            } elseif (! empty($validation['pin_resolve'])) {
+                // Pin the validated DNS IP to eliminate DNS rebinding TOCTOU between validation and connect (4.8)
+                $opts[CURLOPT_RESOLVE] = [$validation['pin_resolve']];
+            }
+
             curl_setopt_array($ch, $opts);
 
-            $rawBody = curl_exec($ch);
+            curl_exec($ch);
             $errno = curl_errno($ch);
             $error = curl_error($ch);
             $httpCode = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
@@ -92,7 +151,9 @@ final class ExternalHttpProber
 
             $latencyMs = (int) round((microtime(true) - $start) * 1000);
 
-            if ($errno !== 0 || $httpCode === 0) {
+            // CURLE_WRITE_ERROR (23) caused by our own hard byte cap is expected and safe
+            $isCapAbort = $errno === 23 && $truncatedByCap && $httpCode > 0;
+            if ((! $isCapAbort && $errno !== 0) || $httpCode === 0) {
                 $isTlsErr = in_array($errno, [35, 51, 58, 59, 60, 77, 83, 90], true);
 
                 return $this->failResult(
@@ -105,12 +166,17 @@ final class ExternalHttpProber
                 );
             }
 
-            // Handle 3xx redirects safely by re-validating every hop against SSRF policy
+            // Handle 3xx redirects safely: enforce SSRF + credential/downgrade policy on every hop (4.8)
             if ($httpCode >= 300 && $httpCode < 400 && $redirectUrl !== '' && $hops < self::MAX_REDIRECTS) {
                 $nextUrl = self::resolveRedirectUrl($currentUrl, $redirectUrl);
                 if ($nextUrl === '') {
                     return $this->failResult(true, $isHttps ? true : null, $httpCode, $latencyMs, null, 'Invalid redirect destination');
                 }
+                $redirPolicy = self::evaluateRedirectPolicy($currentUrl, $nextUrl, $activeHeaders);
+                if (! $redirPolicy['allowed']) {
+                    return $this->failResult(true, $isHttps ? true : null, $httpCode, $latencyMs, null, (string) $redirPolicy['error']);
+                }
+                $activeHeaders = $redirPolicy['headers'];
                 $currentUrl = $nextUrl;
                 $hops++;
                 continue;
@@ -132,7 +198,7 @@ final class ExternalHttpProber
                     'http_code' => $httpCode,
                     'latency_ms' => $latencyMs,
                     'tls_days_remaining' => $tlsDays,
-                    'body' => $captureBody && is_string($rawBody) ? mb_substr($rawBody, 0, 65536) : null,
+                    'body' => $captureBody ? $bodyBuffer : null,
                     'error' => 'HTTP '.$httpCode,
                 ];
             }
@@ -145,7 +211,7 @@ final class ExternalHttpProber
                 'http_code' => $httpCode,
                 'latency_ms' => $latencyMs,
                 'tls_days_remaining' => $tlsDays,
-                'body' => $captureBody && is_string($rawBody) ? mb_substr($rawBody, 0, 65536) : null,
+                'body' => $captureBody ? $bodyBuffer : null,
                 'error' => $reachable ? null : 'HTTP '.$httpCode,
             ];
         }
@@ -176,6 +242,9 @@ final class ExternalHttpProber
                     (bool) ($t['allow_private'] ?? true),
                     (array) ($t['headers'] ?? []),
                     (bool) ($t['capture_body'] ?? false),
+                    (int) ($t['max_bytes'] ?? 2048),
+                    isset($t['proxy']) ? (string) $t['proxy'] : null,
+                    isset($t['no_proxy']) ? (string) $t['no_proxy'] : null,
                 );
             }
 
@@ -222,13 +291,23 @@ final class ExternalHttpProber
                     CURLOPT_SSL_VERIFYPEER => $verifySsl,
                     CURLOPT_SSL_VERIFYHOST => $verifySsl ? 2 : 0,
                     CURLOPT_CERTINFO => $isHttps,
-                    CURLOPT_USERAGENT => 'LibreNMS-OpsHub-Prober/0.11',
+                    CURLOPT_USERAGENT => 'LibreNMS-OpsHub-Prober/0.13',
                 ];
                 if ($headers !== []) {
                     $opts[CURLOPT_HTTPHEADER] = $headers;
                 }
                 if (! $captureBody) {
                     $opts[CURLOPT_RANGE] = '0-2048';
+                }
+                $proxyClean = trim((string) ($t['proxy'] ?? ''));
+                if ($proxyClean !== '') {
+                    $opts[CURLOPT_PROXY] = $proxyClean;
+                    $noProxyClean = trim((string) ($t['no_proxy'] ?? ''));
+                    if ($noProxyClean !== '') {
+                        $opts[CURLOPT_NOPROXY] = $noProxyClean;
+                    }
+                } elseif (! empty($val['pin_resolve'])) {
+                    $opts[CURLOPT_RESOLVE] = [$val['pin_resolve']];
                 }
                 curl_setopt_array($ch, $opts);
                 curl_multi_add_handle($mh, $ch);
@@ -283,6 +362,9 @@ final class ExternalHttpProber
                             (bool) ($spec['allow_private'] ?? true),
                             (array) ($spec['headers'] ?? []),
                             $capture,
+                            (int) ($spec['max_bytes'] ?? 2048),
+                            isset($spec['proxy']) ? (string) $spec['proxy'] : null,
+                            isset($spec['no_proxy']) ? (string) $spec['no_proxy'] : null,
                         );
                         continue;
                     }
@@ -318,24 +400,118 @@ final class ExternalHttpProber
      *
      * @return array{ok:bool, dns_ok:bool, error:string}
      */
+    /**
+     * Evaluate redirect security policy (4.8):
+     *  - Blocks HTTPS -> HTTP protocol downgrades when sensitive auth headers are present.
+     *  - Blocks cross-origin redirects when sensitive auth headers are present (preventing API key leakage).
+     *  - Strips sensitive headers across origins as defense-in-depth.
+     *
+     * @param array<int, string> $headers
+     * @return array{allowed:bool, headers:array<int, string>, error:?string, stripped_credentials:bool}
+     */
+    public static function evaluateRedirectPolicy(string $fromUrl, string $toUrl, array $headers): array
+    {
+        $from = parse_url($fromUrl);
+        $to = parse_url($toUrl);
+        if (! is_array($from) || ! is_array($to) || empty($to['scheme']) || empty($to['host'])) {
+            return ['allowed' => false, 'headers' => [], 'error' => 'Invalid redirect URL', 'stripped_credentials' => false];
+        }
+
+        $fromScheme = strtolower((string) ($from['scheme'] ?? ''));
+        $toScheme = strtolower((string) ($to['scheme'] ?? ''));
+        $fromHost = strtolower(trim((string) ($from['host'] ?? ''), '[]'));
+        $toHost = strtolower(trim((string) ($to['host'] ?? ''), '[]'));
+        $fromPort = (int) ($from['port'] ?? ($fromScheme === 'https' ? 443 : 80));
+        $toPort = (int) ($to['port'] ?? ($toScheme === 'https' ? 443 : 80));
+
+        $hasAuthHeaders = false;
+        $safeHeaders = [];
+        foreach ($headers as $h) {
+            $name = strtolower(trim((string) strtok($h, ':')));
+            if (in_array($name, self::SENSITIVE_HEADER_NAMES, true)) {
+                $hasAuthHeaders = true;
+            } else {
+                $safeHeaders[] = $h;
+            }
+        }
+
+        if ($fromScheme === 'https' && $toScheme === 'http' && $hasAuthHeaders) {
+            return [
+                'allowed' => false,
+                'headers' => [],
+                'error' => 'Blocked HTTPS-to-HTTP redirect downgrade on authenticated probe',
+                'stripped_credentials' => true,
+            ];
+        }
+
+        $sameOrigin = ($fromScheme === $toScheme) && ($fromHost === $toHost) && ($fromPort === $toPort);
+        if (! $sameOrigin && $hasAuthHeaders) {
+            return [
+                'allowed' => false,
+                'headers' => $safeHeaders,
+                'error' => 'Blocked cross-origin redirect on authenticated probe (credential leak prevention)',
+                'stripped_credentials' => true,
+            ];
+        }
+
+        return [
+            'allowed' => true,
+            'headers' => $sameOrigin ? $headers : $safeHeaders,
+            'error' => null,
+            'stripped_credentials' => ! $sameOrigin && $hasAuthHeaders,
+        ];
+    }
+
+    /**
+     * Validate a URL destination against scheme, IPv4+IPv6 DNS resolution, private-IP SSRF policy,
+     * and compute a `CURLOPT_RESOLVE` IP pin to prevent DNS rebinding TOCTOU (4.8).
+     *
+     * @return array{ok:bool, dns_ok:bool, error:string, pin_resolve:?string}
+     */
     public static function validateDestinationUrl(string $url, bool $allowPrivateIps): array
     {
         $clean = ToolCatalogStore::sanitizeUrl($url);
         if ($clean === '') {
-            return ['ok' => false, 'dns_ok' => false, 'error' => 'Invalid URL or forbidden scheme'];
+            return ['ok' => false, 'dns_ok' => false, 'error' => 'Invalid URL or forbidden scheme', 'pin_resolve' => null];
         }
 
         $parsed = parse_url($clean);
         $host = trim((string) ($parsed['host'] ?? ''), '[]');
+        $scheme = strtolower((string) ($parsed['scheme'] ?? 'http'));
+        $port = (int) ($parsed['port'] ?? ($scheme === 'https' ? 443 : 80));
         if ($host === '') {
-            return ['ok' => false, 'dns_ok' => false, 'error' => 'Missing hostname'];
+            return ['ok' => false, 'dns_ok' => false, 'error' => 'Missing hostname', 'pin_resolve' => null];
         }
 
-        if (! $allowPrivateIps && self::isPrivateHost($host)) {
-            return ['ok' => false, 'dns_ok' => true, 'error' => 'Private/loopback destination blocked by policy'];
+        if (filter_var($host, FILTER_VALIDATE_IP) !== false) {
+            if (! $allowPrivateIps && self::isPrivateIp($host)) {
+                return ['ok' => false, 'dns_ok' => true, 'error' => 'Private/loopback destination blocked by policy', 'pin_resolve' => null];
+            }
+
+            return ['ok' => true, 'dns_ok' => true, 'error' => '', 'pin_resolve' => null];
         }
 
-        return ['ok' => true, 'dns_ok' => true, 'error' => ''];
+        $lowerHost = strtolower($host);
+        if (! $allowPrivateIps && ($lowerHost === 'localhost' || str_ends_with($lowerHost, '.localhost'))) {
+            return ['ok' => false, 'dns_ok' => true, 'error' => 'Private/loopback destination blocked by policy', 'pin_resolve' => null];
+        }
+
+        $ips = self::resolveHostIps($lowerHost);
+        if (! $allowPrivateIps) {
+            foreach ($ips as $ip) {
+                if (self::isPrivateIp($ip)) {
+                    return ['ok' => false, 'dns_ok' => true, 'error' => 'Private/loopback destination blocked by policy', 'pin_resolve' => null];
+                }
+            }
+        }
+
+        $pin = null;
+        if ($ips !== []) {
+            $firstIp = $ips[0];
+            $pin = $host.':'.$port.':'.(str_contains($firstIp, ':') ? '['.$firstIp.']' : $firstIp);
+        }
+
+        return ['ok' => true, 'dns_ok' => true, 'error' => '', 'pin_resolve' => $pin];
     }
 
     public static function resolveRedirectUrl(string $baseUrl, string $location): string
@@ -359,6 +535,56 @@ final class ExternalHttpProber
         return ToolCatalogStore::sanitizeUrl($origin.'/'.ltrim($loc, '/'));
     }
 
+    /**
+     * Check whether an IPv4 or IPv6 literal is private, loopback, link-local, ULA, or reserved (4.8).
+     */
+    public static function isPrivateIp(string $ip): bool
+    {
+        $clean = trim($ip, '[]');
+        if (filter_var($clean, FILTER_VALIDATE_IP) === false) {
+            return true;
+        }
+        if (filter_var($clean, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
+            return true;
+        }
+        // Catch IPv4-mapped IPv6 addresses (e.g. ::ffff:127.0.0.1 or ::ffff:10.0.0.1)
+        if (str_contains($clean, ':') && preg_match('/^::ffff:(\d+\.\d+\.\d+\.\d+)$/i', $clean, $m) === 1) {
+            return self::isPrivateIp($m[1]);
+        }
+
+        return false;
+    }
+
+    /**
+     * Resolve both IPv4 (A) and IPv6 (AAAA) addresses for a hostname (4.8).
+     *
+     * @return array<int, string>
+     */
+    public static function resolveHostIps(string $host): array
+    {
+        $ips = [];
+        if (function_exists('dns_get_record')) {
+            $recs = @dns_get_record($host, DNS_A | DNS_AAAA);
+            if (is_array($recs)) {
+                foreach ($recs as $r) {
+                    if (! empty($r['ip']) && is_string($r['ip'])) {
+                        $ips[] = $r['ip'];
+                    } elseif (! empty($r['ipv6']) && is_string($r['ipv6'])) {
+                        $ips[] = $r['ipv6'];
+                    }
+                }
+            }
+        }
+        if ($ips === []) {
+            $v4 = @gethostbynamel($host);
+            if (is_array($v4)) {
+                $ips = array_merge($ips, $v4);
+            }
+        }
+
+        return array_values(array_unique($ips));
+    }
+
     public static function isPrivateHost(string $host): bool
     {
         $h = strtolower(trim($host, '[]'));
@@ -367,16 +593,13 @@ final class ExternalHttpProber
         }
 
         if (filter_var($h, FILTER_VALIDATE_IP) !== false) {
-            return filter_var($h, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false;
+            return self::isPrivateIp($h);
         }
 
-        // Resolve all IPv4 addresses and reject if ANY resolves to private/reserved space (prevents DNS rebinding/dual-A bypass)
-        $ips = @gethostbynamel($h);
-        if (is_array($ips) && $ips !== []) {
-            foreach ($ips as $ip) {
-                if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
-                    return true;
-                }
+        // Resolve ALL IPv4 + IPv6 records and reject if ANY resolves to private/reserved space (4.8)
+        foreach (self::resolveHostIps($h) as $ip) {
+            if (self::isPrivateIp($ip)) {
+                return true;
             }
         }
 

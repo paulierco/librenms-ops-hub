@@ -41,7 +41,7 @@ final class HubController extends Controller
         $sites = $sitesService->listSites($user);
         $health = $healthService->getHealth(false);
         $incidents = $incidentService->getCorrelatedIncidents($allowedLocs, $allowedDevs);
-        $lanHealth = $lanService->getLanHealth($allowedLocs);
+        $lanHealth = $lanService->getLanHealth($allowedLocs, false, $allowedDevs);
         $globalTools = $toolStore->listGlobalTools($user);
         $userPrefs = $toolStore->getUserPreferences($userId);
         $plugins = $discovery->discover();
@@ -185,7 +185,7 @@ final class HubController extends Controller
         $sites = $sitesService->listSites($user);
         $health = $healthService->getHealth(false);
         $incidents = $incidentService->getCorrelatedIncidents($allowedLocs, $allowedDevs, 1, 15);
-        $lanHealth = $lanService->getLanHealth($allowedLocs);
+        $lanHealth = $lanService->getLanHealth($allowedLocs, false, $allowedDevs);
 
         $affected = 0;
         $critical = 0;

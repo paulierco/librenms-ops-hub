@@ -235,35 +235,56 @@ final class NautobotSiteMetadataService
         $timeout = max(2, min(10, (int) ($settings['probe_timeout_seconds'] ?? 3) + 2));
         $verifySsl = (bool) ($settings['probe_verify_ssl'] ?? true);
 
-        $ch = curl_init(rtrim($creds['url'], '/').'/api/dcim/locations/?limit=1000');
-        curl_setopt_array($ch, [
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_FOLLOWLOCATION => false,
-            CURLOPT_CONNECTTIMEOUT => min(3, $timeout),
-            CURLOPT_TIMEOUT => $timeout,
-            CURLOPT_SSL_VERIFYPEER => $verifySsl,
-            CURLOPT_SSL_VERIFYHOST => $verifySsl ? 2 : 0,
-            CURLOPT_HTTPHEADER => [
-                'Authorization: Token '.$creds['token'],
-                'Accept: application/json',
-            ],
-            CURLOPT_USERAGENT => 'LibreNMS-OpsHub-Nautobot/0.7',
-        ]);
-        $body = curl_exec($ch);
-        $errno = curl_errno($ch);
-        $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        unset($ch);
+        $allResults = [];
+        $nextUrl = rtrim($creds['url'], '/').'/api/dcim/locations/?limit=500';
+        $pages = 0;
+        $maxPages = 50; // Up to 25,000 Nautobot locations (4.11 full pagination)
 
-        if ($errno !== 0 || $code < 200 || $code >= 300 || ! is_string($body)) {
+        while ($nextUrl !== '' && $pages < $maxPages) {
+            $pages++;
+            $ch = curl_init($nextUrl);
+            if ($ch === false) {
+                break;
+            }
+            curl_setopt_array($ch, [
+                CURLOPT_RETURNTRANSFER => true,
+                CURLOPT_FOLLOWLOCATION => false,
+                CURLOPT_CONNECTTIMEOUT => min(3, $timeout),
+                CURLOPT_TIMEOUT => $timeout,
+                CURLOPT_SSL_VERIFYPEER => $verifySsl,
+                CURLOPT_SSL_VERIFYHOST => $verifySsl ? 2 : 0,
+                CURLOPT_HTTPHEADER => [
+                    'Authorization: Token '.$creds['token'],
+                    'Accept: application/json',
+                ],
+                CURLOPT_USERAGENT => 'LibreNMS-OpsHub-Nautobot/0.13',
+            ]);
+            $body = curl_exec($ch);
+            $errno = curl_errno($ch);
+            $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+            unset($ch);
+
+            if ($errno !== 0 || $code < 200 || $code >= 300 || ! is_string($body)) {
+                break;
+            }
+
+            $decoded = json_decode($body, true);
+            if (! is_array($decoded) || ! is_array($decoded['results'] ?? null)) {
+                break;
+            }
+            foreach ($decoded['results'] as $row) {
+                if (is_array($row)) {
+                    $allResults[] = $row;
+                }
+            }
+            $nextUrl = is_string($decoded['next'] ?? null) ? trim($decoded['next']) : '';
+        }
+
+        if ($allResults === []) {
             return [];
         }
 
-        $decoded = json_decode($body, true);
-        if (! is_array($decoded) || ! is_array($decoded['results'] ?? null)) {
-            return [];
-        }
-
-        $normalized = self::normalizeNautobotLocations($decoded['results']);
+        $normalized = self::normalizeNautobotLocations($allResults);
         try {
             Cache::put($cacheKey, $normalized, 900);
         } catch (Throwable) {

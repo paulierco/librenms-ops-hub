@@ -34,6 +34,29 @@ final class AccessGuard
         self::PERM_SETTINGS_MANAGE,
     ];
 
+    /**
+     * Build a unified, immutable OpsHubAccessScope for the current user (4.3).
+     */
+    public static function scopeFor(mixed $user = null): OpsHubAccessScope
+    {
+        $isAdmin = self::isAdmin($user);
+        $perms = [];
+        foreach (self::ALL_PERMISSIONS as $p) {
+            if (self::can($user, $p)) {
+                $perms[] = $p;
+            }
+        }
+
+        return new OpsHubAccessScope(
+            locationIds: self::authorizedLocationIds($user),
+            deviceIds: self::authorizedDeviceIds($user),
+            permissions: $perms,
+            isAdmin: $isAdmin,
+            userId: (int) ($user?->user_id ?? $user?->id ?? 0),
+            username: (string) ($user?->username ?? $user?->realname ?? ''),
+        );
+    }
+
     /** Permissions restricted to admins unless explicitly granted via Spatie RBAC. */
     private const ADMIN_DEFAULT_PERMS = [
         self::PERM_TOPOLOGY_MANAGE,

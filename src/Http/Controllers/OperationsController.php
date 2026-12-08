@@ -35,8 +35,9 @@ final class OperationsController extends Controller
         SnapshotStore $snapshots,
     ): View {
         $user = $request->user();
-        $allowedLocs = AccessGuard::authorizedLocationIds($user);
-        $allowedDevs = AccessGuard::authorizedDeviceIds($user);
+        $scope = AccessGuard::scopeFor($user);
+        $allowedLocs = $scope->locationIds;
+        $allowedDevs = $scope->deviceIds;
 
         $subTab = in_array($request->query('tab'), ['lan', 'proactive', 'redundancy', 'compliance', 'timeline', 'infra', 'endpoint', 'path'], true)
             ? (string) $request->query('tab') : 'lan';
@@ -71,6 +72,12 @@ final class OperationsController extends Controller
             ? $pathExplorer->trace($pathSrc, $pathDst, $allowedLocs, $allowedDevs, [
                 'location_id' => $pathSite > 0 ? $pathSite : null,
                 'vrf' => $pathVrf !== '' ? $pathVrf : null,
+                'src_device_id' => $request->filled('src_device_id') ? (int) $request->query('src_device_id') : null,
+                'src_port_id' => $request->filled('src_port_id') ? (int) $request->query('src_port_id') : null,
+                'src_mac' => $request->filled('src_mac') ? trim((string) $request->query('src_mac')) : null,
+                'dst_device_id' => $request->filled('dst_device_id') ? (int) $request->query('dst_device_id') : null,
+                'dst_port_id' => $request->filled('dst_port_id') ? (int) $request->query('dst_port_id') : null,
+                'dst_mac' => $request->filled('dst_mac') ? trim((string) $request->query('dst_mac')) : null,
             ])
             : null;
 
@@ -90,8 +97,8 @@ final class OperationsController extends Controller
             'activeTab' => 'operations',
             'subTab' => $subTab,
             'isAdmin' => AccessGuard::isAdmin($user),
-            'lanHealth' => $lanService->getLanHealth($allowedLocs),
-            'timeline' => $lanService->getTimeline($allowedLocs, $locFilter > 0 ? $locFilter : null, $category, $hours, 150, $beforeId),
+            'lanHealth' => $lanService->getLanHealth($allowedLocs, false, $allowedDevs),
+            'timeline' => $lanService->getTimeline($allowedLocs, $locFilter > 0 ? $locFilter : null, $category, $hours, 150, $beforeId, $allowedDevs),
             'infra' => $lanService->getInfrastructureHealth($snapshots),
             'sites' => $siteService->listSites($user),
             'plugins' => $discovery->discover(),
@@ -121,8 +128,9 @@ final class OperationsController extends Controller
         $t0 = microtime(true);
         $user = $request->user();
         $q = trim((string) $request->query('q', ''));
-        $allowedLocs = AccessGuard::authorizedLocationIds($user);
-        $allowedDevs = AccessGuard::authorizedDeviceIds($user);
+        $scope = AccessGuard::scopeFor($user);
+        $allowedLocs = $scope->locationIds;
+        $allowedDevs = $scope->deviceIds;
 
         $res = $finder->find($q, $allowedLocs, $allowedDevs, [
             'location_id' => $request->filled('location_id') ? (int) $request->query('location_id') : null,
@@ -143,22 +151,29 @@ final class OperationsController extends Controller
 
         $src = trim((string) $request->query('src', ''));
         $dst = trim((string) $request->query('dst', ''));
-        $allowedLocs = AccessGuard::authorizedLocationIds($user);
-        $allowedDevs = AccessGuard::authorizedDeviceIds($user);
+        $scope = AccessGuard::scopeFor($user);
+        $allowedLocs = $scope->locationIds;
+        $allowedDevs = $scope->deviceIds;
 
         return response()->json($explorer->trace($src, $dst, $allowedLocs, $allowedDevs, [
             'location_id' => $request->filled('location_id') ? (int) $request->query('location_id') : null,
             'vrf' => $request->filled('vrf') ? trim((string) $request->query('vrf')) : null,
+            'src_device_id' => $request->filled('src_device_id') ? (int) $request->query('src_device_id') : null,
+            'src_port_id' => $request->filled('src_port_id') ? (int) $request->query('src_port_id') : null,
+            'src_mac' => $request->filled('src_mac') ? trim((string) $request->query('src_mac')) : null,
+            'dst_device_id' => $request->filled('dst_device_id') ? (int) $request->query('dst_device_id') : null,
+            'dst_port_id' => $request->filled('dst_port_id') ? (int) $request->query('dst_port_id') : null,
+            'dst_mac' => $request->filled('dst_mac') ? trim((string) $request->query('dst_mac')) : null,
         ]));
     }
 
     public function lanModuleApi(Request $request, string $module, LanOperationsService $lanService): JsonResponse
     {
-        $allowedLocs = AccessGuard::authorizedLocationIds($request->user());
+        $scope = AccessGuard::scopeFor($request->user());
         $page = max(1, (int) $request->query('page', 1));
         $perPage = max(10, min(200, (int) $request->query('per_page', 40)));
 
-        return response()->json($lanService->getLanModulePage($module, $allowedLocs, $page, $perPage));
+        return response()->json($lanService->getLanModulePage($module, $scope->locationIds, $page, $perPage, $scope->deviceIds));
     }
 
     public function redundancyApi(Request $request, RedundancyResilienceService $service): JsonResponse
