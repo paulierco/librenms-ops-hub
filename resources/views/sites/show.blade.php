@@ -201,18 +201,26 @@
             <iframe id="ohCustomMapFrame" src="{{ $customMaps[0]['view_url'] }}" style="width:100%;height:440px;border:1px solid var(--oh-border, #2c313a);border-radius:8px;background:#111"></iframe>
         @else
             <div class="oh-sub oh-muted" style="text-align:center;padding:24px">
-                No LibreNMS Custom Map contains devices from <strong>{{ $site['location_name'] }}</strong> yet.
-                @if($isAdmin && !empty($site['all_custom_maps']))
-                    <form method="POST" action="{{ route('ops_hub.sites.custom_map.link', ['locationId' => $site['location_id']]) }}" style="display:inline-flex;gap:6px;margin-top:10px;align-items:center">
-                        @csrf
-                        <select name="custom_map_id" class="form-control input-sm" style="width:240px">
-                            @foreach($site['all_custom_maps'] as $am)
-                                <option value="{{ $am['id'] }}">{{ $am['name'] }}</option>
-                            @endforeach
-                        </select>
-                        <button type="submit" class="btn btn-primary btn-sm">Link Custom Map</button>
-                    </form>
-                @endif
+                <div>No LibreNMS Custom Map contains devices from <strong>{{ $site['location_name'] }}</strong> yet.</div>
+                <div style="display:flex;gap:10px;justify-content:center;align-items:center;flex-wrap:wrap;margin-top:12px">
+                    @if($isAdmin)
+                        <form method="POST" action="{{ route('ops_hub.sites.custom_map.generate', ['locationId' => $site['location_id']]) }}" style="margin:0">
+                            @csrf
+                            <button type="submit" class="btn btn-primary btn-sm"><i class="fa fa-magic"></i> Auto-Generate Custom Map from LLDP</button>
+                        </form>
+                    @endif
+                    @if($isAdmin && !empty($site['all_custom_maps']))
+                        <form method="POST" action="{{ route('ops_hub.sites.custom_map.link', ['locationId' => $site['location_id']]) }}" style="display:inline-flex;gap:6px;align-items:center;margin:0">
+                            @csrf
+                            <select name="custom_map_id" class="form-control input-sm" style="width:220px">
+                                @foreach($site['all_custom_maps'] as $am)
+                                    <option value="{{ $am['id'] }}">{{ $am['name'] }}</option>
+                                @endforeach
+                            </select>
+                            <button type="submit" class="btn btn-default btn-sm">Link Existing Map</button>
+                        </form>
+                    @endif
+                </div>
             </div>
         @endif
     </div>

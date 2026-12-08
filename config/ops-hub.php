@@ -39,6 +39,7 @@ return [
     // Scheduled background refresh (runs inside LibreNMS Laravel scheduler)
     'schedule_enabled' => (bool) env('OPS_HUB_SCHEDULE_ENABLED', true),
     'schedule_interval_minutes' => (int) env('OPS_HUB_SCHEDULE_INTERVAL', 5),
+    'auto_sync_custom_maps' => (bool) env('OPS_HUB_AUTO_SYNC_CUSTOM_MAPS', false),
 
     // Optional external endpoints monitored on the Integration Health Dashboard
     'mcp_gateway_url' => (string) env('OPS_HUB_MCP_GATEWAY_URL', ''),

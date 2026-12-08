@@ -177,6 +177,9 @@
                     <label><input type="checkbox" name="schedule_enabled" value="1" {{ !empty($settings['schedule_enabled']) ? 'checked' : '' }}> Enable background snapshot scheduler</label>
                 </div>
                 <div class="checkbox">
+                    <label><input type="checkbox" name="auto_sync_custom_maps" value="1" {{ !empty($settings['auto_sync_custom_maps']) ? 'checked' : '' }}> Auto-build &amp; sync LibreNMS Custom Maps daily (03:15) from LLDP/CDP (preserves manual node positions)</label>
+                </div>
+                <div class="checkbox">
                     <label><input type="checkbox" name="probe_verify_ssl" value="1" {{ !empty($settings['probe_verify_ssl']) ? 'checked' : '' }}> Verify TLS certificates on probes</label>
                 </div>
 

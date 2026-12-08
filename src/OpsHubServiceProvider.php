@@ -11,6 +11,7 @@ use LibreNMS\Interfaces\Plugins\Hooks\SettingsHook;
 use LibreNMS\Interfaces\Plugins\PluginManagerInterface;
 use LibreNMS\Plugins\OpsHub\Console\CheckHealthCommand;
 use LibreNMS\Plugins\OpsHub\Console\RefreshSnapshotsCommand;
+use LibreNMS\Plugins\OpsHub\Console\SyncCustomMapsCommand;
 use LibreNMS\Plugins\OpsHub\Hooks\OpsHubMenu;
 use LibreNMS\Plugins\OpsHub\Hooks\OpsHubSettingsHook;
 use LibreNMS\Plugins\OpsHub\Services\SettingsStore;
@@ -19,7 +20,7 @@ use Throwable;
 final class OpsHubServiceProvider extends ServiceProvider
 {
     public const NAME = 'ops-hub';
-    public const VERSION = '0.3.1';
+    public const VERSION = '0.3.2';
 
     public function register(): void
     {
@@ -44,6 +45,7 @@ final class OpsHubServiceProvider extends ServiceProvider
             $this->commands([
                 RefreshSnapshotsCommand::class,
                 CheckHealthCommand::class,
+                SyncCustomMapsCommand::class,
             ]);
         }
 
@@ -74,6 +76,13 @@ final class OpsHubServiceProvider extends ServiceProvider
                     $event->everyFifteenMinutes();
                 } else {
                     $event->everyThirtyMinutes();
+                }
+
+                if (! empty($settings['auto_sync_custom_maps'])) {
+                    $schedule->command('ops-hub:sync-custom-maps')
+                        ->dailyAt('03:15')
+                        ->withoutOverlapping(30)
+                        ->runInBackground();
                 }
             } catch (Throwable) {
                 // Non-fatal during early artisan bootstrap

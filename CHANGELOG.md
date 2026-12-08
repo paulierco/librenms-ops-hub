@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.3.2 (2026-12-08)
+
+- **Daily Automated LibreNMS Custom Map Sync (`php artisan ops-hub:sync-custom-maps`):**
+  - Idempotently creates or updates native LibreNMS Custom Maps (`menu_group = 'Ops Hub Sites'`, `"{Site} — Auto LLDP"`) for every location with active LLDP/CDP topology.
+  - **Preserves manual node `(x_pos, y_pos)` positions** by default whenever an engineer adjusts a map in LibreNMS's Custom Map editor (`--reset-layout` recalculates all positions; `--dry-run` previews without writing).
+  - Scheduled automatically **daily at 03:15** when **Auto-build & sync LibreNMS Custom Maps daily** is enabled in Ops Hub Settings (or `OPS_HUB_AUTO_SYNC_CUSTOM_MAPS=true`).
+  - Fixes LibreNMS Custom Map `width`/`height` pixel suffix (`1200px` / `700px`) and adds a 1-click **Auto-Generate Custom Map from LLDP** button directly inside the Site 360° Custom Map tab.
+
 ## v0.3.1 (2026-12-08)
 
 - **Site-Scoped Interactive Hierarchical LLDP/CDP Topology (replaces global LibreNMS `/map/` hairball):**

@@ -60,6 +60,7 @@ final class SettingsController extends Controller
             'probe_allow_private_ips' => $request->boolean('probe_allow_private_ips', true),
             'schedule_enabled' => $request->boolean('schedule_enabled', true),
             'schedule_interval_minutes' => $intervalMin,
+            'auto_sync_custom_maps' => $request->boolean('auto_sync_custom_maps', false),
             'mcp_gateway_url' => trim((string) $request->input('mcp_gateway_url', '')),
             'local_llm_url' => trim((string) $request->input('local_llm_url', '')),
             'oxidized_url' => trim((string) $request->input('oxidized_url', '')),

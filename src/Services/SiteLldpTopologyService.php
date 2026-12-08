@@ -314,73 +314,142 @@ final class SiteLldpTopologyService
     }
 
     /**
-     * 1-Click Auto-Generate a native LibreNMS Custom Map from the site's hierarchical LLDP/CDP topology,
-     * preserving clean coordinates so engineers can adjust layout directly in LibreNMS Custom Maps.
+     * Backward-compatible wrapper calling idempotent syncLibreNmsCustomMap().
      *
      * @param array<int, array<string, mixed>> $siteDevices
      */
     public function generateLibreNmsCustomMap(int $locationId, string $locationName, array $siteDevices): ?int
     {
+        $res = $this->syncLibreNmsCustomMap($locationId, $locationName, $siteDevices, true);
+
+        return $res['map_id'];
+    }
+
+    /**
+     * Idempotently create OR update a native LibreNMS Custom Map from a site's LLDP/CDP topology.
+     *
+     * When `$preserveLayout` is true (default), any node whose `device_id` already exists on the map
+     * KEEPS its manually adjusted `(x_pos, y_pos)` coordinates — while new switches and updated LLDP
+     * links are synced automatically.
+     *
+     * @param array<int, array<string, mixed>> $siteDevices
+     * @return array{map_id:?int, action:'created'|'updated'|'skipped', nodes:int, edges:int}
+     */
+    public function syncLibreNmsCustomMap(
+        int $locationId,
+        string $locationName,
+        array $siteDevices,
+        bool $preserveLayout = true,
+        int $minLinks = 0,
+    ): array {
         if (! class_exists(CustomMap::class) || ! Schema::hasTable('custom_maps')) {
-            return null;
+            return ['map_id' => null, 'action' => 'skipped', 'nodes' => 0, 'edges' => 0];
         }
 
         $graph = $this->buildForSite($siteDevices);
-        if ($graph['nodes'] === []) {
-            return null;
+        if ($graph['nodes'] === [] || count($graph['edges']) < $minLinks) {
+            return ['map_id' => null, 'action' => 'skipped', 'nodes' => count($graph['nodes']), 'edges' => count($graph['edges'])];
         }
 
-        return DB::transaction(function () use ($locationId, $locationName, $graph): int {
-            $map = new CustomMap();
-            $map->name = mb_substr($locationName.' — Auto LLDP', 0, 96);
-            $map->menu_group = 'Ops Hub Sites';
-            $map->width = (string) max(1000, $graph['width'] + 80);
-            $map->height = (string) max(600, $graph['height'] + 80);
-            $map->node_align = 10;
-            $map->edge_separation = 10;
-            $map->reverse_arrows = 0;
-            $map->background_type = 'none';
-            $map->options = [
-                'interaction' => ['dragNodes' => true, 'dragView' => true, 'zoomView' => true],
-                'manipulation' => ['enabled' => false],
-                'physics' => ['enabled' => false],
-            ];
-            $map->newnodeconfig = [
-                'borderWidth' => 2,
-                'font' => ['color' => '#f8fafc', 'size' => 14, 'face' => 'arial'],
-                'shape' => 'box',
-                'size' => 25,
-                'label' => true,
-            ];
-            $map->newedgeconfig = [
-                'arrows' => ['to' => ['enabled' => false]],
-                'smooth' => ['type' => 'dynamic'],
-                'font' => ['color' => '#94a3b8', 'size' => 11, 'face' => 'arial', 'align' => 'horizontal'],
-                'label' => true,
-            ];
-            $map->save();
+        $mapName = mb_substr($locationName.' — Auto LLDP', 0, 96);
 
-            $nodeIdByKey = [];
-            foreach ($graph['nodes'] as $n) {
-                $cmNode = new CustomMapNode();
-                $cmNode->custom_map_id = $map->custom_map_id;
-                $cmNode->device_id = $n['device_id'] ?? null;
-                $cmNode->label = mb_substr((string) $n['label'], 0, 50);
-                $cmNode->style = 'box';
-                $cmNode->size = 25;
-                $cmNode->border_width = 2;
-                $cmNode->text_face = 'arial';
-                $cmNode->text_size = 14;
-                $cmNode->text_colour = '#f8fafc';
-                $cmNode->colour_bg = $n['external'] ? '#334155' : '#1e3a5f';
-                $cmNode->colour_bdr = $n['external'] ? '#64748b' : '#3b82f6';
-                $cmNode->x_pos = (int) $n['cx'];
-                $cmNode->y_pos = (int) $n['cy'];
-                $cmNode->save();
+        return DB::transaction(function () use ($locationId, $locationName, $mapName, $graph, $preserveLayout): array {
+            $existing = CustomMap::query()
+                ->where('name', $mapName)
+                ->where('menu_group', 'Ops Hub Sites')
+                ->first();
 
-                $nodeIdByKey[(string) $n['id']] = (int) $cmNode->custom_map_node_id;
+            $action = $existing !== null ? 'updated' : 'created';
+            $map = $existing ?? new CustomMap();
+
+            if ($existing === null) {
+                $map->name = $mapName;
+                $map->menu_group = 'Ops Hub Sites';
+                $map->width = max(1200, $graph['width'] + 120).'px';
+                $map->height = max(700, $graph['height'] + 120).'px';
+                $map->node_align = 10;
+                $map->edge_separation = 10;
+                $map->reverse_arrows = 0;
+                $map->background_type = 'none';
+                $map->options = [
+                    'interaction' => ['dragNodes' => true, 'dragView' => true, 'zoomView' => true],
+                    'manipulation' => ['enabled' => false],
+                    'physics' => ['enabled' => false],
+                ];
+                $map->newnodeconfig = [
+                    'borderWidth' => 2,
+                    'font' => ['color' => '#f8fafc', 'size' => 14, 'face' => 'arial'],
+                    'shape' => 'box',
+                    'size' => 25,
+                    'label' => true,
+                ];
+                $map->newedgeconfig = [
+                    'arrows' => ['to' => ['enabled' => false]],
+                    'smooth' => ['type' => 'dynamic'],
+                    'font' => ['color' => '#94a3b8', 'size' => 11, 'face' => 'arial', 'align' => 'horizontal'],
+                    'label' => true,
+                ];
+                $map->save();
             }
 
+            // Index existing nodes by device_id (or label) so manual coordinates are preserved
+            $existingByDevice = [];
+            $existingByLabel = [];
+            if ($existing !== null) {
+                foreach (CustomMapNode::query()->where('custom_map_id', $map->custom_map_id)->get() as $en) {
+                    if ($en->device_id !== null) {
+                        $existingByDevice[(int) $en->device_id] = $en;
+                    } else {
+                        $existingByLabel[strtolower((string) $en->label)] = $en;
+                    }
+                }
+            }
+
+            $nodeIdByKey = [];
+            $keptNodeIds = [];
+            foreach ($graph['nodes'] as $n) {
+                $devId = isset($n['device_id']) && is_numeric($n['device_id']) ? (int) $n['device_id'] : null;
+                $label = mb_substr((string) $n['label'], 0, 50);
+
+                $cmNode = ($devId !== null && isset($existingByDevice[$devId]))
+                    ? $existingByDevice[$devId]
+                    : ($existingByLabel[strtolower($label)] ?? new CustomMapNode());
+
+                $isNew = ! $cmNode->exists;
+                $cmNode->custom_map_id = $map->custom_map_id;
+                $cmNode->device_id = $devId;
+                $cmNode->label = $label;
+                if ($isNew || ! $preserveLayout) {
+                    $cmNode->style = 'box';
+                    $cmNode->size = 25;
+                    $cmNode->border_width = 2;
+                    $cmNode->text_face = 'arial';
+                    $cmNode->text_size = 14;
+                    $cmNode->text_colour = '#f8fafc';
+                    $cmNode->colour_bg = ! empty($n['external']) ? '#334155' : '#1e3a5f';
+                    $cmNode->colour_bdr = ! empty($n['external']) ? '#64748b' : '#3b82f6';
+                    $cmNode->x_pos = (int) $n['cx'];
+                    $cmNode->y_pos = (int) $n['cy'];
+                }
+                $cmNode->save();
+
+                $nid = (int) $cmNode->custom_map_node_id;
+                $nodeIdByKey[(string) $n['id']] = $nid;
+                $keptNodeIds[] = $nid;
+            }
+
+            // Refresh edges to reflect current LLDP/CDP links
+            CustomMapEdge::query()->where('custom_map_id', $map->custom_map_id)->delete();
+
+            // Remove nodes for devices no longer present in this site's topology
+            if ($keptNodeIds !== []) {
+                CustomMapNode::query()
+                    ->where('custom_map_id', $map->custom_map_id)
+                    ->whereNotIn('custom_map_node_id', $keptNodeIds)
+                    ->delete();
+            }
+
+            $edgeCount = 0;
             foreach ($graph['edges'] as $e) {
                 $n1 = $nodeIdByKey[(string) $e['source']] ?? null;
                 $n2 = $nodeIdByKey[(string) $e['target']] ?? null;
@@ -401,11 +470,17 @@ final class SiteLldpTopologyService
                 $cmEdge->mid_x = (int) $e['mx'];
                 $cmEdge->mid_y = (int) $e['my'];
                 $cmEdge->save();
+                $edgeCount++;
             }
 
             (new SiteAggregatorService())->linkCustomMapToSite($locationId, (int) $map->custom_map_id, $locationName.' (Auto LLDP)');
 
-            return (int) $map->custom_map_id;
+            return [
+                'map_id' => (int) $map->custom_map_id,
+                'action' => $action,
+                'nodes' => count($keptNodeIds),
+                'edges' => $edgeCount,
+            ];
         });
     }
 
