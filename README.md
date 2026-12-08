@@ -31,9 +31,9 @@ Zero hard dependencies on other plugins, zero modifications to LibreNMS core, ze
 
 ---
 
-## Quick Installation (Oracle Server / Linux)
+## Quick Installation
 
-> For the complete step-by-step Oracle Linux / Ubuntu guide (including SELinux, HA/Redis tuning, cron/systemd, and troubleshooting), see **[docs/INSTALL-ORACLE.md](docs/INSTALL-ORACLE.md)**.
+> For the complete step-by-step Linux installation guide (including SELinux, HA/Redis tuning, cron/systemd, and troubleshooting), see **[docs/INSTALL.md](docs/INSTALL.md)**.
 
 Run **as the `librenms` user** (never `root` / `sudo`) from `/opt/librenms`:
 

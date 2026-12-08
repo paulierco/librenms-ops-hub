@@ -1,6 +1,6 @@
-# Oracle Server Installation Manual — LibreNMS Ops Hub
+# Installation Manual — LibreNMS Ops Hub
 
-This guide covers installing `community/librenms-ops-hub` on your **Oracle Cloud / Oracle Linux (8/9)** or **Ubuntu** LibreNMS server where you have SSH access.
+This guide covers installing `community/librenms-ops-hub` on a Linux (Ubuntu / Debian / RHEL / Rocky) LibreNMS server.
 
 ---
 
@@ -64,8 +64,8 @@ mkdir -p /opt/librenms/storage/app/librenms-ops-hub/logos
 chmod 775 /opt/librenms/storage/app/librenms-ops-hub /opt/librenms/storage/app/librenms-ops-hub/logos
 ```
 
-### Oracle Linux (SELinux Enforcing) Note
-If SELinux is enforcing on Oracle Linux 8/9 and you upload Launchpad tool logos, ensure the storage directory has the standard LibreNMS web-writable context:
+### RHEL / Rocky Linux (SELinux Enforcing) Note
+If SELinux is enforcing on your server and you upload Launchpad tool logos, ensure the storage directory has the standard LibreNMS web-writable context:
 
 ```bash
 sudo semanage fcontext -a -t httpd_sys_rw_content_t "/opt/librenms/storage/app/librenms-ops-hub(/.*)?"
