@@ -494,6 +494,7 @@ final class SiteLldpTopologyService
 
             return DB::table('links as lk')
                 ->leftJoin('ports as p', 'p.port_id', '=', 'lk.local_port_id')
+                ->leftJoin('ports_statistics as ps', 'ps.port_id', '=', 'p.port_id')
                 ->leftJoin('devices as rd', 'rd.device_id', '=', 'lk.remote_device_id')
                 ->whereIn('lk.local_device_id', $deviceIds)
                 ->where('lk.active', 1)
@@ -510,7 +511,7 @@ final class SiteLldpTopologyService
                     'p.ifSpeed',
                     'rd.status as remote_status',
                     DB::raw('CASE WHEN p.ifSpeed > 0 THEN GREATEST(COALESCE(p.ifInOctets_rate,0), COALESCE(p.ifOutOctets_rate,0)) * 8 / p.ifSpeed * 100 ELSE 0 END as util_pct'),
-                    DB::raw('(COALESCE(p.ifInErrors_delta,0) + COALESCE(p.ifOutErrors_delta,0) + COALESCE(p.ifInDiscards_delta,0) + COALESCE(p.ifOutDiscards_delta,0)) as err_discards'),
+                    DB::raw('(COALESCE(p.ifInErrors_delta,0) + COALESCE(p.ifOutErrors_delta,0) + COALESCE(ps.ifInDiscards_delta,0) + COALESCE(ps.ifOutDiscards_delta,0)) as err_discards'),
                 ])
                 ->map(static fn ($r): array => (array) $r)
                 ->all();

@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.3.4 (2026-12-08)
+
+- **Fixed HTTP 500 SQL errors in Site 360° `WAN & BGP` and `Traffic` tabs (plus Uplinks & LLDP queries):**
+  - `ifInDiscards_delta` and `ifOutDiscards_delta` live in LibreNMS's `ports_statistics` table, not `ports`. Added `LEFT JOIN ports_statistics` across all 5 affected queries (`SiteAggregatorService`, `LanOperationsService`, `SiteLldpTopologyService`).
+- **Replaced raw JSON dumps in all 7 Site 360° async tabs with rich structured UI tables & widgets:**
+  - `WAN & BGP`: WAN/Uplink interfaces table with speed, In/Out rates, utilization progress bars & errors + BGP Sessions table.
+  - `Traffic`: Top 25 interfaces by utilization with formatted bps/Mbps/Gbps, utilization bars, and clickable port graph links.
+  - `Compliance & Docs`: Completeness KPI strip with progress bar + Devices Missing Serial table.
+  - `Changes`, `Incidents`, `Firmware & Security` (OS matrix + Legacy SNMPv1/v2c exposure), and `Apps & Contacts`: clean structured tables with clickable Device Action drawers.
+
 ## v0.3.3 (2026-12-08)
 
 - **Fixed LibreNMS Dark / Night Mode theming:**

@@ -349,12 +349,13 @@ final class LanOperationsService
             }
             $q = DB::table('ports as p')
                 ->join('devices as d', 'd.device_id', '=', 'p.device_id')
+                ->leftJoin('ports_statistics as ps', 'ps.port_id', '=', 'p.port_id')
                 ->leftJoin('locations as l', 'l.id', '=', 'd.location_id')
                 ->where('d.disabled', 0)->where('d.ignore', 0)
                 ->where('p.deleted', 0)->where('p.disabled', 0)->where('p.ignore', 0)
                 ->where('p.ifOperStatus', 'up')
                 ->where(function ($w): void {
-                    $w->whereRaw('(COALESCE(p.ifInErrors_delta,0) + COALESCE(p.ifOutErrors_delta,0) + COALESCE(p.ifInDiscards_delta,0) + COALESCE(p.ifOutDiscards_delta,0)) > 10')
+                    $w->whereRaw('(COALESCE(p.ifInErrors_delta,0) + COALESCE(p.ifOutErrors_delta,0) + COALESCE(ps.ifInDiscards_delta,0) + COALESCE(ps.ifOutDiscards_delta,0)) > 10')
                         ->orWhereRaw('(p.ifSpeed > 0 AND (GREATEST(COALESCE(p.ifInOctets_rate,0), COALESCE(p.ifOutOctets_rate,0)) * 8 / p.ifSpeed * 100) >= 85)');
                 })->limit(50);
             if ($locs !== null) {

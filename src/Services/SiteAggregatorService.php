@@ -674,13 +674,14 @@ final class SiteAggregatorService
         try {
             $ports = DB::table('ports as p')
                 ->join('devices as d', 'd.device_id', '=', 'p.device_id')
+                ->leftJoin('ports_statistics as ps', 'ps.port_id', '=', 'p.port_id')
                 ->whereIn('p.device_id', $deviceIds)
                 ->where('d.disabled', 0)
                 ->where('d.ignore', 0)
                 ->where('p.deleted', 0)
                 ->where('p.disabled', 0)
                 ->where('p.ignore', 0)
-                ->get(['p.ifAlias', 'p.ifDescr', 'p.ifOperStatus', 'p.ifAdminStatus', 'p.ifSpeed', 'p.ifInOctets_rate', 'p.ifOutOctets_rate', 'p.ifInErrors_delta', 'p.ifOutErrors_delta', 'p.ifInDiscards_delta', 'p.ifOutDiscards_delta']);
+                ->get(['p.ifAlias', 'p.ifDescr', 'p.ifOperStatus', 'p.ifAdminStatus', 'p.ifSpeed', 'p.ifInOctets_rate', 'p.ifOutOctets_rate', 'p.ifInErrors_delta', 'p.ifOutErrors_delta', 'ps.ifInDiscards_delta', 'ps.ifOutDiscards_delta']);
 
             $wanTotal = 0;
             $wanDegraded = 0;
@@ -749,21 +750,35 @@ final class SiteAggregatorService
     /** @param array<int, int> $deviceIds @return array<string, mixed> */
     private function loadWanSection(array $deviceIds): array
     {
-        $wanPorts = DB::table('ports as p')
-            ->join('devices as d', 'd.device_id', '=', 'p.device_id')
-            ->whereIn('p.device_id', $deviceIds)
-            ->where('p.deleted', 0)
-            ->where(function ($q): void {
-                $q->where('p.ifAlias', 'like', '%WAN%')
-                    ->orWhere('p.ifAlias', 'like', '%ISP%')
-                    ->orWhere('p.ifAlias', 'like', '%MPLS%')
-                    ->orWhere('p.ifAlias', 'like', '%DIA%')
-                    ->orWhere('p.ifAlias', 'like', '%Internet%')
-                    ->orWhere('p.ifAlias', 'like', '%Uplink%');
-            })
-            ->limit(40)
-            ->get(['d.device_id', 'd.hostname', 'p.port_id', 'p.ifName', 'p.ifAlias', 'p.ifOperStatus', 'p.ifSpeed', 'p.ifInDiscards_delta', 'p.ifOutDiscards_delta', 'p.ifInErrors_delta', 'p.ifOutErrors_delta'])
-            ->map(static fn ($r): array => (array) $r)->all();
+        $wanPorts = [];
+        try {
+            $wanPorts = DB::table('ports as p')
+                ->join('devices as d', 'd.device_id', '=', 'p.device_id')
+                ->leftJoin('ports_statistics as ps', 'ps.port_id', '=', 'p.port_id')
+                ->whereIn('p.device_id', $deviceIds)
+                ->where('d.disabled', 0)
+                ->where('p.deleted', 0)
+                ->where(function ($q): void {
+                    $q->where('p.ifAlias', 'like', '%WAN%')
+                        ->orWhere('p.ifAlias', 'like', '%ISP%')
+                        ->orWhere('p.ifAlias', 'like', '%MPLS%')
+                        ->orWhere('p.ifAlias', 'like', '%DIA%')
+                        ->orWhere('p.ifAlias', 'like', '%Internet%')
+                        ->orWhere('p.ifAlias', 'like', '%Uplink%')
+                        ->orWhere('p.ifDescr', 'like', '%wan%');
+                })
+                ->limit(40)
+                ->selectRaw(
+                    'd.device_id, d.hostname, p.port_id, p.ifName, p.ifAlias, p.ifOperStatus, p.ifSpeed, '
+                    .'(COALESCE(p.ifInOctets_rate,0) * 8) as in_bps, (COALESCE(p.ifOutOctets_rate,0) * 8) as out_bps, '
+                    .'CASE WHEN p.ifSpeed > 0 THEN ROUND(GREATEST(COALESCE(p.ifInOctets_rate,0), COALESCE(p.ifOutOctets_rate,0)) * 8 / p.ifSpeed * 100, 1) ELSE 0 END as util_pct, '
+                    .'(COALESCE(p.ifInErrors_delta,0) + COALESCE(p.ifOutErrors_delta,0) + COALESCE(ps.ifInDiscards_delta,0) + COALESCE(ps.ifOutDiscards_delta,0)) as err_discards'
+                )
+                ->get()
+                ->map(static fn ($r): array => (array) $r)->all();
+        } catch (Throwable) {
+            $wanPorts = [];
+        }
 
         $bgpPeers = [];
         try {
@@ -771,7 +786,7 @@ final class SiteAggregatorService
                 ->join('devices as d', 'd.device_id', '=', 'b.device_id')
                 ->whereIn('b.device_id', $deviceIds)
                 ->limit(40)
-                ->get(['d.device_id', 'd.hostname', 'b.bgpPeerIdentifier', 'b.bgpPeerRemoteAs', 'b.bgpPeerState', 'b.bgpPeerDescr'])
+                ->get(['d.device_id', 'd.hostname', 'b.bgpPeerIdentifier', 'b.bgpPeerRemoteAs', 'b.bgpPeerState', 'b.bgpPeerAdminStatus', 'b.bgpPeerDescr'])
                 ->map(static fn ($r): array => (array) $r)->all();
         } catch (Throwable) {
             // Non-fatal
@@ -783,16 +798,28 @@ final class SiteAggregatorService
     /** @param array<int, int> $deviceIds @return array<string, mixed> */
     private function loadTrafficSection(array $deviceIds): array
     {
-        $topPorts = DB::table('ports as p')
-            ->join('devices as d', 'd.device_id', '=', 'p.device_id')
-            ->whereIn('p.device_id', $deviceIds)
-            ->where('p.deleted', 0)
-            ->where('p.ifOperStatus', 'up')
-            ->where('p.ifSpeed', '>', 0)
-            ->selectRaw('d.device_id, d.hostname, p.port_id, p.ifName, p.ifAlias, p.ifSpeed, ROUND(GREATEST(p.ifInOctets_rate, p.ifOutOctets_rate) * 8 / p.ifSpeed * 100, 1) as util_pct, (p.ifInErrors_delta + p.ifOutErrors_delta + p.ifInDiscards_delta + p.ifOutDiscards_delta) as err_discards')
-            ->orderByDesc('util_pct')
-            ->limit(25)
-            ->get()->map(static fn ($r): array => (array) $r)->all();
+        $topPorts = [];
+        try {
+            $topPorts = DB::table('ports as p')
+                ->join('devices as d', 'd.device_id', '=', 'p.device_id')
+                ->leftJoin('ports_statistics as ps', 'ps.port_id', '=', 'p.port_id')
+                ->whereIn('p.device_id', $deviceIds)
+                ->where('d.disabled', 0)
+                ->where('p.deleted', 0)
+                ->where('p.ifOperStatus', 'up')
+                ->where('p.ifSpeed', '>', 0)
+                ->selectRaw(
+                    'd.device_id, d.hostname, p.port_id, p.ifName, p.ifAlias, p.ifSpeed, '
+                    .'(COALESCE(p.ifInOctets_rate,0) * 8) as in_bps, (COALESCE(p.ifOutOctets_rate,0) * 8) as out_bps, '
+                    .'ROUND(GREATEST(COALESCE(p.ifInOctets_rate,0), COALESCE(p.ifOutOctets_rate,0)) * 8 / p.ifSpeed * 100, 1) as util_pct, '
+                    .'(COALESCE(p.ifInErrors_delta,0) + COALESCE(p.ifOutErrors_delta,0) + COALESCE(ps.ifInDiscards_delta,0) + COALESCE(ps.ifOutDiscards_delta,0)) as err_discards'
+                )
+                ->orderByDesc('util_pct')
+                ->limit(25)
+                ->get()->map(static fn ($r): array => (array) $r)->all();
+        } catch (Throwable) {
+            $topPorts = [];
+        }
 
         return ['section' => 'traffic', 'top_ports' => $topPorts];
     }
@@ -860,19 +887,25 @@ final class SiteAggregatorService
     private function loadComplianceDocsSection(int $locationId, array $deviceIds): array
     {
         $settings = SettingsStore::all();
-        $missingSerial = (int) DB::table('devices')
+        $missingQuery = DB::table('devices')
             ->whereIn('device_id', $deviceIds)->where('disabled', 0)
-            ->where(function ($q): void { $q->whereNull('serial')->orWhere('serial', ''); })
-            ->count();
-        $total = max(1, count($deviceIds));
+            ->where(function ($q): void { $q->whereNull('serial')->orWhere('serial', ''); });
+        $missingSerial = (int) (clone $missingQuery)->count();
+        $missingRows = $missingQuery
+            ->limit(30)
+            ->get(['device_id', 'hostname', 'os', 'hardware'])
+            ->map(static fn ($r): array => (array) $r)
+            ->all();
+        $monitoredTotal = max(1, (int) DB::table('devices')->whereIn('device_id', $deviceIds)->where('disabled', 0)->count());
 
         return [
             'section' => 'compliance',
             'location_id' => $locationId,
             'authoritative_compliance_sot' => (string) ($settings['sot_compliance'] ?? 'nautobot'),
-            'inventory_serial_completeness_pct' => round((($total - $missingSerial) / $total) * 100, 1),
+            'inventory_serial_completeness_pct' => round((($monitoredTotal - $missingSerial) / $monitoredTotal) * 100, 1),
             'missing_serial_count' => $missingSerial,
-            'total_devices' => count($deviceIds),
+            'total_devices' => $monitoredTotal,
+            'missing_serial_devices' => $missingRows,
         ];
     }
 

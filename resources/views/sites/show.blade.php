@@ -499,13 +499,160 @@
         if (editBtn) editBtn.href = this.dataset.edit;
     }));
 
-    // Async Domain Tabs with Skeleton Loader
+    // Async Domain Tabs with Rich Structured Renderers (zero raw JSON dumps!)
     const tabs = document.querySelectorAll('#ohSiteTabs a');
     const devPane = document.getElementById('ohTabDevices');
     const asyncPane = document.getElementById('ohTabAsync');
     const asyncBody = document.getElementById('ohAsyncBody');
     const cache = {};
     function esc(s) { const d = document.createElement('div'); d.textContent = s == null ? '' : String(s); return d.innerHTML; }
+    function fmtBps(bps) {
+        const v = Number(bps) || 0;
+        if (v >= 1e9) return (v / 1e9).toFixed(2) + ' Gbps';
+        if (v >= 1e6) return (v / 1e6).toFixed(1) + ' Mbps';
+        if (v >= 1e3) return (v / 1e3).toFixed(0) + ' kbps';
+        return Math.round(v) + ' bps';
+    }
+    function fmtSpeed(bps) {
+        const v = Number(bps) || 0;
+        if (v >= 1e9) return (v / 1e9).toFixed(v % 1e9 === 0 ? 0 : 1) + 'G';
+        if (v >= 1e6) return Math.round(v / 1e6) + 'M';
+        return '—';
+    }
+    function utilBar(pct) {
+        const p = Math.max(0, Math.min(100, Number(pct) || 0));
+        const col = p >= 85 ? '#ef4444' : (p >= 65 ? '#f59e0b' : '#10b981');
+        return `<div style="display:flex;align-items:center;gap:8px;min-width:130px"><div class="oh-bar-track" style="flex:1;margin:0"><div class="oh-bar-fill" style="width:${p}%;background:${col}"></div></div><strong style="width:42px;text-align:right;font-size:12px">${p.toFixed(1)}%</strong></div>`;
+    }
+    function devLink(id, host) {
+        return `<a href="javascript:void(0)" onclick="window.openOpsHubDeviceActions(${Number(id)})"><strong>${esc(host)}</strong></a>`;
+    }
+
+    function renderSection(sec, data) {
+        if (data.message && !data.section) {
+            return `<div class="alert alert-danger" style="margin:0">${esc(data.message)}</div>`;
+        }
+        if (sec === 'wan') {
+            const wans = data.wan_ports || [];
+            const bgps = data.bgp_peers || [];
+            let html = `<h5 style="font-weight:700;margin:0 0 8px">WAN &amp; Uplink Interfaces (${wans.length})</h5>`;
+            if (!wans.length) {
+                html += '<div class="oh-sub oh-muted" style="margin-bottom:14px">No ports matched WAN/ISP/MPLS/DIA/Internet/Uplink interface descriptions in this site.</div>';
+            } else {
+                html += '<div class="table-responsive" style="margin-bottom:16px"><table class="table table-condensed table-hover" style="margin:0;font-size:12.5px"><thead><tr class="oh-muted"><th>Device</th><th>Interface / Alias</th><th>Speed</th><th>In / Out</th><th>Utilization</th><th>Errors</th><th>Status</th></tr></thead><tbody>';
+                wans.forEach(p => {
+                    const up = String(p.ifOperStatus || '').toLowerCase() === 'up';
+                    html += `<tr><td>${devLink(p.device_id, p.hostname)}</td><td><a href="/device/${Number(p.device_id)}/tab=port/port=${Number(p.port_id)}"><code>${esc(p.ifName)}</code></a> <span class="oh-muted">${esc(p.ifAlias || '')}</span></td><td>${fmtSpeed(p.ifSpeed)}</td><td class="oh-muted">${fmtBps(p.in_bps)} / ${fmtBps(p.out_bps)}</td><td>${utilBar(p.util_pct)}</td><td>${Number(p.err_discards) > 0 ? '<span class="text-danger">'+Number(p.err_discards)+'</span>' : '0'}</td><td><span class="oh-badge ${up ? 'oh-b-ok' : 'oh-b-crit'}">${up ? 'Up' : esc(p.ifOperStatus || 'Down')}</span></td></tr>`;
+                });
+                html += '</tbody></table></div>';
+            }
+            html += `<h5 style="font-weight:700;margin:0 0 8px">BGP Sessions (${bgps.length})</h5>`;
+            if (!bgps.length) {
+                html += '<div class="oh-sub oh-muted">No BGP peers configured on devices in this site.</div>';
+            } else {
+                html += '<div class="table-responsive"><table class="table table-condensed table-hover" style="margin:0;font-size:12.5px"><thead><tr class="oh-muted"><th>Device</th><th>Peer IP</th><th>Remote AS</th><th>Description</th><th>State</th></tr></thead><tbody>';
+                bgps.forEach(b => {
+                    const est = String(b.bgpPeerState || '').toLowerCase() === 'established';
+                    html += `<tr><td>${devLink(b.device_id, b.hostname)}</td><td><code>${esc(b.bgpPeerIdentifier)}</code></td><td>AS${esc(b.bgpPeerRemoteAs)}</td><td class="oh-muted">${esc(b.bgpPeerDescr || '—')}</td><td><span class="oh-badge ${est ? 'oh-b-ok' : 'oh-b-crit'}">${esc(b.bgpPeerState || 'Unknown')}</span></td></tr>`;
+                });
+                html += '</tbody></table></div>';
+            }
+            return html;
+        }
+
+        if (sec === 'traffic') {
+            const ports = data.top_ports || [];
+            if (!ports.length) return '<div class="oh-sub oh-muted">No active interfaces with traffic rate data found in this site.</div>';
+            let html = '<div class="table-responsive"><table class="table table-condensed table-hover" style="margin:0;font-size:12.5px"><thead><tr class="oh-muted"><th>Device</th><th>Interface / Alias</th><th>Speed</th><th>In Rate</th><th>Out Rate</th><th>Peak Utilization</th><th>Err / Discards</th></tr></thead><tbody>';
+            ports.forEach(p => {
+                html += `<tr><td>${devLink(p.device_id, p.hostname)}</td><td><a href="/device/${Number(p.device_id)}/tab=port/port=${Number(p.port_id)}"><code>${esc(p.ifName)}</code></a> <span class="oh-muted">${esc(p.ifAlias || '')}</span></td><td>${fmtSpeed(p.ifSpeed)}</td><td>${fmtBps(p.in_bps)}</td><td>${fmtBps(p.out_bps)}</td><td>${utilBar(p.util_pct)}</td><td>${Number(p.err_discards) > 0 ? '<span class="text-danger">'+Number(p.err_discards)+'</span>' : '0'}</td></tr>`;
+            });
+            return html + '</tbody></table></div>';
+        }
+
+        if (sec === 'compliance') {
+            const pct = Number(data.inventory_serial_completeness_pct || 0);
+            const missing = data.missing_serial_devices || [];
+            let html = `<div class="oh-kpi-grid" style="grid-template-columns:repeat(auto-fit,minmax(190px,1fr));margin-bottom:14px">
+                <div class="oh-sub"><div class="oh-muted" style="font-size:11.5px">Authoritative Compliance SoT</div><strong style="font-size:18px;text-transform:capitalize">${esc(data.authoritative_compliance_sot || 'nautobot')}</strong></div>
+                <div class="oh-sub"><div class="oh-muted" style="font-size:11.5px">Inventory Serial Completeness</div><strong style="font-size:20px;color:${pct >= 90 ? '#10b981' : '#f59e0b'}">${pct.toFixed(1)}%</strong><div class="oh-bar-track"><div class="oh-bar-fill" style="width:${pct}%;background:${pct >= 90 ? '#10b981' : '#f59e0b'}"></div></div></div>
+                <div class="oh-sub"><div class="oh-muted" style="font-size:11.5px">Devices Missing Serial</div><strong style="font-size:20px;color:${missing.length > 0 ? '#f59e0b' : '#10b981'}">${Number(data.missing_serial_count || 0)}</strong> <span class="oh-muted">/ ${Number(data.total_devices || 0)} monitored</span></div>
+            </div>`;
+            if (missing.length) {
+                html += '<h5 style="font-weight:700;margin:0 0 8px">Devices Missing Serial / Asset Inventory</h5><div class="table-responsive"><table class="table table-condensed" style="margin:0;font-size:12.5px"><thead><tr class="oh-muted"><th>Device</th><th>OS</th><th>Hardware</th></tr></thead><tbody>';
+                missing.forEach(d => {
+                    html += `<tr><td>${devLink(d.device_id, d.hostname)}</td><td>${esc(d.os || '—')}</td><td class="oh-muted">${esc(d.hardware || '—')}</td></tr>`;
+                });
+                html += '</tbody></table></div>';
+            }
+            return html;
+        }
+
+        if (sec === 'changes') {
+            const evs = data.events || [];
+            if (!evs.length) return '<div class="oh-sub oh-muted">No recorded change or system events in the last 7 days.</div>';
+            let html = '<div class="table-responsive"><table class="table table-condensed table-hover" style="margin:0;font-size:12.5px"><thead><tr class="oh-muted"><th>Time</th><th>Type</th><th>Device</th><th>User</th><th>Message</th></tr></thead><tbody>';
+            evs.forEach(e => {
+                html += `<tr><td class="oh-muted" style="white-space:nowrap">${esc(e.datetime)}</td><td><span class="oh-badge oh-b-muted">${esc(e.type || 'system')}</span></td><td>${e.device_id ? devLink(e.device_id, e.hostname) : esc(e.hostname || 'System')}</td><td class="oh-muted">${esc(e.username || '—')}</td><td>${esc(e.message)}</td></tr>`;
+            });
+            return html + '</tbody></table></div>';
+        }
+
+        if (sec === 'incidents') {
+            const alerts = data.active_alerts || [];
+            if (!alerts.length) return '<div class="oh-sub text-success"><i class="fa fa-check-circle"></i> No active alerts in this site.</div>';
+            let html = '<div class="table-responsive"><table class="table table-condensed table-hover" style="margin:0;font-size:12.5px"><thead><tr class="oh-muted"><th>Severity</th><th>Triggered</th><th>Device</th><th>Rule</th><th>State</th></tr></thead><tbody>';
+            alerts.forEach(a => {
+                const crit = String(a.severity || '').toLowerCase() === 'critical';
+                html += `<tr><td><span class="oh-badge ${crit ? 'oh-b-crit' : 'oh-b-warn'}">${esc(a.severity || 'warning')}</span></td><td class="oh-muted" style="white-space:nowrap">${esc(a.timestamp)}</td><td>${devLink(a.device_id, a.hostname)}</td><td><strong>${esc(a.rule_name || 'Alert #' + a.id)}</strong></td><td class="oh-muted">${Number(a.state) === 2 ? 'Acknowledged' : 'Active'}</td></tr>`;
+            });
+            return html + '</tbody></table></div>';
+        }
+
+        if (sec === 'security') {
+            const fw = data.firmware_matrix || {};
+            const snmp = data.legacy_snmp_devices || [];
+            let html = `<div class="row"><div class="col-md-6"><h5 style="font-weight:700;margin:0 0 8px">OS / Firmware Matrix (SoT: ${esc(data.authoritative_firmware_sot || 'nautobot')})</h5><table class="table table-condensed" style="margin:0;font-size:12.5px"><thead><tr class="oh-muted"><th>OS &amp; Version</th><th style="text-align:right">Devices</th></tr></thead><tbody>`;
+            Object.entries(fw).forEach(([k, cnt]) => {
+                html += `<tr><td><code>${esc(k)}</code></td><td style="text-align:right"><strong>${Number(cnt)}</strong></td></tr>`;
+            });
+            html += `</tbody></table></div><div class="col-md-6"><h5 style="font-weight:700;margin:0 0 8px">Legacy SNMP (v1/v2c) Exposure (${Number(data.legacy_snmp_count || 0)})</h5>`;
+            if (!snmp.length) {
+                html += '<div class="oh-sub text-success"><i class="fa fa-shield"></i> All monitored devices in this site use SNMPv3 or no legacy SNMPv1/v2c detected.</div>';
+            } else {
+                html += '<table class="table table-condensed" style="margin:0;font-size:12.5px"><thead><tr class="oh-muted"><th>Device</th><th>SNMP Version</th></tr></thead><tbody>';
+                snmp.forEach(d => {
+                    html += `<tr><td>${devLink(d.device_id, d.hostname)}</td><td><span class="oh-badge oh-b-warn">${esc(d.snmpver)}</span></td></tr>`;
+                });
+                html += '</tbody></table>';
+            }
+            return html + '</div></div>';
+        }
+
+        if (sec === 'contacts') {
+            const contacts = data.snmp_contacts || [];
+            const svcs = data.application_services || [];
+            let html = '<h5 style="font-weight:700;margin:0 0 8px">Local / SNMP Contacts</h5>';
+            html += contacts.length
+                ? '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px">' + contacts.map(c => `<span class="oh-badge oh-b-info"><i class="fa fa-user"></i> ${esc(c)}</span>`).join('') + '</div>'
+                : '<div class="oh-sub oh-muted" style="margin-bottom:14px">No sysContact values found on devices in this site.</div>';
+            html += `<h5 style="font-weight:700;margin:0 0 8px">Application / Service Checks (${svcs.length})</h5>`;
+            if (!svcs.length) {
+                html += '<div class="oh-sub oh-muted">No LibreNMS Nagios/Application service checks configured for this site.</div>';
+            } else {
+                html += '<div class="table-responsive"><table class="table table-condensed" style="margin:0;font-size:12.5px"><thead><tr class="oh-muted"><th>Device</th><th>Service</th><th>Status</th><th>Message</th></tr></thead><tbody>';
+                svcs.forEach(s => {
+                    const st = Number(s.service_status);
+                    const b = st === 0 ? ['oh-b-ok', 'OK'] : (st === 1 ? ['oh-b-warn', 'Warning'] : ['oh-b-crit', 'Critical']);
+                    html += `<tr><td>${devLink(s.device_id, s.hostname)}</td><td><strong>${esc(s.service_type)}</strong> <span class="oh-muted">${esc(s.service_desc || '')}</span></td><td><span class="oh-badge ${b[0]}">${b[1]}</span></td><td class="oh-muted">${esc(s.service_message || '')}</td></tr>`;
+                });
+                html += '</tbody></table></div>';
+            }
+            return html;
+        }
+
+        return '<div class="oh-muted">No renderer available.</div>';
+    }
 
     tabs.forEach(a => a.addEventListener('click', function(e) {
         e.preventDefault();
@@ -517,13 +664,13 @@
         if (cache[sec]) { asyncBody.innerHTML = cache[sec]; return; }
         asyncBody.innerHTML = '<div class="oh-skel" style="width:60%"></div><div class="oh-skel"></div><div class="oh-skel" style="width:80%"></div>';
         fetch('{{ url('/plugin/ops-hub/sites/'.$site['location_id'].'/section') }}/' + encodeURIComponent(sec), { headers: { 'Accept': 'application/json' } })
-            .then(r => r.json())
-            .then(data => {
-                const html = '<pre style="background:transparent;border:0;color:inherit;font-size:12px;max-height:420px;overflow:auto">' + esc(JSON.stringify(data, null, 2)) + '</pre>';
-                cache[sec] = html;
+            .then(r => r.json().then(data => ({ ok: r.ok, data })))
+            .then(({ ok, data }) => {
+                const html = renderSection(sec, data);
+                if (ok && data && data.section) cache[sec] = html;
                 asyncBody.innerHTML = html;
             })
-            .catch(() => { asyncBody.innerHTML = '<div class="text-danger">Failed to load section data.</div>'; });
+            .catch(() => { asyncBody.innerHTML = '<div class="alert alert-danger" style="margin:0">Failed to load section data.</div>'; });
     }));
 })();
 </script>
