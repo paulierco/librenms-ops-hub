@@ -500,48 +500,47 @@ final class RedundancyResilienceService
     private function checkStackRedundancy(?array $allowedLocationIds, ?array $allowedDeviceIds): array
     {
         try {
-            $sensors = $this->loadNormalizedStateSensors($allowedLocationIds, $allowedDeviceIds, [
+            $rawRows = $this->loadRawStateSensors($allowedLocationIds, $allowedDeviceIds, [
                 '%stack%', '%vfl%', '%virtual chassis%', '%chas%', '%member%', '%ring%', '%chain%', '%redund%',
             ]);
-
-            $byDevice = [];
-            foreach ($sensors as $s) {
-                $did = (int) $s['device_id'];
-                $byDevice[$did]['meta'] = $s;
-                $byDevice[$did]['sensors'][] = $s;
+            if ($rawRows === []) {
+                return ['total' => 0, 'critical' => 0, 'warning' => 0, 'has_telemetry' => false, 'items' => []];
             }
 
+            $locByDev = [];
+            foreach ($rawRows as $r) {
+                $locByDev[(int) $r['device_id']] = (int) ($r['location_id'] ?? 0);
+            }
+
+            $findings = SensorHealthNormalizer::evaluateStackSensors($rawRows);
             $items = [];
             $crit = 0;
             $warn = 0;
-            foreach ($byDevice as $did => $entry) {
-                $summary = SensorHealthNormalizer::summarizeStack($entry['sensors']);
-                $status = (string) ($summary['status'] ?? 'healthy');
-                $topology = (string) ($summary['topology'] ?? 'unknown');
-                if ($status === 'healthy' && ! in_array($topology, ['chain', 'disconnected'], true)) {
-                    continue;
-                }
-                $isCrit = $status === 'critical' || $topology === 'disconnected';
+            foreach ($findings as $f) {
+                $sev = (string) ($f['severity'] ?? 'warning');
+                $state = (string) ($f['normalized_state'] ?? '');
+                $isCrit = $sev === 'critical' || $state === 'disconnected';
                 if ($isCrit) {
                     $crit++;
                 } else {
                     $warn++;
                 }
                 $headline = match (true) {
-                    $topology === 'chain' => 'Stack ring operating as chain',
-                    $topology === 'disconnected' => 'Stack topology disconnected / split',
-                    ! empty($summary['failed_members']) => 'Stack member failed or missing',
-                    ! empty($summary['failed_links']) => 'Stack / VFL link degraded or failed',
+                    $state === 'chain' => 'Stack ring operating as chain',
+                    $state === 'disconnected' => 'Stack topology disconnected / split',
+                    ($f['component'] ?? '') === 'stack_member' => 'Stack member failed or missing',
+                    ($f['component'] ?? '') === 'stack_link' => 'Stack / VFL link degraded or failed',
                     default => 'Stack redundancy degraded',
                 };
+                $did = (int) ($f['device_id'] ?? 0);
                 $items[] = [
                     'device_id' => $did,
-                    'hostname' => (string) $entry['meta']['hostname'],
-                    'location_id' => (int) $entry['meta']['location_id'],
-                    'site' => (string) $entry['meta']['site'],
+                    'hostname' => (string) ($f['hostname'] ?? ''),
+                    'location_id' => $locByDev[$did] ?? 0,
+                    'site' => (string) ($f['site'] ?? 'Unassigned'),
                     'severity' => $isCrit ? 'critical' : 'warning',
                     'summary' => $headline,
-                    'detail' => (string) ($summary['summary'] ?? 'Check stack cabling and member state'),
+                    'detail' => (string) ($f['message'] ?? $f['sensor_descr'] ?? 'Check stack cabling and member state'),
                     'recommendation' => 'Inspect stackwise / VFL cabling and member status before next reboot',
                 ];
             }
@@ -550,7 +549,7 @@ final class RedundancyResilienceService
                 'total' => count($items),
                 'critical' => $crit,
                 'warning' => $warn,
-                'has_telemetry' => $byDevice !== [],
+                'has_telemetry' => true,
                 'items' => array_slice($items, 0, 50),
             ];
         } catch (Throwable) {
@@ -568,41 +567,40 @@ final class RedundancyResilienceService
     private function checkPsuRedundancy(?array $allowedLocationIds, ?array $allowedDeviceIds): array
     {
         try {
-            $sensors = $this->loadNormalizedStateSensors($allowedLocationIds, $allowedDeviceIds, [
+            $rawRows = $this->loadRawStateSensors($allowedLocationIds, $allowedDeviceIds, [
                 '%power%', '%psu%', '%supply%', '%rps%', '%pem%',
             ]);
-
-            $byDevice = [];
-            foreach ($sensors as $s) {
-                $did = (int) $s['device_id'];
-                $byDevice[$did]['meta'] = $s;
-                $byDevice[$did]['sensors'][] = $s;
+            if ($rawRows === []) {
+                return ['total' => 0, 'critical' => 0, 'warning' => 0, 'has_telemetry' => false, 'items' => []];
             }
 
+            $locByDev = [];
+            foreach ($rawRows as $r) {
+                $locByDev[(int) $r['device_id']] = (int) ($r['location_id'] ?? 0);
+            }
+
+            $findings = SensorHealthNormalizer::evaluatePowerSensors($rawRows);
             $items = [];
             $crit = 0;
             $warn = 0;
-            foreach ($byDevice as $did => $entry) {
-                $summary = SensorHealthNormalizer::summarizePower($entry['sensors']);
-                $redundancy = (string) ($summary['redundancy'] ?? 'unavailable');
-                $failedCount = (int) ($summary['failed'] ?? 0);
-                if ($redundancy !== 'redundancy_lost' && $failedCount === 0) {
-                    continue;
-                }
-                $isCrit = $failedCount >= 2 || ((int) ($summary['present'] ?? 0) === 0 && $failedCount > 0);
+            foreach ($findings as $f) {
+                $sev = (string) ($f['severity'] ?? 'warning');
+                $state = (string) ($f['normalized_state'] ?? '');
+                $isCrit = $sev === 'critical';
                 if ($isCrit) {
                     $crit++;
                 } else {
                     $warn++;
                 }
+                $did = (int) ($f['device_id'] ?? 0);
                 $items[] = [
                     'device_id' => $did,
-                    'hostname' => (string) $entry['meta']['hostname'],
-                    'location_id' => (int) $entry['meta']['location_id'],
-                    'site' => (string) $entry['meta']['site'],
+                    'hostname' => (string) ($f['hostname'] ?? ''),
+                    'location_id' => $locByDev[$did] ?? 0,
+                    'site' => (string) ($f['site'] ?? 'Unassigned'),
                     'severity' => $isCrit ? 'critical' : 'warning',
-                    'summary' => $redundancy === 'redundancy_lost' ? 'Second power supply failed / redundancy lost' : 'Power supply fault detected',
-                    'detail' => (string) ($summary['summary'] ?? 'Check PSU feeds and power modules'),
+                    'summary' => $state === 'redundancy_lost' ? 'Second power supply failed / redundancy lost' : 'Power supply fault detected',
+                    'detail' => (string) ($f['message'] ?? $f['sensor_descr'] ?? 'Check PSU feeds and power modules'),
                     'recommendation' => 'Verify PDU circuit and replace failed PSU module',
                 ];
             }
@@ -611,7 +609,7 @@ final class RedundancyResilienceService
                 'total' => count($items),
                 'critical' => $crit,
                 'warning' => $warn,
-                'has_telemetry' => $byDevice !== [],
+                'has_telemetry' => true,
                 'items' => array_slice($items, 0, 50),
             ];
         } catch (Throwable) {
@@ -671,12 +669,18 @@ final class RedundancyResilienceService
             $flaggedDevices = [];
 
             // Check HA / cluster state sensors on firewalls
-            $haSensors = $this->loadNormalizedStateSensors($allowedLocationIds, $fwIds, [
+            $haSensors = $this->loadRawStateSensors($allowedLocationIds, $fwIds, [
                 '%ha%', '%failover%', '%cluster%', '%sync%', '%peer%', '%standby%',
             ]);
             foreach ($haSensors as $s) {
-                $sev = (string) ($s['severity'] ?? 'ok');
-                if ($sev === 'ok' || $sev === 'unknown') {
+                $gen = isset($s['state_generic_value']) && is_numeric($s['state_generic_value']) ? (int) $s['state_generic_value'] : null;
+                $descrLower = strtolower((string) ($s['state_descr'] ?? ''));
+                $sev = match (true) {
+                    $gen === SensorHealthNormalizer::GENERIC_CRITICAL || str_contains($descrLower, 'fail') || str_contains($descrLower, 'down') || str_contains($descrLower, 'out of sync') || str_contains($descrLower, 'split') => 'critical',
+                    $gen === SensorHealthNormalizer::GENERIC_WARNING || str_contains($descrLower, 'degrad') || str_contains($descrLower, 'standalone') => 'warning',
+                    default => 'ok',
+                };
+                if ($sev === 'ok') {
                     continue;
                 }
                 $did = (int) $s['device_id'];
@@ -691,9 +695,9 @@ final class RedundancyResilienceService
                     'hostname' => (string) $s['hostname'],
                     'location_id' => (int) $s['location_id'],
                     'site' => (string) $s['site'],
-                    'severity' => $sev === 'critical' ? 'critical' : 'warning',
+                    'severity' => $sev,
                     'summary' => 'Firewall HA peer unavailable or degraded',
-                    'detail' => (string) ($s['sensor_descr'] ?? 'HA Sensor').': '.(string) ($s['state_label'] ?? $sev),
+                    'detail' => (string) ($s['sensor_descr'] ?? 'HA Sensor').': '.(string) ($s['state_descr'] ?? $sev),
                     'recommendation' => 'Check HA heartbeat interface and config sync on peer firewall',
                 ];
             }
@@ -998,7 +1002,15 @@ final class RedundancyResilienceService
      * @param array<int, string> $likePatterns
      * @return array<int, array<string, mixed>>
      */
-    private function loadNormalizedStateSensors(?array $allowedLocationIds, ?array $allowedDeviceIds, array $likePatterns): array
+    /**
+     * Load raw LibreNMS state sensors joined with `state_translations` for SensorHealthNormalizer.
+     *
+     * @param array<int, int>|null $allowedLocationIds
+     * @param array<int, int>|null $allowedDeviceIds
+     * @param array<int, string> $likePatterns
+     * @return array<int, array<string, mixed>>
+     */
+    private function loadRawStateSensors(?array $allowedLocationIds, ?array $allowedDeviceIds, array $likePatterns): array
     {
         if (! Schema::hasTable('sensors')) {
             return [];
@@ -1031,19 +1043,19 @@ final class RedundancyResilienceService
 
         $out = [];
         foreach ($q->limit(3000)->get() as $r) {
-            $norm = SensorHealthNormalizer::normalizeRow([
+            $out[] = [
+                'sensor_id' => (int) $r->sensor_id,
+                'device_id' => (int) $r->device_id,
+                'hostname' => (string) $r->hostname,
+                'os' => (string) ($r->os ?? ''),
+                'location_id' => (int) ($r->location_id ?? 0),
+                'site' => (string) ($r->location ?? 'Unassigned'),
                 'sensor_descr' => (string) ($r->sensor_descr ?? ''),
                 'sensor_type' => (string) ($r->sensor_type ?? ''),
                 'sensor_current' => $r->sensor_current,
                 'state_generic_value' => $r->state_generic_value,
-                'state_descr' => $r->state_descr,
-                'os' => (string) ($r->os ?? ''),
-            ]);
-            $norm['device_id'] = (int) $r->device_id;
-            $norm['hostname'] = (string) $r->hostname;
-            $norm['location_id'] = (int) ($r->location_id ?? 0);
-            $norm['site'] = (string) ($r->location ?? 'Unassigned');
-            $out[] = $norm;
+                'state_descr' => (string) ($r->state_descr ?? ''),
+            ];
         }
 
         return $out;

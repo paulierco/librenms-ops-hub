@@ -79,6 +79,9 @@ final class SiteLldpTopologyService
         $authLookup = $authorizedDeviceIds !== null ? array_fill_keys($authorizedDeviceIds, true) : null;
         $nodes = [];
         foreach ($deviceMap as $did => $d) {
+            if ($authLookup !== null && ! isset($authLookup[(int) $did])) {
+                continue; // Strict RBAC: never expose unauthorized site devices in graph nodes
+            }
             $nodes['d:'.$did] = [
                 'id' => 'd:'.$did,
                 'device_id' => $did,
@@ -468,6 +471,36 @@ final class SiteLldpTopologyService
      *  - Temporarily missing managed nodes (< `$retentionDays`) are marked as missing rather than deleted.
      *  - Only managed nodes missing >= `$retentionDays` (or whose device was decommissioned) are pruned.
      *
+    /**
+     * Resolve immutable `location_id -> custom_map_id` binding when syncing a site
+     * (handles site renames by updating the existing map in place rather than duplicating it).
+     *
+     * @param array<int, array{location_id:int, custom_map_id:int, map_name:string}> $existingBindings
+     * @return array{action:'update'|'create', custom_map_id:?int, next_map_name:string}
+     */
+    public static function resolveMapBindingForSite(int $locationId, string $currentSiteName, array $existingBindings): array
+    {
+        $cleanName = trim($currentSiteName) !== '' ? trim($currentSiteName) : 'Site #'.$locationId;
+        $nextName = 'OpsHub - '.$cleanName;
+
+        foreach ($existingBindings as $b) {
+            if ((int) ($b['location_id'] ?? 0) === $locationId && (int) ($b['custom_map_id'] ?? 0) > 0) {
+                return [
+                    'action' => 'update',
+                    'custom_map_id' => (int) $b['custom_map_id'],
+                    'next_map_name' => $nextName,
+                ];
+            }
+        }
+
+        return [
+            'action' => 'create',
+            'custom_map_id' => null,
+            'next_map_name' => $nextName,
+        ];
+    }
+
+    /**
      * @param array<int, array{id:int, device_id:?int, label:string}> $existingNodes
      * @param array<int, array{id:int, node1_id:int, node2_id:int, port_id:?int}> $existingEdges
      * @param array<int, int> $activeDiscoveredNodeIds Existing CustomMapNode IDs matched in current LLDP run.

@@ -31,8 +31,8 @@ cd /opt/librenms
 # Point Composer at the GitHub repo (no-api avoids GitHub's 60/hr unauthenticated rate limit)
 composer config --global repositories.librenms-ops-hub '{"type":"vcs","url":"https://github.com/paulierco/librenms-ops-hub.git","no-api":true}'
 
-# Install v0.11.0
-./lnms plugin:add community/librenms-ops-hub 0.11.0
+# Install v0.12.0
+./lnms plugin:add community/librenms-ops-hub 0.12.0
 
 # Enable the plugin
 ./lnms plugin:enable ops-hub

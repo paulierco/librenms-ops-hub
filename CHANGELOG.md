@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.12.0 (2026-12-08)
+
+- **10. Complete 19-Scenario Integration & Regression Test Suite (`ProductionScenariosIntegrationTest`) + Bugs Caught by Tests:**
+  - Added dedicated executable PHPUnit tests covering all 19 critical production scenarios: zero monitored devices, core switch failure, Global vs Site 360° canonical parity, all-stale monitoring data, temporary DB outage + Circuit Breaker, healthy PSU with alerting enabled (zero false positives), genuine redundant PSU loss, >500 simultaneous active alerts, two unrelated incidents at the same site, resolved incident followed by new outage (no state bleed), overlapping IP across multiple sites, NAC-only endpoint discovery, expired LLM API key (HTTP 401), SSRF HTTP probe redirect to restricted destination, Custom Map manual element preservation, temporary empty LLDP discovery retention, site rename immutable map binding, single-device user RBAC redaction, and simultaneous background refresh lock contention.
+  - **Bug fix caught by Scenario 18:** Hardened `SiteLldpTopologyService::layoutGraph()` to filter `$deviceMap` directly against `$authorizedDeviceIds` so unauthorized devices at a location are never exposed in graph nodes and always redacted as `External Neighbor (restricted)`.
+  - **Bug fix caught by Scenarios 6–7:** Updated `RedundancyResilienceService` Stack, PSU, and Firewall HA checks to invoke `SensorHealthNormalizer::evaluateStackSensors()` / `evaluatePowerSensors()` directly (eliminating silent exception fallback).
+
 ## v0.11.0 (2026-12-08)
 
 - **8. Enterprise Scalability at 600 Sites & 10,000 Devices:**

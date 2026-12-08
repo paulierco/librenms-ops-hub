@@ -773,6 +773,40 @@ final class SnapshotStore
         return $this->readJsonFile('job_heartbeats.json');
     }
 
+    /**
+     * Execute a background task under an exclusive distributed lock so two concurrent
+     * refresh jobs cannot overlap or corrupt shared snapshots (always releases in `finally`).
+     *
+     * @return array{acquired:bool, result:mixed}
+     */
+    public static function runWithExclusiveLock(string $lockKey, callable $task, int $ttlSeconds = 240, ?object $lockOverride = null): array
+    {
+        $lock = $lockOverride;
+        if ($lock === null && class_exists(Cache::class)) {
+            try {
+                $lock = Cache::lock($lockKey, max(10, $ttlSeconds));
+            } catch (Throwable) {
+                $lock = null;
+            }
+        }
+
+        if ($lock !== null && method_exists($lock, 'get') && ! $lock->get()) {
+            return ['acquired' => false, 'result' => null];
+        }
+
+        try {
+            return ['acquired' => true, 'result' => $task()];
+        } finally {
+            if ($lock !== null && method_exists($lock, 'release')) {
+                try {
+                    $lock->release();
+                } catch (Throwable) {
+                    // Ignore lock release failures
+                }
+            }
+        }
+    }
+
     public function storageDirectory(): string
     {
         $base = function_exists('storage_path')

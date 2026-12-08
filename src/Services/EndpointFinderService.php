@@ -280,6 +280,54 @@ final class EndpointFinderService
         // 5. Local OUI vendor lookup (from LibreNMS native `vendor_ouis` table)
         $vendorByMac = $this->lookupVendors(array_values($macCandidates));
 
+        $results = self::assembleEndpointResults(
+            query: $q,
+            isIpv4: $isIpv4,
+            isIpv6: $isIpv6,
+            fdbRows: $fdbRows,
+            nacStandaloneRows: $nacStandaloneRows,
+            arpFallbackRows: $arpFallbackRows,
+            ipByMac: $ipByMac,
+            vrfByMac: $vrfByMac,
+            nacByPortMac: $nacByPortMac,
+            trunkInfoByPort: $trunkInfoByPort,
+            vendorByMac: $vendorByMac,
+        );
+
+        return [
+            'query' => $q,
+            'type' => $type,
+            'filters' => $normFilters,
+            'results' => array_slice($results, 0, 50),
+        ];
+    }
+
+    /**
+     * Pure endpoint result assembly & ranking across FDB, 802.1X NAC, and ARP / IPv6 ND (unit/integration testable).
+     *
+     * @param array<int, array<string, mixed>> $fdbRows
+     * @param array<int, array<string, mixed>> $nacStandaloneRows
+     * @param array<int, array<string, mixed>> $arpFallbackRows
+     * @param array<string, string> $ipByMac
+     * @param array<string, string> $vrfByMac
+     * @param array<string, array{status:string, username:?string}> $nacByPortMac
+     * @param array<int, array{is_trunk:bool, neighbor_type:?string, neighbor_host:?string}> $trunkInfoByPort
+     * @param array<string, string> $vendorByMac
+     * @return array<int, array<string, mixed>>
+     */
+    public static function assembleEndpointResults(
+        string $query,
+        bool $isIpv4,
+        bool $isIpv6,
+        array $fdbRows,
+        array $nacStandaloneRows,
+        array $arpFallbackRows,
+        array $ipByMac = [],
+        array $vrfByMac = [],
+        array $nacByPortMac = [],
+        array $trunkInfoByPort = [],
+        array $vendorByMac = [],
+    ): array {
         // Track distinct switchports per MAC for movement history indicator
         $portsPerMac = [];
         foreach ($fdbRows as $r) {
@@ -299,7 +347,7 @@ final class EndpointFinderService
 
             $trunkInfo = $trunkInfoByPort[$portId] ?? ['is_trunk' => false, 'neighbor_type' => null, 'neighbor_host' => null];
             $nac = $nacByPortMac[$portId.'|'.$mNorm] ?? null;
-            $lastSeen = ! empty($r['fdb_updated_at']) ? (string) $r['fdb_updated_at'] : ($r['last_polled'] ? (string) $r['last_polled'] : null);
+            $lastSeen = ! empty($r['fdb_updated_at']) ? (string) $r['fdb_updated_at'] : (! empty($r['last_polled']) ? (string) $r['last_polled'] : null);
             $portUp = strtolower((string) ($r['ifOperStatus'] ?? '')) === 'up';
             $hasArp = isset($ipByMac[$mNorm]);
 
@@ -321,7 +369,7 @@ final class EndpointFinderService
             );
 
             $results[] = [
-                'ip' => $ipByMac[$mNorm] ?? (($isIpv4 || $isIpv6) ? $q : null),
+                'ip' => $ipByMac[$mNorm] ?? (($isIpv4 || $isIpv6) ? $query : null),
                 'mac' => self::formatMac($mNorm),
                 'vendor' => $vendorByMac[$mNorm] ?? null,
                 'vrf' => $vrfByMac[$mNorm] ?? null,
@@ -332,7 +380,7 @@ final class EndpointFinderService
                 'interface' => (string) ($r['ifName'] ?? ''),
                 'if_alias' => (string) ($r['ifAlias'] ?? ''),
                 'port_id' => $portId,
-                'vlan' => $r['vlan_vlan'] !== null ? (string) $r['vlan_vlan'].(! empty($r['vlan_name']) ? ' ('.$r['vlan_name'].')' : '') : null,
+                'vlan' => ($r['vlan_vlan'] ?? null) !== null ? (string) $r['vlan_vlan'].(! empty($r['vlan_name']) ? ' ('.$r['vlan_name'].')' : '') : null,
                 'nac_status' => $nac['status'] ?? null,
                 'nac_user' => $nac['username'] ?? null,
                 'port_status' => ucfirst((string) ($r['ifOperStatus'] ?? 'unknown')),
@@ -360,19 +408,19 @@ final class EndpointFinderService
             $hasArp = isset($ipByMac[$mNorm]);
 
             $results[] = [
-                'ip' => $nr['ip_address'] ?: ($ipByMac[$mNorm] ?? null),
+                'ip' => ($nr['ip_address'] ?? '') ?: ($ipByMac[$mNorm] ?? null),
                 'mac' => self::formatMac($mNorm),
                 'vendor' => $vendorByMac[$mNorm] ?? null,
                 'vrf' => $vrfByMac[$mNorm] ?? null,
                 'site' => (string) ($nr['site_name'] ?? 'Unassigned'),
                 'location_id' => (int) ($nr['location_id'] ?? 0),
-                'switch' => (string) $nr['hostname'],
-                'device_id' => (int) $nr['device_id'],
+                'switch' => (string) ($nr['hostname'] ?? ''),
+                'device_id' => (int) ($nr['device_id'] ?? 0),
                 'interface' => (string) ($nr['ifName'] ?? ''),
                 'if_alias' => (string) ($nr['ifAlias'] ?? ''),
                 'port_id' => $portId,
                 'vlan' => ! empty($nr['vlan']) ? (string) $nr['vlan'] : null,
-                'nac_status' => (string) ($nr['authz_status'] ?: $nr['authc_status'] ?: 'authenticated'),
+                'nac_status' => (string) (($nr['authz_status'] ?? '') ?: ($nr['authc_status'] ?? '') ?: 'authenticated'),
                 'nac_user' => ! empty($nr['username']) ? (string) $nr['username'] : null,
                 'port_status' => ucfirst((string) ($nr['ifOperStatus'] ?? 'unknown')),
                 'is_edge_port' => ! $trunkInfo['is_trunk'],
@@ -389,9 +437,9 @@ final class EndpointFinderService
         if ($results === [] && $arpFallbackRows !== []) {
             foreach ($arpFallbackRows as $ar) {
                 $mNorm = self::normalizeMac((string) ($ar['mac_address'] ?? '')) ?? '';
-                $lastSeen = ! empty($ar['updated_at']) ? (string) $ar['updated_at'] : ($ar['last_polled'] ? (string) $ar['last_polled'] : null);
+                $lastSeen = ! empty($ar['updated_at']) ? (string) $ar['updated_at'] : (! empty($ar['last_polled']) ? (string) $ar['last_polled'] : null);
                 $results[] = [
-                    'ip' => (string) ($ar['ipv4_address'] ?? $q),
+                    'ip' => (string) ($ar['ipv4_address'] ?? $query),
                     'mac' => self::formatMac($mNorm),
                     'vendor' => $vendorByMac[$mNorm] ?? null,
                     'vrf' => ! empty($ar['context_name']) ? (string) $ar['context_name'] : null,
@@ -422,12 +470,7 @@ final class EndpointFinderService
             ?: (($b['is_edge_port'] ?? false) ? 1 : 0) <=> (($a['is_edge_port'] ?? false) ? 1 : 0)
             ?: ($b['port_status'] === 'Up' ? 1 : 0) <=> ($a['port_status'] === 'Up' ? 1 : 0));
 
-        return [
-            'query' => $q,
-            'type' => $type,
-            'filters' => $normFilters,
-            'results' => array_slice($results, 0, 50),
-        ];
+        return $results;
     }
 
     /**
