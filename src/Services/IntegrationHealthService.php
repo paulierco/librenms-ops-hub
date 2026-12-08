@@ -60,12 +60,10 @@ final class IntegrationHealthService
             $items[] = $this->probePlugin($key, $meta, $settings);
         }
 
-        $items[] = $this->probeInfrastructureEndpoint(
-            'local_llm',
-            'Local LLM',
-            'Model inference endpoint',
-            $this->resolveLocalLlmUrl($settings, $plugins['ai']['settings'] ?? []),
-            $settings
+        $items[] = $this->probeLlmEndpoint(
+            $settings,
+            $plugins['ai']['settings'] ?? [],
+            $plugins['ai']['settings_url'] ?? null,
         );
 
         $items[] = $this->probeInfrastructureEndpoint(
@@ -348,7 +346,10 @@ final class IntegrationHealthService
             'semaphore' => trim((string) ($pSettings['url'] ?? $this->envOrConfig('semaphore.url', 'SEMAPHORE_URL'))),
             'nautobot' => trim((string) ($pSettings['url'] ?? $this->envOrConfig('nautobot.url', 'NAUTOBOT_URL'))),
             'graylog' => trim((string) ($pSettings['url'] ?? $this->envOrConfig('graylog.url', 'GRAYLOG_URL'))),
-            'webssh' => 'http://127.0.0.1:'.((int) ($pSettings['proxy_port'] ?? 8765)).'/health',
+            'webssh' => self::resolveWebsshHealthUrl(
+                $pSettings,
+                $this->envOrConfig('webssh.proxy_internal_url', 'WEBSSH_PROXY_INTERNAL_URL'),
+            ),
             default => '',
         };
 
@@ -555,12 +556,267 @@ final class IntegrationHealthService
         };
     }
 
-    /** @param array<string, mixed> $hubSettings @param array<string, mixed> $aiSettings */
-    private function resolveLocalLlmUrl(array $hubSettings, array $aiSettings): string
+    /**
+     * Resolve the WebSSH proxy daemon's internal `/healthz` endpoint.
+     *
+     * @param array<string, mixed> $pSettings
+     */
+    public static function resolveWebsshHealthUrl(array $pSettings, string $configuredInternalUrl = ''): string
+    {
+        $base = trim((string) ($pSettings['proxy_internal_url'] ?? ''));
+        if ($base === '') {
+            $base = trim($configuredInternalUrl);
+        }
+        if ($base === '') {
+            $port = (int) ($pSettings['proxy_port'] ?? 8765);
+            $base = 'http://127.0.0.1:'.($port > 0 ? $port : 8765);
+        }
+
+        $base = rtrim($base, '/');
+        if (str_ends_with($base, '/healthz')) {
+            return $base;
+        }
+        if (str_ends_with($base, '/health')) {
+            return substr($base, 0, -7).'/healthz';
+        }
+
+        return $base.'/healthz';
+    }
+
+    /**
+     * Classify the configured LLM backend (Local LLM vs External Cloud LLM API) and build valid probe URLs.
+     *
+     * @param array<string, mixed> $hubSettings
+     * @param array<string, mixed> $aiSettings
+     * @return array{
+     *   configured: bool,
+     *   is_local: bool,
+     *   name: string,
+     *   description: string,
+     *   base_url: string,
+     *   probe_urls: array<int, string>,
+     *   has_api_key: bool,
+     *   model: string
+     * }
+     */
+    public static function resolveLlmTarget(array $hubSettings, array $aiSettings, string $envApiKey = ''): array
     {
         $explicit = trim((string) ($hubSettings['local_llm_url'] ?? ''));
+        $model = trim((string) ($aiSettings['llm_model'] ?? ''));
+        $provider = strtolower(trim((string) ($aiSettings['llm_provider'] ?? '')));
+        $hasApiKey = ! empty($aiSettings['llm_api_key_encrypted'])
+            || trim((string) ($aiSettings['llm_api_key'] ?? '')) !== ''
+            || trim($envApiKey) !== '';
 
-        return $explicit !== '' ? $explicit : trim((string) ($aiSettings['llm_base_url'] ?? $aiSettings['ollama_url'] ?? ''));
+        if ($explicit !== '') {
+            $base = rtrim($explicit, '/');
+            $candidates = [$base];
+            $path = (string) (parse_url($base, PHP_URL_PATH) ?? '');
+            if ($path === '' || $path === '/') {
+                $candidates[] = $base.'/v1/models';
+                $candidates[] = $base.'/api/tags';
+            } elseif (str_ends_with($path, '/v1')) {
+                $candidates = [$base.'/models', $base];
+            }
+
+            return [
+                'configured' => true,
+                'is_local' => true,
+                'name' => 'Local LLM',
+                'description' => 'Local model inference endpoint',
+                'base_url' => $base,
+                'probe_urls' => array_values(array_unique($candidates)),
+                'has_api_key' => $hasApiKey,
+                'model' => $model,
+            ];
+        }
+
+        $aiBase = rtrim(trim((string) ($aiSettings['llm_base_url'] ?? $aiSettings['ollama_url'] ?? '')), '/');
+        if ($aiBase === '' && $hasApiKey) {
+            $aiBase = match ($provider) {
+                'gemini' => 'https://generativelanguage.googleapis.com/v1beta',
+                'anthropic' => 'https://api.anthropic.com',
+                'openai_compatible' => 'https://api.openai.com/v1',
+                default => '',
+            };
+        }
+        if ($aiBase === '') {
+            return [
+                'configured' => false,
+                'is_local' => false,
+                'name' => 'LLM Endpoint',
+                'description' => 'Model inference endpoint',
+                'base_url' => '',
+                'probe_urls' => [],
+                'has_api_key' => $hasApiKey,
+                'model' => $model,
+            ];
+        }
+
+        $parsed = parse_url($aiBase);
+        $host = strtolower((string) ($parsed['host'] ?? ''));
+        $port = (int) ($parsed['port'] ?? 0);
+        $path = rtrim((string) ($parsed['path'] ?? ''), '/');
+
+        $isLocal = $host === 'localhost'
+            || $host === '127.0.0.1'
+            || $host === '::1'
+            || str_ends_with($host, '.local')
+            || str_ends_with($host, '.internal')
+            || str_ends_with($host, '.lan')
+            || $port === 11434
+            || (filter_var($host, FILTER_VALIDATE_IP) !== false
+                && filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false);
+
+        if ($isLocal) {
+            $candidates = str_ends_with($path, '/v1')
+                ? [$aiBase.'/models', $aiBase]
+                : [$aiBase, $aiBase.'/v1/models', $aiBase.'/api/tags'];
+
+            return [
+                'configured' => true,
+                'is_local' => true,
+                'name' => 'Local LLM',
+                'description' => $model !== '' ? 'Local model · '.$model : 'Local model inference endpoint',
+                'base_url' => $aiBase,
+                'probe_urls' => array_values(array_unique($candidates)),
+                'has_api_key' => $hasApiKey,
+                'model' => $model,
+            ];
+        }
+
+        $providerLabel = match (true) {
+            $provider === 'gemini' || str_contains($host, 'generativelanguage.googleapis.com') => 'Gemini',
+            $provider === 'anthropic' || str_contains($host, 'anthropic.com') => 'Anthropic',
+            str_contains($host, 'api.openai.com') => 'OpenAI',
+            str_contains($host, 'openrouter.ai') => 'OpenRouter',
+            str_contains($host, 'groq.com') => 'Groq',
+            str_contains($host, 'mistral.ai') => 'Mistral',
+            str_contains($host, 'deepseek.com') => 'DeepSeek',
+            str_contains($host, 'x.ai') => 'xAI',
+            $host !== '' => $host,
+            default => 'External',
+        };
+
+        $candidates = [];
+        if (str_ends_with($path, '/models')) {
+            $candidates[] = $aiBase;
+        } elseif ($provider === 'anthropic' || str_contains($host, 'anthropic.com')) {
+            $candidates[] = str_ends_with($path, '/v1') ? $aiBase.'/models' : $aiBase.'/v1/models';
+        } elseif ($provider === 'gemini' || str_contains($host, 'generativelanguage.googleapis.com')) {
+            $candidates[] = $aiBase.'/models';
+        } elseif (preg_match('#/(v1|v1beta|v2|openai)$#i', $path)) {
+            $candidates[] = $aiBase.'/models';
+        } else {
+            $candidates[] = $aiBase.'/v1/models';
+            $candidates[] = $aiBase.'/models';
+            $candidates[] = $aiBase;
+        }
+
+        return [
+            'configured' => true,
+            'is_local' => false,
+            'name' => 'LLM API ('.$providerLabel.')',
+            'description' => $model !== '' ? 'External model · '.$model : 'External model inference API',
+            'base_url' => $aiBase,
+            'probe_urls' => array_values(array_unique($candidates)),
+            'has_api_key' => $hasApiKey,
+            'model' => $model,
+        ];
+    }
+
+    /**
+     * Probe either a configured Local LLM or LibreNMS AI's configured external cloud LLM API.
+     *
+     * @param array<string, mixed> $hubSettings
+     * @param array<string, mixed> $aiSettings
+     * @return array<string, mixed>
+     */
+    private function probeLlmEndpoint(array $hubSettings, array $aiSettings, ?string $aiSettingsUrl = null): array
+    {
+        $target = self::resolveLlmTarget(
+            $hubSettings,
+            $aiSettings,
+            $this->envOrConfig('ai_plugin.llm_api_key', 'AI_LLM_API_KEY'),
+        );
+
+        $credDates = is_array($hubSettings['credential_dates'] ?? null) ? $hubSettings['credential_dates'] : [];
+        $credRot = self::evaluateCredentialRotation(
+            isset($credDates['local_llm']) ? (string) $credDates['local_llm'] : null,
+            (int) ($hubSettings['credential_rotation_days'] ?? 90),
+            (int) ($hubSettings['credential_warn_days'] ?? 14),
+        );
+
+        if (! $target['configured']) {
+            return [
+                'key' => 'local_llm',
+                'name' => $target['name'],
+                'category' => 'infrastructure',
+                'status' => 'disabled',
+                'summary' => 'No local or external LLM configured',
+                'checks' => ['connectivity' => 'na', 'authentication' => 'na', 'functional' => 'na'],
+                'functional_label' => 'Model inference endpoint',
+                'latency_ms' => null,
+                'p95_latency_ms' => null,
+                'error_count_1h' => 0,
+                'version' => null,
+                'last_success_at' => null,
+                'credential_rotation' => $credRot,
+                'url' => null,
+                'settings_url' => $aiSettingsUrl,
+            ];
+        }
+
+        $timeout = (int) ($hubSettings['probe_timeout_seconds'] ?? 3);
+        $verifySsl = (bool) ($hubSettings['probe_verify_ssl'] ?? true);
+        $allowPrivate = (bool) ($hubSettings['probe_allow_private_ips'] ?? true);
+
+        $res = null;
+        foreach ($target['probe_urls'] as $candidateUrl) {
+            $res = $this->prober->probe($candidateUrl, $timeout, $verifySsl, $allowPrivate);
+            if ($res['ok'] || $res['http_code'] !== 404) {
+                break;
+            }
+        }
+        $res ??= ['ok' => false, 'status' => 'down', 'http_code' => 0, 'latency_ms' => 0, 'tls_days_remaining' => null, 'error' => 'Unreachable'];
+
+        $missingExternalKey = ! $target['is_local'] && ! $target['has_api_key'] && in_array($res['http_code'], [401, 403], true);
+        $status = $missingExternalKey ? 'degraded' : self::normalizeStatus($res['status']);
+        $authCheck = ! $res['ok']
+            ? 'unknown'
+            : ($missingExternalKey ? 'warn' : 'ok');
+        $funcCheck = ! $res['ok']
+            ? 'fail'
+            : ($missingExternalKey ? 'warn' : 'ok');
+
+        $summary = $res['ok']
+            ? ($missingExternalKey
+                ? ($target['description'].' · API key missing')
+                : ($target['description'].' · '.$res['latency_ms'].' ms'))
+            : ($res['error'] ?? 'Unreachable');
+
+        return [
+            'key' => 'local_llm',
+            'name' => $target['name'],
+            'category' => 'infrastructure',
+            'status' => $status,
+            'summary' => $summary,
+            'checks' => [
+                'connectivity' => $res['ok'] ? 'ok' : 'fail',
+                'authentication' => $authCheck,
+                'functional' => $funcCheck,
+            ],
+            'functional_label' => $target['is_local'] ? 'Local inference endpoint' : 'External LLM API reachability',
+            'latency_ms' => $res['latency_ms'],
+            'p95_latency_ms' => $res['latency_ms'],
+            'error_count_1h' => $res['ok'] ? 0 : 1,
+            'version' => null,
+            'last_success_at' => $res['ok'] ? gmdate('c') : null,
+            'credential_rotation' => $credRot,
+            'tls_days_remaining' => $res['tls_days_remaining'],
+            'url' => $target['base_url'],
+            'settings_url' => $aiSettingsUrl,
+        ];
     }
 
     /** @param array<string, mixed> $hubSettings @param array<string, mixed> $aiSettings */

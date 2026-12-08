@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.3.5 (2026-12-08)
+
+- **Fixed WebSSH proxy health probe always returning HTTP 404 (`Degraded`):**
+  - `librenms-webssh-proxy` exposes `/healthz` (not `/health`), and configures its base URL via `WEBSSH_PROXY_INTERNAL_URL` / `config('webssh.proxy_internal_url')`. Ops Hub now resolves the internal proxy URL and probes `/healthz`.
+- **Fixed misleading "Local LLM — HTTP 404" probe when using an external cloud LLM API:**
+  - Ops Hub now classifies LibreNMS AI's configured `llm_base_url` honestly: self-hosted/localhost/private/Ollama endpoints show as **Local LLM**, while cloud APIs show as **LLM API (Gemini / OpenAI / Anthropic / OpenRouter / Groq / etc.)** with the active model name.
+  - Probes the provider's valid `/models` (or `/v1/models`) endpoint instead of the bare base URL (which returns HTTP 404 on cloud LLM APIs), and checks whether an API key is configured.
+
 ## v0.3.4 (2026-12-08)
 
 - **Fixed HTTP 500 SQL errors in Site 360° `WAN & BGP` and `Traffic` tabs (plus Uplinks & LLDP queries):**

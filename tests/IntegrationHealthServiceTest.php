@@ -52,4 +52,71 @@ final class IntegrationHealthServiceTest extends TestCase
         self::assertStringContainsString('librenms_opshub_integration_status{integration="mtr",category="plugin"} 0.5', $prom);
         self::assertStringContainsString('librenms_opshub_integration_latency_ms{integration="nautobot",category="plugin"} 42', $prom);
     }
+
+    public function testWebsshHealthUrlUsesHealthzEndpoint(): void
+    {
+        self::assertSame(
+            'http://127.0.0.1:8765/healthz',
+            IntegrationHealthService::resolveWebsshHealthUrl([]),
+        );
+        self::assertSame(
+            'http://127.0.0.1:9000/healthz',
+            IntegrationHealthService::resolveWebsshHealthUrl([], 'http://127.0.0.1:9000/'),
+        );
+        self::assertSame(
+            'http://10.0.0.5:8765/healthz',
+            IntegrationHealthService::resolveWebsshHealthUrl(['proxy_internal_url' => 'http://10.0.0.5:8765/health']),
+        );
+    }
+
+    public function testLlmTargetClassifiesCloudApiVsLocalLlm(): void
+    {
+        // External Gemini API configured via LibreNMS AI
+        $gemini = IntegrationHealthService::resolveLlmTarget([], [
+            'llm_provider' => 'gemini',
+            'llm_base_url' => 'https://generativelanguage.googleapis.com/v1beta',
+            'llm_model' => 'gemini-2.5-flash',
+            'llm_api_key_encrypted' => 'enc-secret',
+        ]);
+        self::assertTrue($gemini['configured']);
+        self::assertFalse($gemini['is_local']);
+        self::assertSame('LLM API (Gemini)', $gemini['name']);
+        self::assertSame(['https://generativelanguage.googleapis.com/v1beta/models'], $gemini['probe_urls']);
+        self::assertTrue($gemini['has_api_key']);
+
+        // External OpenAI API configured via LibreNMS AI
+        $openai = IntegrationHealthService::resolveLlmTarget([], [
+            'llm_provider' => 'openai_compatible',
+            'llm_base_url' => 'https://api.openai.com/v1',
+            'llm_model' => 'gpt-4o-mini',
+            'llm_api_key_encrypted' => 'enc-secret',
+        ]);
+        self::assertFalse($openai['is_local']);
+        self::assertSame('LLM API (OpenAI)', $openai['name']);
+        self::assertSame(['https://api.openai.com/v1/models'], $openai['probe_urls']);
+
+        // External Anthropic API without /v1 suffix
+        $anthropic = IntegrationHealthService::resolveLlmTarget([], [
+            'llm_provider' => 'anthropic',
+            'llm_base_url' => 'https://api.anthropic.com',
+            'llm_api_key_encrypted' => 'enc-secret',
+        ]);
+        self::assertFalse($anthropic['is_local']);
+        self::assertSame('LLM API (Anthropic)', $anthropic['name']);
+        self::assertSame(['https://api.anthropic.com/v1/models'], $anthropic['probe_urls']);
+
+        // Local Ollama instance
+        $ollama = IntegrationHealthService::resolveLlmTarget([], [
+            'llm_provider' => 'openai_compatible',
+            'llm_base_url' => 'http://127.0.0.1:11434/v1',
+            'llm_model' => 'llama3.1:8b',
+        ]);
+        self::assertTrue($ollama['is_local']);
+        self::assertSame('Local LLM', $ollama['name']);
+        self::assertSame(['http://127.0.0.1:11434/v1/models', 'http://127.0.0.1:11434/v1'], $ollama['probe_urls']);
+
+        // Unconfigured
+        $none = IntegrationHealthService::resolveLlmTarget([], []);
+        self::assertFalse($none['configured']);
+    }
 }
