@@ -194,7 +194,70 @@ final class SnapshotStore
     }
 
     /**
-     * List all pre-computed site snapshots (fast indexed read for 600+ sites).
+     * Evaluate explicit snapshot freshness policy:
+     *  - 0–5 min   -> fresh   (Live)
+     *  - 5–10 min  -> delayed (Delayed)
+     *  - 10–20 min -> stale   (Stale)
+     *  - >20 min   -> unknown (Unknown — last known state preserved separately)
+     *
+     * @return array{state:'fresh'|'delayed'|'stale'|'unknown', age_seconds:?int, age_human:string, label:string, is_live:bool}
+     */
+    public static function evaluateFreshness(?string $refreshedAt, ?int $now = null): array
+    {
+        if ($refreshedAt === null || trim($refreshedAt) === '') {
+            return ['state' => 'unknown', 'age_seconds' => null, 'age_human' => 'unknown', 'label' => 'Unknown', 'is_live' => false];
+        }
+
+        $ts = strtotime($refreshedAt);
+        if ($ts === false) {
+            return ['state' => 'unknown', 'age_seconds' => null, 'age_human' => 'unknown', 'label' => 'Unknown', 'is_live' => false];
+        }
+
+        $ageSec = max(0, ($now ?? time()) - $ts);
+        $ageMin = (int) floor($ageSec / 60);
+        $ageHuman = $ageSec < 60 ? $ageSec.'s ago' : IncidentHandoverService::formatDuration($ageMin).' ago';
+
+        if ($ageSec <= 300) {
+            return ['state' => 'fresh', 'age_seconds' => $ageSec, 'age_human' => $ageHuman, 'label' => 'Fresh', 'is_live' => true];
+        }
+        if ($ageSec <= 600) {
+            return ['state' => 'delayed', 'age_seconds' => $ageSec, 'age_human' => $ageHuman, 'label' => 'Delayed', 'is_live' => false];
+        }
+        if ($ageSec <= 1200) {
+            return ['state' => 'stale', 'age_seconds' => $ageSec, 'age_human' => $ageHuman, 'label' => 'Stale', 'is_live' => false];
+        }
+
+        return ['state' => 'unknown', 'age_seconds' => $ageSec, 'age_human' => $ageHuman, 'label' => 'Unknown (>20m)', 'is_live' => false];
+    }
+
+    /**
+     * Apply the freshness policy to a single site snapshot, preserving `last_known_status` &
+     * `last_known_score` while marking snapshots >20m old as `unknown` so failed background
+     * jobs never masquerade as verified healthy sites.
+     *
+     * @param array<string, mixed> $snap
+     * @return array<string, mixed>
+     */
+    public static function applyFreshnessPolicy(array $snap, ?int $now = null): array
+    {
+        $refreshed = isset($snap['refreshed_at']) ? (string) $snap['refreshed_at'] : null;
+        $f = self::evaluateFreshness($refreshed, $now);
+        $snap['freshness'] = $f;
+        $snap['last_known_status'] = $snap['last_known_status'] ?? ($snap['status'] ?? 'unknown');
+        $snap['last_known_score'] = $snap['last_known_score'] ?? ($snap['health_score'] ?? null);
+
+        if ($f['state'] === 'unknown' && ($snap['status'] ?? '') !== 'unmonitored') {
+            $snap['status'] = 'unknown';
+            $snap['health_score'] = null;
+            $snap['override'] = 'Snapshot expired ('.$f['age_human'].')';
+            $snap['primary_issue'] = 'Last known: '.ucfirst((string) $snap['last_known_status']).' (snapshot '.$f['age_human'].')';
+        }
+
+        return $snap;
+    }
+
+    /**
+     * List all pre-computed site snapshots (fast indexed read for 600+ sites) with freshness policy applied.
      *
      * @param array<int, int>|null $authorizedLocationIds Null means all locations allowed.
      * @return array<int, array<string, mixed>>
@@ -237,13 +300,11 @@ final class SnapshotStore
                     $base = (array) $r;
                     $decoded = is_string($r->payload_json ?? null) ? json_decode($r->payload_json, true) : null;
                     unset($base['payload_json']);
-                    if (is_array($decoded)) {
-                        unset($decoded['devices'], $decoded['topology']);
+                    $merged = is_array($decoded)
+                        ? array_merge($base, array_diff_key($decoded, ['devices' => true, 'topology' => true]))
+                        : $base;
 
-                        return array_merge($base, $decoded);
-                    }
-
-                    return $base;
+                    return self::applyFreshnessPolicy($merged);
                 })->all();
             } catch (Throwable) {
                 // Fallback below
@@ -260,7 +321,7 @@ final class SnapshotStore
             if ($authorizedLocationIds !== null && ! in_array($locId, $authorizedLocationIds, true)) {
                 continue;
             }
-            $out[] = $snap;
+            $out[] = self::applyFreshnessPolicy($snap);
         }
 
         usort($out, static fn (array $a, array $b): int => ((int) ($a['health_score'] ?? 100)) <=> ((int) ($b['health_score'] ?? 100)));

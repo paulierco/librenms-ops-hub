@@ -25,6 +25,7 @@ final class OperationsController extends Controller
     ): View {
         $user = $request->user();
         $allowedLocs = AccessGuard::authorizedLocationIds($user);
+        $allowedDevs = AccessGuard::authorizedDeviceIds($user);
 
         $subTab = in_array($request->query('tab'), ['lan', 'timeline', 'infra', 'endpoint'], true)
             ? (string) $request->query('tab') : 'lan';
@@ -33,9 +34,16 @@ final class OperationsController extends Controller
         $locFilter = (int) $request->query('location_id', 0);
         $rawMode = $request->boolean('raw');
         $endpointQuery = trim((string) $request->query('q', ''));
+        $epSite = (int) $request->query('ep_site', 0);
+        $epVlan = trim((string) $request->query('ep_vlan', ''));
+        $epVrf = trim((string) $request->query('ep_vrf', ''));
 
         $endpointResult = ($subTab === 'endpoint' && $endpointQuery !== '')
-            ? $endpointFinder->find($endpointQuery, $allowedLocs)
+            ? $endpointFinder->find($endpointQuery, $allowedLocs, $allowedDevs, [
+                'location_id' => $epSite > 0 ? $epSite : null,
+                'vlan' => is_numeric($epVlan) ? (int) $epVlan : null,
+                'vrf' => $epVrf !== '' ? $epVrf : null,
+            ])
             : null;
 
         return view('ops-hub::operations.index', [
@@ -51,16 +59,25 @@ final class OperationsController extends Controller
             'locationFilter' => $locFilter,
             'rawMode' => $rawMode,
             'endpointQuery' => $endpointQuery,
+            'epSite' => $epSite,
+            'epVlan' => $epVlan,
+            'epVrf' => $epVrf,
             'endpointResult' => $endpointResult,
         ]);
     }
 
     public function findEndpointApi(Request $request, EndpointFinderService $finder): JsonResponse
     {
+        $user = $request->user();
         $q = trim((string) $request->query('q', ''));
-        $allowedLocs = AccessGuard::authorizedLocationIds($request->user());
+        $allowedLocs = AccessGuard::authorizedLocationIds($user);
+        $allowedDevs = AccessGuard::authorizedDeviceIds($user);
 
-        return response()->json($finder->find($q, $allowedLocs));
+        return response()->json($finder->find($q, $allowedLocs, $allowedDevs, [
+            'location_id' => $request->filled('location_id') ? (int) $request->query('location_id') : null,
+            'vlan' => $request->filled('vlan') && is_numeric($request->query('vlan')) ? (int) $request->query('vlan') : null,
+            'vrf' => $request->filled('vrf') ? trim((string) $request->query('vrf')) : null,
+        ]));
     }
 
     public function lanModuleApi(Request $request, string $module, LanOperationsService $lanService): JsonResponse

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace LibreNMS\Plugins\OpsHub\Services;
 
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use LibreNMS\Plugins\OpsHub\Contracts\HealthCheckable;
 use LibreNMS\Plugins\OpsHub\Services\Adapters\ExternalHttpProber;
@@ -726,7 +727,135 @@ final class IntegrationHealthService
     }
 
     /**
-     * Probe either a configured Local LLM or LibreNMS AI's configured external cloud LLM API.
+     * Pure, unit-testable evaluator for an authenticated LLM `/models` probe response.
+     *
+     * Verifies DNS, TCP/HTTPS connectivity, TLS, REAL credential acceptance (401/403 when
+     * auth headers were sent = Auth FAIL, never false-green!), and model availability.
+     *
+     * @param array<string, mixed> $target
+     * @param array<string, mixed> $probeRes
+     * @return array{
+     *   status: 'operational'|'degraded'|'unavailable',
+     *   summary: string,
+     *   checks: array{dns:string, connectivity:string, tls:string, authentication:string, model_availability:string, functional:string},
+     *   model_found: ?bool
+     * }
+     */
+    public static function evaluateLlmProbeResult(array $target, array $probeRes, bool $sentAuth): array
+    {
+        $httpCode = (int) ($probeRes['http_code'] ?? 0);
+        $dnsOk = (bool) ($probeRes['dns_ok'] ?? ($httpCode > 0));
+        $tlsOk = $probeRes['tls_ok'] ?? null;
+        $tlsDays = isset($probeRes['tls_days_remaining']) ? (int) $probeRes['tls_days_remaining'] : null;
+        $latency = (int) ($probeRes['latency_ms'] ?? 0);
+        $model = trim((string) ($target['model'] ?? ''));
+
+        $dnsCheck = $dnsOk ? 'ok' : 'fail';
+        $tlsCheck = $tlsOk === null ? 'na' : (! $tlsOk ? 'fail' : ($tlsDays !== null && $tlsDays <= 14 ? 'warn' : 'ok'));
+
+        if ($httpCode === 0) {
+            return [
+                'status' => 'unavailable',
+                'summary' => (string) ($probeRes['error'] ?? 'Connection failed'),
+                'checks' => [
+                    'dns' => $dnsCheck,
+                    'connectivity' => 'fail',
+                    'tls' => $tlsCheck,
+                    'authentication' => 'unknown',
+                    'model_availability' => 'unknown',
+                    'functional' => 'fail',
+                ],
+                'model_found' => null,
+            ];
+        }
+
+        // Auth failure: credentials were actually sent and rejected with 401/403!
+        if (in_array($httpCode, [401, 403], true)) {
+            if ($sentAuth) {
+                return [
+                    'status' => 'unavailable',
+                    'summary' => sprintf('Authentication rejected (HTTP %d — invalid or expired API key)', $httpCode),
+                    'checks' => [
+                        'dns' => $dnsCheck,
+                        'connectivity' => 'ok',
+                        'tls' => $tlsCheck,
+                        'authentication' => 'fail',
+                        'model_availability' => 'unknown',
+                        'functional' => 'fail',
+                    ],
+                    'model_found' => null,
+                ];
+            }
+
+            return [
+                'status' => 'degraded',
+                'summary' => sprintf('%s · API key not configured (HTTP %d)', (string) ($target['description'] ?? 'LLM API'), $httpCode),
+                'checks' => [
+                    'dns' => $dnsCheck,
+                    'connectivity' => 'ok',
+                    'tls' => $tlsCheck,
+                    'authentication' => 'warn',
+                    'model_availability' => 'unknown',
+                    'functional' => 'warn',
+                ],
+                'model_found' => null,
+            ];
+        }
+
+        if ($httpCode < 200 || $httpCode >= 300) {
+            return [
+                'status' => $httpCode >= 500 ? 'unavailable' : 'degraded',
+                'summary' => (string) ($probeRes['error'] ?? ('HTTP '.$httpCode)),
+                'checks' => [
+                    'dns' => $dnsCheck,
+                    'connectivity' => 'ok',
+                    'tls' => $tlsCheck,
+                    'authentication' => 'unknown',
+                    'model_availability' => 'unknown',
+                    'functional' => 'fail',
+                ],
+                'model_found' => null,
+            ];
+        }
+
+        // HTTP 2xx: credentials accepted! Verify configured model exists in returned catalog (best effort)
+        $modelFound = null;
+        $body = is_string($probeRes['body'] ?? null) ? $probeRes['body'] : '';
+        if ($model !== '' && $body !== '') {
+            $decoded = json_decode($body, true);
+            if (is_array($decoded)) {
+                $available = self::extractModelIds($decoded);
+                if ($available !== []) {
+                    $modelFound = self::matchesModelId($model, $available);
+                }
+            }
+        }
+
+        $modelCheck = $modelFound === false ? 'warn' : ($modelFound === true ? 'ok' : ($model === '' ? 'na' : 'ok'));
+        $degraded = $modelFound === false || $tlsCheck === 'warn' || $latency >= 2500;
+        $status = $degraded ? 'degraded' : 'operational';
+
+        $summary = $modelFound === false
+            ? sprintf('Auth OK, but configured model "%s" not found in provider list · %d ms', $model, $latency)
+            : sprintf('%s · auth verified%s · %d ms', (string) ($target['description'] ?? 'LLM API'), $modelFound === true ? ' · model ready' : '', $latency);
+
+        return [
+            'status' => $status,
+            'summary' => $summary,
+            'checks' => [
+                'dns' => $dnsCheck,
+                'connectivity' => 'ok',
+                'tls' => $tlsCheck,
+                'authentication' => 'ok',
+                'model_availability' => $modelCheck,
+                'functional' => $modelFound === false ? 'warn' : 'ok',
+            ],
+            'model_found' => $modelFound,
+        ];
+    }
+
+    /**
+     * Probe either a configured Local LLM or LibreNMS AI's external cloud LLM API with real auth headers.
      *
      * @param array<string, mixed> $hubSettings
      * @param array<string, mixed> $aiSettings
@@ -734,11 +863,8 @@ final class IntegrationHealthService
      */
     private function probeLlmEndpoint(array $hubSettings, array $aiSettings, ?string $aiSettingsUrl = null): array
     {
-        $target = self::resolveLlmTarget(
-            $hubSettings,
-            $aiSettings,
-            $this->envOrConfig('ai_plugin.llm_api_key', 'AI_LLM_API_KEY'),
-        );
+        $envKey = $this->envOrConfig('ai_plugin.llm_api_key', 'AI_LLM_API_KEY');
+        $target = self::resolveLlmTarget($hubSettings, $aiSettings, $envKey);
 
         $credDates = is_array($hubSettings['credential_dates'] ?? null) ? $hubSettings['credential_dates'] : [];
         $credRot = self::evaluateCredentialRotation(
@@ -754,7 +880,7 @@ final class IntegrationHealthService
                 'category' => 'infrastructure',
                 'status' => 'disabled',
                 'summary' => 'No local or external LLM configured',
-                'checks' => ['connectivity' => 'na', 'authentication' => 'na', 'functional' => 'na'],
+                'checks' => ['dns' => 'na', 'connectivity' => 'na', 'tls' => 'na', 'authentication' => 'na', 'model_availability' => 'na', 'functional' => 'na'],
                 'functional_label' => 'Model inference endpoint',
                 'latency_ms' => null,
                 'p95_latency_ms' => null,
@@ -767,55 +893,176 @@ final class IntegrationHealthService
             ];
         }
 
+        $apiKey = $this->resolveLlmApiKey($aiSettings, $envKey);
+        $provider = strtolower(trim((string) ($aiSettings['llm_provider'] ?? '')));
+        $authHeaders = self::buildLlmAuthHeaders($provider, $target['base_url'], $apiKey);
+        $sentAuth = $authHeaders !== [];
+
         $timeout = (int) ($hubSettings['probe_timeout_seconds'] ?? 3);
         $verifySsl = (bool) ($hubSettings['probe_verify_ssl'] ?? true);
         $allowPrivate = (bool) ($hubSettings['probe_allow_private_ips'] ?? true);
 
         $res = null;
         foreach ($target['probe_urls'] as $candidateUrl) {
-            $res = $this->prober->probe($candidateUrl, $timeout, $verifySsl, $allowPrivate);
-            if ($res['ok'] || $res['http_code'] !== 404) {
+            $res = $this->prober->probe($candidateUrl, max(4, $timeout), $verifySsl, $allowPrivate, $authHeaders, true);
+            if ($res['http_code'] > 0 && $res['http_code'] !== 404) {
                 break;
             }
         }
-        $res ??= ['ok' => false, 'status' => 'down', 'http_code' => 0, 'latency_ms' => 0, 'tls_days_remaining' => null, 'error' => 'Unreachable'];
+        $res ??= ['ok' => false, 'status' => 'down', 'dns_ok' => false, 'tls_ok' => null, 'http_code' => 0, 'latency_ms' => 0, 'tls_days_remaining' => null, 'body' => null, 'error' => 'Unreachable'];
 
-        $missingExternalKey = ! $target['is_local'] && ! $target['has_api_key'] && in_array($res['http_code'], [401, 403], true);
-        $status = $missingExternalKey ? 'degraded' : self::normalizeStatus($res['status']);
-        $authCheck = ! $res['ok']
-            ? 'unknown'
-            : ($missingExternalKey ? 'warn' : 'ok');
-        $funcCheck = ! $res['ok']
-            ? 'fail'
-            : ($missingExternalKey ? 'warn' : 'ok');
+        $eval = self::evaluateLlmProbeResult($target, $res, $sentAuth);
+        $isOperational = $eval['status'] === 'operational';
 
-        $summary = $res['ok']
-            ? ($missingExternalKey
-                ? ($target['description'].' · API key missing')
-                : ($target['description'].' · '.$res['latency_ms'].' ms'))
-            : ($res['error'] ?? 'Unreachable');
+        // Local LLM extended telemetry (Ollama /api/ps loaded models + last investigation timestamp)
+        $localMetrics = null;
+        if ($target['is_local']) {
+            $localMetrics = $this->collectLocalLlmMetrics($target, $res, $timeout, $verifySsl, $allowPrivate);
+        }
 
         return [
             'key' => 'local_llm',
             'name' => $target['name'],
             'category' => 'infrastructure',
-            'status' => $status,
-            'summary' => $summary,
-            'checks' => [
-                'connectivity' => $res['ok'] ? 'ok' : 'fail',
-                'authentication' => $authCheck,
-                'functional' => $funcCheck,
-            ],
-            'functional_label' => $target['is_local'] ? 'Local inference endpoint' : 'External LLM API reachability',
+            'status' => $eval['status'],
+            'summary' => $eval['summary'],
+            'checks' => $eval['checks'],
+            'functional_label' => $target['is_local']
+                ? ('Local inference · '.($localMetrics['model_loaded'] ? 'model loaded' : ($target['model'] ?: 'ready')))
+                : 'Auth & model catalog verified',
+            'local_llm_metrics' => $localMetrics,
             'latency_ms' => $res['latency_ms'],
             'p95_latency_ms' => $res['latency_ms'],
-            'error_count_1h' => $res['ok'] ? 0 : 1,
+            'error_count_1h' => $isOperational ? 0 : 1,
             'version' => null,
-            'last_success_at' => $res['ok'] ? gmdate('c') : null,
+            'last_success_at' => $isOperational ? gmdate('c') : null,
             'credential_rotation' => $credRot,
             'tls_days_remaining' => $res['tls_days_remaining'],
             'url' => $target['base_url'],
             'settings_url' => $aiSettingsUrl,
+        ];
+    }
+
+    /** @return array<int, string> */
+    public static function buildLlmAuthHeaders(string $provider, string $baseUrl, string $apiKey): array
+    {
+        if ($apiKey === '') {
+            return [];
+        }
+        $host = strtolower((string) (parse_url($baseUrl, PHP_URL_HOST) ?? ''));
+        if ($provider === 'gemini' || str_contains($host, 'generativelanguage.googleapis.com')) {
+            return ['x-goog-api-key: '.$apiKey, 'Accept: application/json'];
+        }
+        if ($provider === 'anthropic' || str_contains($host, 'anthropic.com')) {
+            return ['x-api-key: '.$apiKey, 'anthropic-version: 2023-06-01', 'Accept: application/json'];
+        }
+
+        return ['Authorization: Bearer '.$apiKey, 'Accept: application/json'];
+    }
+
+    /** @param array<string, mixed> $decoded @return array<int, string> */
+    private static function extractModelIds(array $decoded): array
+    {
+        $ids = [];
+        // OpenAI / vLLM / LiteLLM / OpenRouter / Anthropic: { "data": [ { "id": "..." } ] }
+        if (isset($decoded['data']) && is_array($decoded['data'])) {
+            foreach ($decoded['data'] as $m) {
+                if (is_array($m) && ! empty($m['id'])) {
+                    $ids[] = (string) $m['id'];
+                }
+            }
+        }
+        // Gemini & Ollama: { "models": [ { "name": "models/gemini-..." | "llama3.1:8b" } ] }
+        if (isset($decoded['models']) && is_array($decoded['models'])) {
+            foreach ($decoded['models'] as $m) {
+                if (is_array($m) && ! empty($m['name'])) {
+                    $ids[] = (string) preg_replace('#^models/#', '', (string) $m['name']);
+                }
+            }
+        }
+
+        return array_values(array_unique($ids));
+    }
+
+    /** @param array<int, string> $available */
+    private static function matchesModelId(string $configured, array $available): bool
+    {
+        $needle = strtolower(trim($configured));
+        foreach ($available as $id) {
+            $cand = strtolower(trim($id));
+            if ($cand === $needle || str_starts_with($cand, $needle.':') || str_starts_with($needle, $cand.':')) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /** @param array<string, mixed> $aiSettings */
+    private function resolveLlmApiKey(array $aiSettings, string $envKey): string
+    {
+        if (! empty($aiSettings['llm_api_key_encrypted']) && is_string($aiSettings['llm_api_key_encrypted'])) {
+            try {
+                if (class_exists(Crypt::class)) {
+                    $dec = Crypt::decryptString($aiSettings['llm_api_key_encrypted']);
+                    if (trim($dec) !== '') {
+                        return trim($dec);
+                    }
+                }
+            } catch (Throwable) {
+                // Non-fatal
+            }
+        }
+        $plain = trim((string) ($aiSettings['llm_api_key'] ?? ''));
+
+        return $plain !== '' ? $plain : trim($envKey);
+    }
+
+    /**
+     * Collect local LLM operational telemetry (Ollama `/api/ps` active models + last investigation time).
+     *
+     * @param array<string, mixed> $target
+     * @param array<string, mixed> $probeRes
+     * @return array{active_model:?string, model_loaded:bool, loaded_models:array<int, string>, latency_ms:int, last_successful_investigation:?string}
+     */
+    private function collectLocalLlmMetrics(array $target, array $probeRes, int $timeout, bool $verifySsl, bool $allowPrivate): array
+    {
+        $loaded = [];
+        $parsed = parse_url((string) $target['base_url']);
+        if (is_array($parsed) && ! empty($parsed['scheme']) && ! empty($parsed['host'])) {
+            $origin = $parsed['scheme'].'://'.$parsed['host'].(isset($parsed['port']) ? ':'.$parsed['port'] : '');
+            $ps = $this->prober->probe($origin.'/api/ps', min(2, $timeout), $verifySsl, $allowPrivate, [], true);
+            if ($ps['http_code'] === 200 && is_string($ps['body'])) {
+                $dec = json_decode($ps['body'], true);
+                if (is_array($dec) && isset($dec['models']) && is_array($dec['models'])) {
+                    foreach ($dec['models'] as $m) {
+                        if (is_array($m) && ! empty($m['name'])) {
+                            $loaded[] = (string) $m['name'];
+                        }
+                    }
+                }
+            }
+        }
+
+        $lastInv = null;
+        try {
+            $ts = DB::table('ops_hub_site_snapshots')->max('refreshed_at');
+            if ($ts) {
+                $lastInv = (string) $ts;
+            }
+        } catch (Throwable) {
+            // Non-fatal
+        }
+
+        $configuredModel = trim((string) ($target['model'] ?? ''));
+        $activeModel = $loaded[0] ?? ($configuredModel !== '' ? $configuredModel : null);
+
+        return [
+            'active_model' => $activeModel,
+            'model_loaded' => $loaded !== [],
+            'loaded_models' => $loaded,
+            'latency_ms' => (int) ($probeRes['latency_ms'] ?? 0),
+            'last_successful_investigation' => $lastInv,
         ];
     }
 

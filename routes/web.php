@@ -82,8 +82,8 @@ Route::middleware(['web', 'auth'])->prefix('/plugin/ops-hub')->name('ops_hub.')-
     Route::post('/settings/reset', [SettingsController::class, 'reset'])->name('settings.reset');
 });
 
-// Authenticated REST API & Prometheus Metrics (LibreNMS Sanctum `api` middleware)
-Route::middleware(['api'])->prefix('/api/v1/ops-hub')->name('ops_hub.api.')->group(function (): void {
+// Authenticated REST API & Prometheus Metrics (explicitly requires LibreNMS Sanctum `auth:sanctum`)
+Route::middleware(['api', 'auth:sanctum'])->prefix('/api/v1/ops-hub')->name('ops_hub.api.')->group(function (): void {
     Route::get('/health', [HealthController::class, 'apiHealth'])->name('health');
     Route::get('/metrics', [HealthController::class, 'apiPrometheus'])->name('metrics');
 });

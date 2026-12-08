@@ -34,10 +34,11 @@ final class HubController extends Controller
         $user = $request->user();
         $userId = (int) ($user?->user_id ?? $user?->id ?? 0);
         $allowedLocs = AccessGuard::authorizedLocationIds($user);
+        $allowedDevs = AccessGuard::authorizedDeviceIds($user);
 
         $sites = $sitesService->listSites($user);
         $health = $healthService->getHealth(false);
-        $incidents = $incidentService->getCorrelatedIncidents($allowedLocs);
+        $incidents = $incidentService->getCorrelatedIncidents($allowedLocs, $allowedDevs);
         $lanHealth = $lanService->getLanHealth($allowedLocs);
         $globalTools = $toolStore->listGlobalTools($user);
         $userPrefs = $toolStore->getUserPreferences($userId);

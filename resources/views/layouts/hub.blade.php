@@ -120,7 +120,25 @@ body.dark-mode .oh-wrap, body.dark-mode .oh-modal-bg,
             <div class="oh-brand">
                 <i class="fa fa-th-large" style="color:#3b82f6;font-size:19px"></i>
                 <h2>NOC Command Center</h2>
-                <span class="oh-badge oh-b-ok"><span class="oh-dot oh-dot-ok"></span> Live</span>
+                @php
+                    $ohFresh = $headerFreshness ?? null;
+                    if ($ohFresh === null) {
+                        $ohHb = (new \LibreNMS\Plugins\OpsHub\Services\SnapshotStore())->getJobHeartbeats();
+                        $ohTs = $ohHb['ops-hub:refresh-sites']['ran_at'] ?? null;
+                        $ohFresh = $ohTs !== null
+                            ? \LibreNMS\Plugins\OpsHub\Services\SnapshotStore::evaluateFreshness((string) $ohTs)
+                            : ['state' => 'fresh', 'label' => 'Live', 'age_human' => 'live', 'is_live' => true];
+                    }
+                    $ohPill = match($ohFresh['state'] ?? 'fresh') {
+                        'fresh' => ['oh-b-ok', 'oh-dot-ok', 'Live'],
+                        'delayed' => ['oh-b-warn', 'oh-dot-warn', 'Delayed ('.($ohFresh['age_human'] ?? '').')'],
+                        'stale' => ['oh-b-warn', 'oh-dot-warn', 'Stale ('.($ohFresh['age_human'] ?? '').')'],
+                        default => ['oh-b-crit', 'oh-dot-crit', 'Stale · Unknown'],
+                    };
+                @endphp
+                <span class="oh-badge {{ $ohPill[0] }}" title="Snapshot freshness: {{ $ohFresh['age_human'] ?? 'live' }}">
+                    <span class="oh-dot {{ $ohPill[1] }}"></span> {{ $ohPill[2] }}
+                </span>
             </div>
             <div class="oh-tabs">
                 <a href="{{ route('ops_hub.index') }}" class="oh-tab {{ ($activeTab ?? '') === 'hub' ? 'active' : '' }}">Overview</a>

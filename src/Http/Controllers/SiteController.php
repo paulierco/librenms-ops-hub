@@ -50,11 +50,13 @@ final class SiteController extends Controller
             abort(404, 'Site not found or access denied.');
         }
 
+        $allowedDeviceIds = AccessGuard::authorizedDeviceIds($user);
+
         return view('ops-hub::sites.show', [
             'activeTab' => 'sites',
-            'isAdmin' => AccessGuard::isAdmin($user),
+            'isAdmin' => AccessGuard::can($user, AccessGuard::PERM_TOPOLOGY_MANAGE),
             'site' => $site,
-            'lldpGraph' => $lldpService->buildForSite($site['devices'] ?? []),
+            'lldpGraph' => $lldpService->buildForSite($site['devices'] ?? [], $allowedDeviceIds),
             'plugins' => $discovery->discover(),
         ]);
     }
@@ -65,8 +67,8 @@ final class SiteController extends Controller
         SiteAggregatorService $sitesService,
         SiteLldpTopologyService $lldpService,
     ): RedirectResponse {
-        if (! AccessGuard::isAdmin($request->user())) {
-            abort(403, 'Admin permission required.');
+        if (! AccessGuard::can($request->user(), AccessGuard::PERM_TOPOLOGY_MANAGE)) {
+            abort(403, 'Permission ops_hub.topology.manage required.');
         }
 
         $site = $sitesService->getSiteOverview($locationId, $request->user(), false);
@@ -86,8 +88,8 @@ final class SiteController extends Controller
 
     public function linkCustomMap(Request $request, int $locationId, SiteAggregatorService $sitesService): RedirectResponse
     {
-        if (! AccessGuard::isAdmin($request->user())) {
-            abort(403);
+        if (! AccessGuard::can($request->user(), AccessGuard::PERM_TOPOLOGY_MANAGE)) {
+            abort(403, 'Permission ops_hub.topology.manage required.');
         }
 
         $mapId = (int) $request->input('custom_map_id', 0);

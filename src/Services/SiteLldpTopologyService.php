@@ -35,7 +35,7 @@ final class SiteLldpTopologyService
      *   dependencies: array<int, array{parent_id:int, parent_host:string, child_id:int, child_host:string, child_status:int}>
      * }
      */
-    public function buildForSite(array $siteDevices): array
+    public function buildForSite(array $siteDevices, ?array $authorizedDeviceIds = null): array
     {
         $monitored = array_values(array_filter(
             $siteDevices,
@@ -55,14 +55,17 @@ final class SiteLldpTopologyService
         $rawLinks = $this->querySiteLinks($deviceIds);
         $deps = $this->querySiteDependencies($deviceIds);
 
-        return array_merge(self::layoutGraph($deviceMap, $rawLinks), ['dependencies' => $deps]);
+        return array_merge(self::layoutGraph($deviceMap, $rawLinks, $authorizedDeviceIds), ['dependencies' => $deps]);
     }
 
     /**
      * Pure hierarchical layout + bidirectional deduplication & parallel link aggregation (unit-testable).
+     * When `$authorizedDeviceIds` is non-null (restricted user), external connected LibreNMS devices
+     * outside the user's permission scope are redacted instead of leaking hostnames/IDs.
      *
      * @param array<int, array<string, mixed>> $deviceMap Keyed by device_id
      * @param array<int, array<string, mixed>> $rawLinks
+     * @param array<int, int>|null $authorizedDeviceIds
      * @return array{
      *   width: int,
      *   height: int,
@@ -71,8 +74,9 @@ final class SiteLldpTopologyService
      *   adjacencies: array<int, array<string, mixed>>
      * }
      */
-    public static function layoutGraph(array $deviceMap, array $rawLinks): array
+    public static function layoutGraph(array $deviceMap, array $rawLinks, ?array $authorizedDeviceIds = null): array
     {
+        $authLookup = $authorizedDeviceIds !== null ? array_fill_keys($authorizedDeviceIds, true) : null;
         $nodes = [];
         foreach ($deviceMap as $did => $d) {
             $nodes['d:'.$did] = [
@@ -107,21 +111,39 @@ final class SiteLldpTopologyService
                 $dstKey = 'd:'.$dstId;
                 $dstLabel = $nodes[$dstKey]['label'];
             } elseif ($dstId > 0) {
-                // Directly connected upstream/remote LibreNMS device in another location
-                $dstKey = 'd:'.$dstId;
-                $dstLabel = self::shortName($dstHost !== '' ? $dstHost : ('device-'.$dstId));
-                if (! isset($nodes[$dstKey])) {
-                    $nodes[$dstKey] = [
-                        'id' => $dstKey,
-                        'device_id' => $dstId,
-                        'label' => $dstLabel,
-                        'hostname' => $dstHost,
-                        'status' => ((int) ($l['remote_status'] ?? 1)) === 1 ? 'healthy' : 'critical',
-                        'alerts' => 0,
-                        'type' => 'upstream',
-                        'external' => true,
-                        'degree' => 0,
-                    ];
+                // RBAC (3.12): Redact unauthorized external LibreNMS neighbors for restricted users
+                if ($authLookup !== null && ! isset($authLookup[$dstId])) {
+                    $dstKey = 'restricted:'.$dstId;
+                    $dstLabel = 'External Neighbor (restricted)';
+                    if (! isset($nodes[$dstKey])) {
+                        $nodes[$dstKey] = [
+                            'id' => $dstKey,
+                            'device_id' => null,
+                            'label' => $dstLabel,
+                            'hostname' => '',
+                            'status' => 'unknown',
+                            'alerts' => 0,
+                            'type' => 'upstream',
+                            'external' => true,
+                            'degree' => 0,
+                        ];
+                    }
+                } else {
+                    $dstKey = 'd:'.$dstId;
+                    $dstLabel = self::shortName($dstHost !== '' ? $dstHost : ('device-'.$dstId));
+                    if (! isset($nodes[$dstKey])) {
+                        $nodes[$dstKey] = [
+                            'id' => $dstKey,
+                            'device_id' => $dstId,
+                            'label' => $dstLabel,
+                            'hostname' => $dstHost,
+                            'status' => ((int) ($l['remote_status'] ?? 1)) === 1 ? 'healthy' : 'critical',
+                            'alerts' => 0,
+                            'type' => 'upstream',
+                            'external' => true,
+                            'degree' => 0,
+                        ];
+                    }
                 }
             } elseif ($dstHost !== '') {
                 $dstKey = 'ext:'.strtolower($dstHost);
@@ -335,12 +357,122 @@ final class SiteLldpTopologyService
      * @param array<int, array<string, mixed>> $siteDevices
      * @return array{map_id:?int, action:'created'|'updated'|'skipped', nodes:int, edges:int}
      */
+    /**
+     * Pure non-destructive diff planner for LibreNMS Custom Map synchronization (unit-testable).
+     *
+     * Rules enforced (3.10):
+     *  - Manually created nodes (not in `$manifest['managed_node_ids']`) are NEVER modified or deleted.
+     *  - Manually created edges (not in `$manifest['managed_edge_ids']`) are NEVER deleted.
+     *  - Temporarily missing managed nodes (< `$retentionDays`) are marked as missing rather than deleted.
+     *  - Only managed nodes missing >= `$retentionDays` (or whose device was decommissioned) are pruned.
+     *
+     * @param array<int, array{id:int, device_id:?int, label:string}> $existingNodes
+     * @param array<int, array{id:int, node1_id:int, node2_id:int, port_id:?int}> $existingEdges
+     * @param array<int, int> $activeDiscoveredNodeIds Existing CustomMapNode IDs matched in current LLDP run.
+     * @param array<int, string> $activeEdgeSignatures Canonical `"min(n1,n2):max(n1,n2):port_id"` of current LLDP edges.
+     * @param array{managed_node_ids?:array<int,int>, managed_edge_ids?:array<int,int>, missing_since?:array<string,string>} $manifest
+     * @return array{
+     *   preserved_manual_node_ids: array<int, int>,
+     *   preserved_manual_edge_ids: array<int, int>,
+     *   mark_missing_node_ids: array<int, int>,
+     *   delete_node_ids: array<int, int>,
+     *   delete_edge_ids: array<int, int>,
+     *   next_missing_since: array<string, string>
+     * }
+     */
+    public static function planCustomMapDiff(
+        array $existingNodes,
+        array $existingEdges,
+        array $activeDiscoveredNodeIds,
+        array $activeEdgeSignatures,
+        array $manifest,
+        int $retentionDays = 7,
+        ?int $now = null,
+    ): array {
+        $nowTs = $now ?? time();
+        $nowIso = gmdate('c', $nowTs);
+        $retentionSec = max(1, $retentionDays) * 86400;
+
+        $managedNodeSet = array_fill_keys(array_map('intval', $manifest['managed_node_ids'] ?? []), true);
+        $managedEdgeSet = array_fill_keys(array_map('intval', $manifest['managed_edge_ids'] ?? []), true);
+        $missingSince = is_array($manifest['missing_since'] ?? null) ? $manifest['missing_since'] : [];
+        $activeNodeSet = array_fill_keys($activeDiscoveredNodeIds, true);
+        $activeEdgeSet = array_fill_keys($activeEdgeSignatures, true);
+
+        $manualNodes = [];
+        $markMissing = [];
+        $deleteNodes = [];
+        $nextMissing = [];
+
+        foreach ($existingNodes as $en) {
+            $nid = (int) $en['id'];
+            if (isset($activeNodeSet[$nid])) {
+                continue; // Active discovered node -> clear any missing timestamp
+            }
+            if (! isset($managedNodeSet[$nid])) {
+                $manualNodes[] = $nid; // Manually created node (WAN cloud, unmanaged switch, OT) -> NEVER touch!
+                continue;
+            }
+
+            $key = (string) $nid;
+            $firstMissing = isset($missingSince[$key]) ? strtotime((string) $missingSince[$key]) : false;
+            if ($firstMissing !== false && ($nowTs - $firstMissing) >= $retentionSec) {
+                $deleteNodes[] = $nid;
+            } else {
+                $markMissing[] = $nid;
+                $nextMissing[$key] = $firstMissing !== false ? (string) $missingSince[$key] : $nowIso;
+            }
+        }
+
+        $manualEdges = [];
+        $deleteEdges = [];
+        $hasCurrentEdges = $activeEdgeSignatures !== [];
+
+        foreach ($existingEdges as $ee) {
+            $eid = (int) $ee['id'];
+            if (! isset($managedEdgeSet[$eid])) {
+                $manualEdges[] = $eid; // Manually drawn fiber/WAN edge -> NEVER delete!
+                continue;
+            }
+            // If current discovery returned 0 edges temporarily, do not wipe existing managed edges
+            if (! $hasCurrentEdges) {
+                continue;
+            }
+            $a = min((int) $ee['node1_id'], (int) $ee['node2_id']);
+            $b = max((int) $ee['node1_id'], (int) $ee['node2_id']);
+            $sig = $a.':'.$b.':'.((int) ($ee['port_id'] ?? 0));
+            if (! isset($activeEdgeSet[$sig])) {
+                $deleteEdges[] = $eid;
+            }
+        }
+
+        return [
+            'preserved_manual_node_ids' => $manualNodes,
+            'preserved_manual_edge_ids' => $manualEdges,
+            'mark_missing_node_ids' => $markMissing,
+            'delete_node_ids' => $deleteNodes,
+            'delete_edge_ids' => $deleteEdges,
+            'next_missing_since' => $nextMissing,
+        ];
+    }
+
+    /**
+     * Non-destructive, idempotent sync of a site's LLDP/CDP topology into a native LibreNMS Custom Map.
+     *
+     * - Identifies maps by immutable `location_id -> custom_map_id` (site renames never duplicate maps).
+     * - Preserves manually positioned coordinates, manually created nodes, and manually drawn edges.
+     * - Marks temporarily missing managed devices instead of deleting them immediately (7-day retention).
+     *
+     * @param array<int, array<string, mixed>> $siteDevices
+     * @return array{map_id:?int, action:'created'|'updated'|'skipped', nodes:int, edges:int}
+     */
     public function syncLibreNmsCustomMap(
         int $locationId,
         string $locationName,
         array $siteDevices,
         bool $preserveLayout = true,
         int $minLinks = 0,
+        int $retentionDays = 7,
     ): array {
         if (! class_exists(CustomMap::class) || ! Schema::hasTable('custom_maps')) {
             return ['map_id' => null, 'action' => 'skipped', 'nodes' => 0, 'edges' => 0];
@@ -352,12 +484,21 @@ final class SiteLldpTopologyService
         }
 
         $mapName = mb_substr($locationName.' — Auto LLDP', 0, 96);
+        $manifests = $this->readMapManifests();
+        $locManifest = $manifests[(string) $locationId] ?? [];
 
-        return DB::transaction(function () use ($locationId, $locationName, $mapName, $graph, $preserveLayout): array {
-            $existing = CustomMap::query()
-                ->where('name', $mapName)
-                ->where('menu_group', 'Ops Hub Sites')
-                ->first();
+        return DB::transaction(function () use ($locationId, $locationName, $mapName, $graph, $preserveLayout, $retentionDays, $locManifest, &$manifests): array {
+            // 1. Identify map by immutable location_id -> custom_map_id first (survives site renames!)
+            $existing = null;
+            if (! empty($locManifest['custom_map_id'])) {
+                $existing = CustomMap::query()->where('custom_map_id', (int) $locManifest['custom_map_id'])->first();
+            }
+            if ($existing === null) {
+                $existing = CustomMap::query()
+                    ->where('name', $mapName)
+                    ->where('menu_group', 'Ops Hub Sites')
+                    ->first();
+            }
 
             $action = $existing !== null ? 'updated' : 'created';
             $map = $existing ?? new CustomMap();
@@ -390,23 +531,37 @@ final class SiteLldpTopologyService
                     'label' => true,
                 ];
                 $map->save();
+            } elseif ($map->name !== $mapName && $map->menu_group === 'Ops Hub Sites') {
+                // Keep name synced if site was renamed, without creating a duplicate map
+                $map->name = $mapName;
+                $map->save();
             }
 
-            // Index existing nodes by device_id (or label) so manual coordinates are preserved
+            $existingNodeModels = $existing !== null
+                ? CustomMapNode::query()->where('custom_map_id', $map->custom_map_id)->get()
+                : collect();
+            $existingEdgeModels = $existing !== null
+                ? CustomMapEdge::query()->where('custom_map_id', $map->custom_map_id)->get()
+                : collect();
+
             $existingByDevice = [];
             $existingByLabel = [];
-            if ($existing !== null) {
-                foreach (CustomMapNode::query()->where('custom_map_id', $map->custom_map_id)->get() as $en) {
-                    if ($en->device_id !== null) {
-                        $existingByDevice[(int) $en->device_id] = $en;
-                    } else {
-                        $existingByLabel[strtolower((string) $en->label)] = $en;
-                    }
+            $existingNodeSummary = [];
+            foreach ($existingNodeModels as $en) {
+                $existingNodeSummary[] = [
+                    'id' => (int) $en->custom_map_node_id,
+                    'device_id' => $en->device_id !== null ? (int) $en->device_id : null,
+                    'label' => (string) $en->label,
+                ];
+                if ($en->device_id !== null) {
+                    $existingByDevice[(int) $en->device_id] = $en;
+                } else {
+                    $existingByLabel[strtolower((string) $en->label)] = $en;
                 }
             }
 
             $nodeIdByKey = [];
-            $keptNodeIds = [];
+            $activeManagedNodeIds = [];
             foreach ($graph['nodes'] as $n) {
                 $devId = isset($n['device_id']) && is_numeric($n['device_id']) ? (int) $n['device_id'] : null;
                 $label = mb_substr((string) $n['label'], 0, 50);
@@ -430,37 +585,55 @@ final class SiteLldpTopologyService
                     $cmNode->colour_bdr = ! empty($n['external']) ? '#64748b' : '#3b82f6';
                     $cmNode->x_pos = (int) $n['cx'];
                     $cmNode->y_pos = (int) $n['cy'];
+                } else {
+                    // Restore normal border if previously marked missing
+                    $cmNode->colour_bdr = ! empty($n['external']) ? '#64748b' : '#3b82f6';
                 }
                 $cmNode->save();
 
                 $nid = (int) $cmNode->custom_map_node_id;
                 $nodeIdByKey[(string) $n['id']] = $nid;
-                $keptNodeIds[] = $nid;
+                $activeManagedNodeIds[] = $nid;
             }
 
-            // Refresh edges to reflect current LLDP/CDP links
-            CustomMapEdge::query()->where('custom_map_id', $map->custom_map_id)->delete();
-
-            // Remove nodes for devices no longer present in this site's topology
-            if ($keptNodeIds !== []) {
-                CustomMapNode::query()
-                    ->where('custom_map_id', $map->custom_map_id)
-                    ->whereNotIn('custom_map_node_id', $keptNodeIds)
-                    ->delete();
+            // Index existing edges so manually drawn edges are NEVER deleted and active edges are reused
+            $existingEdgeBySig = [];
+            $existingEdgeSummary = [];
+            foreach ($existingEdgeModels as $ee) {
+                $a = min((int) $ee->custom_map_node1_id, (int) $ee->custom_map_node2_id);
+                $b = max((int) $ee->custom_map_node1_id, (int) $ee->custom_map_node2_id);
+                $sig = $a.':'.$b.':'.((int) ($ee->port_id ?? 0));
+                $existingEdgeBySig[$sig] = $ee;
+                $existingEdgeSummary[] = [
+                    'id' => (int) $ee->custom_map_edge_id,
+                    'node1_id' => (int) $ee->custom_map_node1_id,
+                    'node2_id' => (int) $ee->custom_map_node2_id,
+                    'port_id' => $ee->port_id !== null ? (int) $ee->port_id : null,
+                ];
             }
 
-            $edgeCount = 0;
+            $activeEdgeSigs = [];
+            $activeManagedEdgeIds = [];
             foreach ($graph['edges'] as $e) {
                 $n1 = $nodeIdByKey[(string) $e['source']] ?? null;
                 $n2 = $nodeIdByKey[(string) $e['target']] ?? null;
                 if ($n1 === null || $n2 === null) {
                     continue;
                 }
+                $portId = $e['port_id'] ?? null;
+                $sig = min($n1, $n2).':'.max($n1, $n2).':'.((int) ($portId ?? 0));
+                $activeEdgeSigs[] = $sig;
+
+                if (isset($existingEdgeBySig[$sig])) {
+                    $activeManagedEdgeIds[] = (int) $existingEdgeBySig[$sig]->custom_map_edge_id;
+                    continue;
+                }
+
                 $cmEdge = new CustomMapEdge();
                 $cmEdge->custom_map_id = $map->custom_map_id;
                 $cmEdge->custom_map_node1_id = $n1;
                 $cmEdge->custom_map_node2_id = $n2;
-                $cmEdge->port_id = $e['port_id'] ?? null;
+                $cmEdge->port_id = $portId;
                 $cmEdge->reverse = false;
                 $cmEdge->style = 'dynamic';
                 $cmEdge->showpct = true;
@@ -470,18 +643,70 @@ final class SiteLldpTopologyService
                 $cmEdge->mid_x = (int) $e['mx'];
                 $cmEdge->mid_y = (int) $e['my'];
                 $cmEdge->save();
-                $edgeCount++;
+                $activeManagedEdgeIds[] = (int) $cmEdge->custom_map_edge_id;
             }
+
+            // Apply non-destructive diff: NEVER remove manual nodes or manual edges!
+            $diff = self::planCustomMapDiff(
+                $existingNodeSummary,
+                $existingEdgeSummary,
+                $activeManagedNodeIds,
+                $activeEdgeSigs,
+                $locManifest,
+                $retentionDays,
+            );
+
+            if ($diff['delete_edge_ids'] !== []) {
+                CustomMapEdge::query()->whereIn('custom_map_edge_id', $diff['delete_edge_ids'])->delete();
+            }
+            if ($diff['mark_missing_node_ids'] !== []) {
+                CustomMapNode::query()
+                    ->whereIn('custom_map_node_id', $diff['mark_missing_node_ids'])
+                    ->update(['colour_bdr' => '#f59e0b']);
+            }
+            if ($diff['delete_node_ids'] !== []) {
+                CustomMapNode::query()->whereIn('custom_map_node_id', $diff['delete_node_ids'])->delete();
+            }
+
+            // Persist managed node/edge IDs + missing timestamps keyed by immutable location_id
+            $allManagedNodes = array_values(array_unique(array_merge($activeManagedNodeIds, $diff['mark_missing_node_ids'])));
+            $manifests[(string) $locationId] = [
+                'custom_map_id' => (int) $map->custom_map_id,
+                'managed_node_ids' => $allManagedNodes,
+                'managed_edge_ids' => array_values(array_unique($activeManagedEdgeIds)),
+                'missing_since' => $diff['next_missing_since'],
+                'updated_at' => gmdate('c'),
+            ];
+            $this->writeMapManifests($manifests);
 
             (new SiteAggregatorService())->linkCustomMapToSite($locationId, (int) $map->custom_map_id, $locationName.' (Auto LLDP)');
 
             return [
                 'map_id' => (int) $map->custom_map_id,
                 'action' => $action,
-                'nodes' => count($keptNodeIds),
-                'edges' => $edgeCount,
+                'nodes' => count($activeManagedNodeIds),
+                'edges' => count($activeManagedEdgeIds),
             ];
         });
+    }
+
+    /** @return array<string, array<string, mixed>> */
+    private function readMapManifests(): array
+    {
+        $path = (new SnapshotStore())->storageDirectory().'/custom_map_sync_manifest.json';
+        if (! is_file($path)) {
+            return [];
+        }
+        $decoded = json_decode((string) @file_get_contents($path), true);
+
+        return is_array($decoded) ? $decoded : [];
+    }
+
+    /** @param array<string, array<string, mixed>> $manifests */
+    private function writeMapManifests(array $manifests): void
+    {
+        $path = (new SnapshotStore())->storageDirectory().'/custom_map_sync_manifest.json';
+        @file_put_contents($path, json_encode($manifests, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) ?: '{}');
     }
 
     /** @param array<int, int> $deviceIds @return array<int, array<string, mixed>> */

@@ -44,7 +44,7 @@ cd /opt/librenms
 composer config --global repositories.librenms-ops-hub '{"type":"vcs","url":"https://github.com/paulierco/librenms-ops-hub.git","no-api":true}'
 
 # 2. Install the plugin via LibreNMS
-./lnms plugin:add community/librenms-ops-hub 0.5.0
+./lnms plugin:add community/librenms-ops-hub 0.6.0
 
 # 3. Enable the plugin
 ./lnms plugin:enable ops-hub

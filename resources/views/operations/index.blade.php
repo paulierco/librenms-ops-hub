@@ -342,25 +342,36 @@ function loadLanPage(key, delta) {
 
 {{-- SUBTAB 4: UNIFIED ENDPOINT FINDER --}}
 @if($subTab === 'endpoint')
-<div class="oh-card" style="max-width:860px">
+<div class="oh-card" style="max-width:960px">
     <h4 style="margin:0 0 4px;font-weight:700"><i class="fa fa-crosshairs" style="color:#60a5fa"></i> Unified Endpoint Finder</h4>
-    <div class="oh-muted" style="font-size:12.5px;margin-bottom:14px">Locate any IP address or MAC address across LibreNMS ARP, switch FDB tables, VLANs, and 802.1X NAC in one search (automatically deprioritizes inter-switch trunks)</div>
+    <div class="oh-muted" style="font-size:12.5px;margin-bottom:14px">Locate any IPv4, IPv6, MAC address, or 802.1X username across ARP, IPv6 ND, switch FDB, VLANs, and NAC — scoped by Site, VLAN, or VRF to handle overlapping industrial IPs.</div>
 
-    <form method="GET" action="{{ route('ops_hub.operations.index') }}" style="display:flex;gap:8px;margin-bottom:16px">
+    <form method="GET" action="{{ route('ops_hub.operations.index') }}" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px">
         <input type="hidden" name="tab" value="endpoint">
-        <input type="text" name="q" value="{{ $endpointQuery }}" class="form-control" placeholder="Enter IP (e.g. 192.168.100.25) or MAC (e.g. 00:11:22:33:44:55)" required>
+        <input type="text" name="q" value="{{ $endpointQuery }}" class="form-control" style="flex:1;min-width:240px" placeholder="IPv4, IPv6, MAC, or 802.1X username…" required>
+        <select name="ep_site" class="form-control" style="width:180px">
+            <option value="0">All sites</option>
+            @foreach($sites as $s)
+                <option value="{{ (int) $s['location_id'] }}" {{ (int) ($epSite ?? 0) === (int) $s['location_id'] ? 'selected' : '' }}>{{ $s['location_name'] }}</option>
+            @endforeach
+        </select>
+        <input type="number" name="ep_vlan" value="{{ $epVlan ?? '' }}" class="form-control" style="width:105px" placeholder="VLAN ID">
+        <input type="text" name="ep_vrf" value="{{ $epVrf ?? '' }}" class="form-control" style="width:130px" placeholder="VRF context">
         <button type="submit" class="btn btn-primary"><i class="fa fa-search"></i> Locate</button>
     </form>
 
     @if($endpointResult !== null)
         @if(empty($endpointResult['results']))
-            <div class="oh-sub oh-muted">No matching ARP/FDB records found for <code>{{ $endpointQuery }}</code> across your authorized sites.</div>
+            <div class="oh-sub oh-muted">No matching ARP / IPv6 ND / FDB / NAC records found for <code>{{ $endpointQuery }}</code> across your authorized devices and filters.</div>
         @else
             @foreach($endpointResult['results'] as $ep)
+                @php $conf = (int) ($ep['confidence'] ?? 0); @endphp
                 <div class="oh-sub" style="margin-bottom:12px">
-                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
-                        <div style="display:flex;gap:8px;align-items:center">
-                            <span class="oh-badge {{ $ep['is_edge_port'] ? 'oh-b-ok' : 'oh-b-muted' }}">{{ $ep['is_edge_port'] ? 'Edge Access Port' : 'Uplink / Trunk' }}</span>
+                    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+                        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+                            <span class="oh-badge {{ $ep['is_edge_port'] ? 'oh-b-ok' : 'oh-b-muted' }}">{{ $ep['is_edge_port'] ? 'Edge Access Port' : 'Inter-Switch Trunk' }}</span>
+                            <span class="oh-badge {{ $conf >= 75 ? 'oh-b-ok' : ($conf >= 50 ? 'oh-b-warn' : 'oh-b-muted') }}">Confidence: {{ $conf }}%</span>
+                            @if(!empty($ep['vrf']))<span class="oh-badge oh-b-info">VRF: {{ $ep['vrf'] }}</span>@endif
                             @foreach($ep['sources'] as $src)
                                 <span class="oh-badge oh-b-muted">{{ $src }}</span>
                             @endforeach
@@ -372,11 +383,12 @@ function loadLanPage(key, delta) {
                     <table class="table table-condensed" style="margin:0;font-size:13px">
                         <tbody>
                             <tr><td class="oh-muted" style="width:180px">IP address</td><td><strong>{{ $ep['ip'] ?: '—' }}</strong></td></tr>
-                            <tr><td class="oh-muted">MAC address</td><td><code>{{ $ep['mac'] }}</code></td></tr>
+                            <tr><td class="oh-muted">MAC / Vendor (OUI)</td><td><code>{{ $ep['mac'] }}</code> @if(!empty($ep['vendor'])) <span class="oh-muted">· {{ $ep['vendor'] }}</span> @endif</td></tr>
                             <tr><td class="oh-muted">Site</td><td>@if($ep['location_id'])<a href="{{ route('ops_hub.sites.show', ['locationId' => (int) $ep['location_id']]) }}"><strong>{{ $ep['site'] }}</strong></a>@else{{ $ep['site'] }}@endif</td></tr>
                             <tr><td class="oh-muted">Switch</td><td><a href="/device/{{ (int) $ep['device_id'] }}"><strong>{{ $ep['switch'] }}</strong></a></td></tr>
-                            <tr><td class="oh-muted">Interface</td><td><strong>{{ $ep['interface'] }}</strong> @if($ep['if_alias'])<span class="oh-muted">({{ $ep['if_alias'] }})</span>@endif</td></tr>
-                            <tr><td class="oh-muted">VLAN</td><td>{{ $ep['vlan'] ?: '—' }}</td></tr>
+                            <tr><td class="oh-muted">Interface</td><td><strong>{{ $ep['interface'] }}</strong> @if($ep['if_alias'])<span class="oh-muted">({{ $ep['if_alias'] }})</span>@endif @if(!empty($ep['lldp_neighbor']))<span class="oh-muted"> · LLDP: {{ $ep['lldp_neighbor'] }}</span>@endif</td></tr>
+                            <tr><td class="oh-muted">VLAN / VRF</td><td>{{ $ep['vlan'] ?: '—' }} @if(!empty($ep['vrf'])) <span class="oh-muted">· VRF {{ $ep['vrf'] }}</span> @endif</td></tr>
+                            <tr><td class="oh-muted">Last observed</td><td><strong>{{ $ep['last_seen_human'] ?? 'unknown' }}</strong> @if(!empty($ep['last_seen'])) <span class="oh-muted">({{ $ep['last_seen'] }})</span> @endif @if(($ep['observed_ports_count'] ?? 0) > 1) · <span class="text-warning">seen on {{ (int) $ep['observed_ports_count'] }} ports</span> @endif</td></tr>
                             <tr><td class="oh-muted">NAC status</td><td>{{ $ep['nac_status'] ? $ep['nac_status'].($ep['nac_user'] ? ' ('.$ep['nac_user'].')' : '') : 'N/A' }}</td></tr>
                             <tr><td class="oh-muted">Port status</td><td><span class="oh-badge {{ $ep['port_status'] === 'Up' ? 'oh-b-ok' : 'oh-b-crit' }}">{{ $ep['port_status'] }}</span></td></tr>
                         </tbody>

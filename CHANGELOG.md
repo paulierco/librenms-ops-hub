@@ -1,5 +1,25 @@
 # Changelog
 
+## v0.6.0 (2026-12-08)
+
+- **P0 — Hardened Device-Level RBAC, Dedicated Permissions & SSRF Redirect Validation (3.12):**
+  - Added 6 dedicated Ops Hub permissions (`ops_hub.view`, `ops_hub.incidents.manage`, `ops_hub.handover.manage`, `ops_hub.topology.manage`, `ops_hub.diagnostics.execute`, `ops_hub.settings.manage`) complementing LibreNMS per-device authorization (`AccessGuard::authorizedDeviceIds`).
+  - Restricted users no longer read global all-device site snapshots; site summaries, incidents, ARP/IPv6 ND/FDB/NAC lookups, and handover notes are strictly scoped to authorized devices/locations, and unauthorized external LLDP neighbors are redacted.
+  - Enforced explicit `['api', 'auth:sanctum']` + `ops_hub.view` authorization on `/api/v1/ops-hub/health` and `/api/v1/ops-hub/metrics`.
+  - Replaced blind cURL redirect following in `ExternalHttpProber` with hop-by-hop redirect validation against private/loopback IP ranges and DNS resolution.
+- **P0 — Explicit Snapshot Freshness Policy & Real `Live` Header Indicator (3.8):**
+  - Implemented 4-tier freshness policy (`0–5m Fresh`, `5–10m Delayed`, `10–20m Stale`, `>20m Unknown`) preserving `last_known_status` / `last_known_score` so expired snapshots never masquerade as verified healthy sites.
+  - Topbar `Live` pill dynamically reflects actual snapshot freshness (`Live` / `Delayed` / `Stale` / `Stale · Unknown`).
+- **P0 — Non-Destructive Custom Map Sync & Immutable Location-ID Linking (3.10):**
+  - Identifies synced maps by immutable `location_id -> custom_map_id` (site renames update the existing map instead of duplicating it).
+  - Never modifies or deletes manually added nodes (WAN clouds, unmanaged switches, OT segments) or manually drawn edges; temporarily missing managed devices are marked with an amber border and only pruned after 7-day retention.
+- **P1 — Alert Storm Scalability (3.7):**
+  - Computes real uncapped raw alert totals separately, prioritizes newest critical alerts first (batch cap 2,000), and paginates correlated incidents so large alert storms never hide new critical incidents.
+- **P1 — Authenticated LLM Health Verification & Local LLM Telemetry (3.9):**
+  - Sends real provider auth headers (`Authorization: Bearer`, `x-api-key`, `x-goog-api-key`) to `/models`, verifying DNS, connectivity, TLS, actual credential acceptance (401/403 = Auth `FAIL`, never false-green), and configured model existence in the provider catalog, plus Ollama `/api/ps` active model telemetry for local LLMs.
+- **P1 — Enterprise Endpoint Finder v2 (3.11):**
+  - Added IPv6 (`ipv6_nd`), 802.1X username search, independent ARP/ND/FDB/NAC queries (finds NAC-only & ARP-only endpoints), index-friendly MAC variant matching, Site/VLAN/VRF (`context_name`) selectors for overlapping industrial IPs, scoped switch-only LLDP trunk detection, local LibreNMS `vendor_ouis` lookup, last-seen timestamps, movement count, and 0–100 confidence score.
+
 ## v0.5.0 (2026-12-08)
 
 - **P1 — Uncapped LAN Findings Totals & Drill-Down Pagination (`LanOperationsService` + `/operations/lan-module/{module}`):**

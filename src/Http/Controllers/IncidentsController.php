@@ -18,9 +18,11 @@ final class IncidentsController extends Controller
     {
         $user = $request->user();
         $allowedLocs = AccessGuard::authorizedLocationIds($user);
-        $incidents = $service->getCorrelatedIncidents($allowedLocs);
+        $allowedDevs = AccessGuard::authorizedDeviceIds($user);
+        $page = max(1, (int) $request->query('page', 1));
+        $incidents = $service->getCorrelatedIncidents($allowedLocs, $allowedDevs, $page, 25);
         $maintenance = $service->getActiveMaintenanceWindows();
-        $notes = $service->listHandoverNotes(true);
+        $notes = $service->listHandoverNotes(true, $allowedLocs);
         $direction = in_array($request->query('shift'), IncidentHandoverService::SHIFT_DIRECTIONS, true)
             ? (string) $request->query('shift') : IncidentHandoverService::SHIFT_DIRECTIONS[0];
 
@@ -39,6 +41,9 @@ final class IncidentsController extends Controller
     public function addNote(Request $request, IncidentHandoverService $service): RedirectResponse
     {
         $user = $request->user();
+        if (! AccessGuard::can($user, AccessGuard::PERM_HANDOVER_MANAGE)) {
+            abort(403, 'Permission ops_hub.handover.manage required.');
+        }
         $author = (string) ($user?->username ?? $user?->realname ?? 'operator');
 
         $service->addHandoverNote([
@@ -55,6 +60,9 @@ final class IncidentsController extends Controller
 
     public function resolveNote(Request $request, int $noteId, IncidentHandoverService $service): RedirectResponse
     {
+        if (! AccessGuard::can($request->user(), AccessGuard::PERM_HANDOVER_MANAGE)) {
+            abort(403, 'Permission ops_hub.handover.manage required.');
+        }
         $service->resolveHandoverNote($noteId);
 
         return redirect()->route('ops_hub.incidents.index')->with('ops_hub_ok', 'Handover note resolved.');
@@ -62,10 +70,18 @@ final class IncidentsController extends Controller
 
     public function updateState(Request $request, IncidentHandoverService $service): RedirectResponse
     {
+        $user = $request->user();
+        if (! AccessGuard::can($user, AccessGuard::PERM_INCIDENTS_MANAGE)) {
+            abort(403, 'Permission ops_hub.incidents.manage required.');
+        }
+
         $incidentId = $request->filled('incident_db_id') ? (int) $request->input('incident_db_id') : null;
         $key = trim((string) $request->input('incident_key', ''));
+        if (! $service->canUserAccessIncident($user, $incidentId, $key)) {
+            abort(403, 'Access denied for this incident.');
+        }
+
         $state = trim((string) $request->input('state', IncidentHandoverService::STATE_INVESTIGATING));
-        $user = $request->user();
         $actor = (string) ($user?->username ?? $user?->realname ?? 'operator');
         $owner = $request->has('assigned_engineer') ? trim((string) $request->input('assigned_engineer')) : null;
         $snow = $request->has('servicenow_ticket') ? trim((string) $request->input('servicenow_ticket')) : null;
@@ -74,7 +90,7 @@ final class IncidentsController extends Controller
         if ($incidentId !== null || $key !== '') {
             $ok = $service->transitionIncident($incidentId, $key, $state, $actor, $owner, $snow, $note);
             if (! $ok) {
-                return redirect()->route('ops_hub.incidents.index')->with('ops_hub_err', 'Invalid incident state transition.');
+                return redirect()->route('ops_hub.incidents.index')->with('ops_hub_error', 'Invalid incident state transition.');
             }
         }
 
@@ -83,14 +99,16 @@ final class IncidentsController extends Controller
 
     public function exportMarkdown(Request $request, IncidentHandoverService $service): Response
     {
-        $allowedLocs = AccessGuard::authorizedLocationIds($request->user());
+        $user = $request->user();
+        $allowedLocs = AccessGuard::authorizedLocationIds($user);
+        $allowedDevs = AccessGuard::authorizedDeviceIds($user);
         $direction = in_array($request->query('shift'), IncidentHandoverService::SHIFT_DIRECTIONS, true)
             ? (string) $request->query('shift') : IncidentHandoverService::SHIFT_DIRECTIONS[0];
 
         $md = IncidentHandoverService::buildMarkdownSummary(
             $direction,
-            $service->getCorrelatedIncidents($allowedLocs),
-            $service->listHandoverNotes(true),
+            $service->getCorrelatedIncidents($allowedLocs, $allowedDevs),
+            $service->listHandoverNotes(true, $allowedLocs),
             $service->getActiveMaintenanceWindows()
         );
 

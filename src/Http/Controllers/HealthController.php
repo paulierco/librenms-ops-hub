@@ -33,8 +33,8 @@ final class HealthController extends Controller
 
     public function probeNow(Request $request, IntegrationHealthService $healthService): JsonResponse
     {
-        if (! AccessGuard::isAdmin($request->user())) {
-            return response()->json(['error' => 'Admin permission required'], 403);
+        if (! AccessGuard::can($request->user(), AccessGuard::PERM_SETTINGS_MANAGE)) {
+            return response()->json(['error' => 'Permission ops_hub.settings.manage required'], 403);
         }
 
         return response()->json($healthService->refreshAll());
@@ -42,8 +42,8 @@ final class HealthController extends Controller
 
     public function markCredentialRotated(Request $request, string $integrationKey): JsonResponse
     {
-        if (! AccessGuard::isAdmin($request->user())) {
-            return response()->json(['error' => 'Admin permission required'], 403);
+        if (! AccessGuard::can($request->user(), AccessGuard::PERM_SETTINGS_MANAGE)) {
+            return response()->json(['error' => 'Permission ops_hub.settings.manage required'], 403);
         }
 
         SettingsStore::recordCredentialRotated($integrationKey);
@@ -56,7 +56,11 @@ final class HealthController extends Controller
      */
     public function apiHealth(Request $request, IntegrationHealthService $healthService): JsonResponse
     {
-        $health = $healthService->getHealth($request->boolean('fresh'));
+        if (! AccessGuard::can($request->user(), AccessGuard::PERM_VIEW)) {
+            return response()->json(['error' => 'Forbidden'], 403);
+        }
+        $forceFresh = $request->boolean('fresh') && AccessGuard::can($request->user(), AccessGuard::PERM_SETTINGS_MANAGE);
+        $health = $healthService->getHealth($forceFresh);
         $httpCode = ($health['summary']['down'] ?? 0) > 0 ? 503 : 200;
 
         return response()->json($health, $httpCode);
@@ -67,6 +71,9 @@ final class HealthController extends Controller
      */
     public function apiPrometheus(Request $request, IntegrationHealthService $healthService): Response
     {
+        if (! AccessGuard::can($request->user(), AccessGuard::PERM_VIEW)) {
+            return response('Forbidden', 403);
+        }
         $health = $healthService->getHealth(false);
 
         return response(IntegrationHealthService::toPrometheus($health['items']), 200, [

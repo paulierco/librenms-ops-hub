@@ -87,41 +87,49 @@ final class IncidentHandoverService
      *   recent_closed: array<int, array<string, mixed>>
      * }
      */
-    public function getCorrelatedIncidents(?array $allowedLocationIds = null): array
+    public function getCorrelatedIncidents(?array $allowedLocationIds = null, ?array $allowedDeviceIds = null, int $page = 1, int $perPage = 25): array
     {
-        if ($allowedLocationIds === []) {
+        if ($allowedLocationIds === [] || $allowedDeviceIds === []) {
             return $this->emptyCorrelatedResult();
         }
 
         try {
-            $q = DB::table('alerts as a')
+            $base = DB::table('alerts as a')
                 ->join('devices as d', 'd.device_id', '=', 'a.device_id')
                 ->leftJoin('locations as l', 'l.id', '=', 'd.location_id')
                 ->leftJoin('alert_rules as r', 'r.id', '=', 'a.rule_id')
                 ->where('a.state', '>', 0)
                 ->where('d.disabled', 0)
-                ->where('d.ignore', 0)
-                ->orderBy('a.timestamp')
-                ->limit(500);
+                ->where('d.ignore', 0);
 
             if ($allowedLocationIds !== null) {
-                $q->whereIn('d.location_id', $allowedLocationIds);
+                $base->whereIn('d.location_id', $allowedLocationIds);
+            }
+            if ($allowedDeviceIds !== null) {
+                $base->whereIn('d.device_id', $allowedDeviceIds);
             }
 
-            $raw = $q->get([
-                'a.id as alert_id',
-                'a.timestamp',
-                'a.state',
-                'd.device_id',
-                'd.hostname',
-                'd.sysName',
-                'd.status as device_status',
-                'd.type as device_type',
-                'd.location_id',
-                'l.location as site_name',
-                'r.name as rule_name',
-                'r.severity',
-            ])->map(static fn ($r): array => (array) $r)->all();
+            // Scalability (3.7): calculate real uncapped raw alert count separately, then fetch newest critical alerts first!
+            $totalRawAlerts = (int) (clone $base)->count();
+
+            $raw = (clone $base)
+                ->orderByRaw("CASE WHEN r.severity = 'critical' THEN 0 ELSE 1 END ASC")
+                ->orderByDesc('a.timestamp')
+                ->limit(2000)
+                ->get([
+                    'a.id as alert_id',
+                    'a.timestamp',
+                    'a.state',
+                    'd.device_id',
+                    'd.hostname',
+                    'd.sysName',
+                    'd.status as device_status',
+                    'd.type as device_type',
+                    'd.location_id',
+                    'l.location as site_name',
+                    'r.name as rule_name',
+                    'r.severity',
+                ])->map(static fn ($r): array => (array) $r)->all();
 
             $deviceIds = array_values(array_unique(array_filter(array_map(static fn (array $r): int => (int) ($r['device_id'] ?? 0), $raw))));
             $topology = $this->loadTopologyForDevices($deviceIds);
@@ -130,13 +138,56 @@ final class IncidentHandoverService
             $correlated = self::correlateAlerts($raw, null, $openPersisted, $topology);
 
             // Sync active clusters with independent persistent incident rows (without inheriting closed outages!)
-            $correlated['incidents'] = $this->syncActiveIncidents($correlated['incidents']);
+            $allIncidents = $this->syncActiveIncidents($correlated['incidents']);
+            $totalIncidents = count($allIncidents);
+            $safePage = max(1, $page);
+            $safePerPage = max(5, min(100, $perPage));
+            $offset = ($safePage - 1) * $safePerPage;
+            $pageIncidents = array_slice($allIncidents, $offset, $safePerPage);
+
+            $correlated['raw_alert_count'] = $totalRawAlerts;
+            $correlated['raw_alerts_sampled'] = count($raw);
+            $correlated['storm_truncated'] = $totalRawAlerts > count($raw);
+            $correlated['correlated_count'] = $totalIncidents;
+            $correlated['page'] = $safePage;
+            $correlated['per_page'] = $safePerPage;
+            $correlated['has_more'] = ($offset + count($pageIncidents)) < $totalIncidents;
+            $correlated['incidents'] = $pageIncidents;
             $correlated['recent_closed'] = $this->listRecentClosedIncidents($allowedLocationIds, 15);
 
             return $correlated;
         } catch (Throwable) {
             return $this->emptyCorrelatedResult();
         }
+    }
+
+    /**
+     * Verify whether the user is authorized to manage a specific persisted incident (location & device RBAC).
+     */
+    public function canUserAccessIncident(mixed $user, ?int $incidentDbId, string $fingerprint): bool
+    {
+        if (AccessGuard::isAdmin($user)) {
+            return true;
+        }
+        $allowedLocs = AccessGuard::authorizedLocationIds($user);
+        if ($allowedLocs === null) {
+            return true;
+        }
+        if ($allowedLocs === []) {
+            return false;
+        }
+
+        if ($this->hasIncidentsTable() && $incidentDbId !== null && $incidentDbId > 0) {
+            $row = DB::table('ops_hub_incidents')->where('id', $incidentDbId)->first(['location_id']);
+            if ($row !== null) {
+                return in_array((int) $row->location_id, $allowedLocs, true);
+            }
+        }
+        if (preg_match('/^loc:(\d+):/', $fingerprint, $m)) {
+            return in_array((int) $m[1], $allowedLocs, true);
+        }
+
+        return false;
     }
 
     /**
@@ -577,14 +628,23 @@ final class IncidentHandoverService
         }
     }
 
-    /** @return array<int, array<string, mixed>> */
-    public function listHandoverNotes(bool $onlyOpen = true): array
+    /** @param array<int, int>|null $allowedLocationIds @return array<int, array<string, mixed>> */
+    public function listHandoverNotes(bool $onlyOpen = true, ?array $allowedLocationIds = null): array
     {
+        if ($allowedLocationIds === []) {
+            return [];
+        }
+
         if ($this->hasHandoverTable()) {
             try {
                 $q = DB::table('ops_hub_shift_handover')->orderByDesc('created_at')->limit(50);
                 if ($onlyOpen) {
                     $q->where('status', 'open');
+                }
+                if ($allowedLocationIds !== null) {
+                    $q->where(static function ($w) use ($allowedLocationIds): void {
+                        $w->whereNull('location_id')->orWhereIn('location_id', $allowedLocationIds);
+                    });
                 }
 
                 return $q->get()->map(static fn ($r): array => (array) $r)->all();
@@ -602,7 +662,16 @@ final class IncidentHandoverService
             return [];
         }
 
-        return array_values(array_filter($all, static fn ($n): bool => is_array($n) && (! $onlyOpen || ($n['status'] ?? 'open') === 'open')));
+        return array_values(array_filter($all, static function ($n) use ($onlyOpen, $allowedLocationIds): bool {
+            if (! is_array($n) || ($onlyOpen && ($n['status'] ?? 'open') !== 'open')) {
+                return false;
+            }
+            if ($allowedLocationIds !== null && ! empty($n['location_id'])) {
+                return in_array((int) $n['location_id'], $allowedLocationIds, true);
+            }
+
+            return true;
+        }));
     }
 
     /** @param array<string, mixed> $input */

@@ -29,11 +29,15 @@ final class SiteAggregatorService
     public function listSites(mixed $user = null, bool $forceLive = false): array
     {
         $allowedIds = AccessGuard::authorizedLocationIds($user);
-        if ($allowedIds === []) {
+        $allowedDeviceIds = AccessGuard::authorizedDeviceIds($user);
+        if ($allowedIds === [] || $allowedDeviceIds === []) {
             return [];
         }
 
-        if (! $forceLive) {
+        // Security (3.12): Restricted users with per-device scoping NEVER read global all-device site snapshots!
+        $isDeviceRestricted = $allowedDeviceIds !== null;
+
+        if (! $forceLive && ! $isDeviceRestricted) {
             $cached = $this->snapshots->listSiteSnapshots($allowedIds);
             // Only use cached snapshots if they contain v0.4 canonical fields (core_total)
             if ($cached !== [] && array_key_exists('core_total', $cached[0])) {
@@ -41,7 +45,7 @@ final class SiteAggregatorService
             }
         }
 
-        return $this->queryLiveSiteSummaries($allowedIds);
+        return $this->queryLiveSiteSummaries($allowedIds, $allowedDeviceIds);
     }
 
     /**
@@ -513,7 +517,7 @@ final class SiteAggregatorService
      * @param array<int, int>|null $allowedIds
      * @return array<int, array<string, mixed>>
      */
-    private function queryLiveSiteSummaries(?array $allowedIds): array
+    private function queryLiveSiteSummaries(?array $allowedIds, ?array $allowedDeviceIds = null): array
     {
         try {
             $locQuery = DB::table('locations')->orderBy('location')->limit(2000);
@@ -525,10 +529,13 @@ final class SiteAggregatorService
                 return [];
             }
 
-            // 1. All devices per location (for role-aware core/dist vs access reconciliation)
+            // 1. All authorized devices per location (strictly device-scoped for restricted users!)
             $devQuery = DB::table('devices')->whereNotNull('location_id');
             if ($allowedIds !== null) {
                 $devQuery->whereIn('location_id', $allowedIds);
+            }
+            if ($allowedDeviceIds !== null) {
+                $devQuery->whereIn('device_id', $allowedDeviceIds);
             }
             $devicesByLoc = [];
             foreach ($devQuery->get(['device_id', 'location_id', 'hostname', 'sysName', 'status', 'disabled', 'ignore', 'last_polled']) as $d) {
@@ -543,7 +550,7 @@ final class SiteAggregatorService
                 ];
             }
 
-            // 2. Active alerts + earliest timestamp per location (only monitored devices!)
+            // 2. Active alerts + earliest timestamp per location (only monitored & authorized devices!)
             $alertCounts = [];
             try {
                 $aq = DB::table('alerts as a')
@@ -555,6 +562,9 @@ final class SiteAggregatorService
                     ->whereNotNull('d.location_id');
                 if ($allowedIds !== null) {
                     $aq->whereIn('d.location_id', $allowedIds);
+                }
+                if ($allowedDeviceIds !== null) {
+                    $aq->whereIn('d.device_id', $allowedDeviceIds);
                 }
                 $alertRows = $aq
                     ->selectRaw("d.location_id, COUNT(*) as active_count, SUM(CASE WHEN r.severity = 'critical' THEN 1 ELSE 0 END) as crit_count, MIN(a.timestamp) as earliest_at")
@@ -572,10 +582,10 @@ final class SiteAggregatorService
             }
 
             // 3. Batch WAN / uplink / error / saturated port stats per location
-            $portStatsByLoc = $this->loadPortStatsByLocation($allowedIds);
+            $portStatsByLoc = $this->loadPortStatsByLocation($allowedIds, $allowedDeviceIds);
 
             // 4. Batch CPU / Memory resource issues (>=90%) per location
-            $resourceIssuesByLoc = $this->loadResourceIssuesByLocation($allowedIds);
+            $resourceIssuesByLoc = $this->loadResourceIssuesByLocation($allowedIds, $allowedDeviceIds);
 
             // 5. Cached Oxidized backup compliance per location (null if Oxidized not configured)
             $backupStatus = $this->oxidized->getBackupStatus($allowedIds);
@@ -641,6 +651,9 @@ final class SiteAggregatorService
                     'compliance_pct' => $locBackupPct,
                     'recent_changes_24h' => 0,
                     'refreshed_at' => gmdate('c'),
+                    'last_known_status' => $eval['status'],
+                    'last_known_score' => $eval['score'],
+                    'freshness' => SnapshotStore::evaluateFreshness(gmdate('c')),
                 ];
             }
 
@@ -786,7 +799,7 @@ final class SiteAggregatorService
      * @param array<int, int>|null $allowedIds
      * @return array<int, array{wan_total:int, wan_degraded:int, wan_down:int, error_ports:int, saturated_ports:int}>
      */
-    private function loadPortStatsByLocation(?array $allowedIds): array
+    private function loadPortStatsByLocation(?array $allowedIds, ?array $allowedDeviceIds = null): array
     {
         try {
             $q = DB::table('ports as p')
@@ -815,6 +828,9 @@ final class SiteAggregatorService
                 });
             if ($allowedIds !== null) {
                 $q->whereIn('d.location_id', $allowedIds);
+            }
+            if ($allowedDeviceIds !== null) {
+                $q->whereIn('d.device_id', $allowedDeviceIds);
             }
 
             $grouped = [];
@@ -915,7 +931,7 @@ final class SiteAggregatorService
     }
 
     /** @param array<int, int>|null $allowedIds @return array<int, int> */
-    private function loadResourceIssuesByLocation(?array $allowedIds): array
+    private function loadResourceIssuesByLocation(?array $allowedIds, ?array $allowedDeviceIds = null): array
     {
         $counts = [];
         try {
@@ -928,6 +944,9 @@ final class SiteAggregatorService
                 ->groupBy('d.location_id');
             if ($allowedIds !== null) {
                 $q->whereIn('d.location_id', $allowedIds);
+            }
+            if ($allowedDeviceIds !== null) {
+                $q->whereIn('d.device_id', $allowedDeviceIds);
             }
             foreach ($q->get() as $r) {
                 $counts[(int) $r->location_id] = ($counts[(int) $r->location_id] ?? 0) + (int) $r->cnt;
@@ -946,6 +965,9 @@ final class SiteAggregatorService
                 ->groupBy('d.location_id');
             if ($allowedIds !== null) {
                 $q->whereIn('d.location_id', $allowedIds);
+            }
+            if ($allowedDeviceIds !== null) {
+                $q->whereIn('d.device_id', $allowedDeviceIds);
             }
             foreach ($q->get() as $r) {
                 $counts[(int) $r->location_id] = ($counts[(int) $r->location_id] ?? 0) + (int) $r->cnt;
