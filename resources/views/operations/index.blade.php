@@ -270,6 +270,16 @@ function loadLanPage(key, delta) {
             </table>
         </div>
     @endif
+
+    @if(!empty($timeline['has_more']) && !empty($timeline['next_before_id']))
+        <div style="margin-top:12px;display:flex;justify-content:space-between;align-items:center">
+            <span class="oh-muted" style="font-size:12px">Keyset cursor pagination active (indexed <code>event_id &lt; {{ (int) $timeline['next_before_id'] }}</code>)</span>
+            <a href="{{ route('ops_hub.operations.index', ['tab' => 'timeline', 'hours' => $hours, 'category' => $category, 'location_id' => $locationFilter, 'raw' => $rawMode ? 1 : 0, 'before_id' => (int) $timeline['next_before_id']]) }}"
+               class="btn btn-sm btn-default">
+                Load Older Events &rarr;
+            </a>
+        </div>
+    @endif
 </div>
 @endif
 
@@ -336,19 +346,75 @@ function loadLanPage(key, delta) {
             @endif
         </div>
         <div class="col-md-5">
-            <h5 style="font-weight:700;margin-bottom:8px">Scheduled-Job Heartbeats</h5>
-            @if(empty($infra['heartbeats']))
-                <div class="oh-sub oh-muted">Run <code>php artisan ops-hub:refresh</code> to record job heartbeats.</div>
-            @else
-                @foreach($infra['heartbeats'] as $hb)
-                    <div class="oh-sub" style="margin-bottom:6px;display:flex;justify-content:space-between;align-items:center">
-                        <div><code>{{ $hb['name'] ?? '' }}</code><div class="oh-muted" style="font-size:11px">{{ $hb['message'] ?? '' }}</div></div>
-                        <span class="oh-badge {{ ($hb['status'] ?? '') === 'ok' ? 'oh-b-ok' : 'oh-b-warn' }}">{{ strtoupper((string) ($hb['status'] ?? '')) }}</span>
+            @php
+                $sched = $infra['scheduler_health'] ?? ['status' => 'disabled', 'jobs' => []];
+                $schedBadge = match($sched['status'] ?? 'disabled') {
+                    'healthy' => ['oh-b-ok', 'Healthy'],
+                    'degraded' => ['oh-b-warn', 'Delayed'],
+                    'missed' => ['oh-b-crit', 'Missed Runs'],
+                    default => ['oh-b-muted', 'Disabled'],
+                };
+            @endphp
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+                <h5 style="font-weight:700;margin:0">Ops Hub Scheduler Monitor</h5>
+                <span class="oh-badge {{ $schedBadge[0] }}">{{ $schedBadge[1] }}</span>
+            </div>
+            @foreach($sched['jobs'] ?? [] as $sj)
+                @php
+                    $jBadge = match($sj['health'] ?? 'disabled') {
+                        'ok' => 'oh-b-ok',
+                        'delayed' => 'oh-b-warn',
+                        'missed', 'error' => 'oh-b-crit',
+                        default => 'oh-b-muted',
+                    };
+                @endphp
+                <div class="oh-sub" style="margin-bottom:6px;display:flex;justify-content:space-between;align-items:center;gap:8px">
+                    <div>
+                        <code>{{ $sj['job'] }}</code> <span class="oh-muted" style="font-size:11px">(every {{ $sj['expected_interval_human'] }})</span>
+                        <div class="oh-muted" style="font-size:11px">{{ $sj['message'] ?: ($sj['last_run_at'] ? 'Last run '.$sj['last_run_at'] : 'No heartbeat recorded yet') }}</div>
                     </div>
-                @endforeach
-            @endif
+                    <span class="oh-badge {{ $jBadge }}">{{ strtoupper((string) $sj['health']) }}</span>
+                </div>
+            @endforeach
         </div>
     </div>
+
+    {{-- Production Performance Targets & Measured Query Durations (Section 8) --}}
+    @if(!empty($infra['performance_slos']))
+        <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--oh-border, #2c313a)">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:6px">
+                <h5 style="font-weight:700;margin:0"><i class="fa fa-tachometer" style="color:#38bdf8"></i> Query &amp; Refresh Duration Telemetry (24h vs SLO Targets)</h5>
+                <span class="oh-muted" style="font-size:11.5px">Measured p50 / p95 durations across frontend &amp; background operations</span>
+            </div>
+            <div class="table-responsive">
+                <table class="table table-condensed" style="margin:0;font-size:12.5px">
+                    <thead><tr class="oh-muted"><th>Operation</th><th>Scope</th><th>Target</th><th>Last</th><th>p50</th><th>p95</th><th>Samples</th><th>SLO Status</th></tr></thead>
+                    <tbody>
+                        @foreach($infra['performance_slos'] as $pslo)
+                            @php
+                                $sCls = match($pslo['status'] ?? 'no_data') {
+                                    'ok' => 'oh-b-ok',
+                                    'degraded' => 'oh-b-warn',
+                                    'breached' => 'oh-b-crit',
+                                    default => 'oh-b-muted',
+                                };
+                            @endphp
+                            <tr>
+                                <td><strong>{{ $pslo['label'] }}</strong></td>
+                                <td class="oh-muted">{{ ucfirst((string) $pslo['mode']) }}</td>
+                                <td>&le; {{ number_format((int) $pslo['target_ms']) }} ms</td>
+                                <td>{{ $pslo['last_ms'] !== null ? number_format((int) $pslo['last_ms']).' ms' : '—' }}</td>
+                                <td>{{ $pslo['p50_ms'] !== null ? number_format((int) $pslo['p50_ms']).' ms' : '—' }}</td>
+                                <td><strong>{{ $pslo['p95_ms'] !== null ? number_format((int) $pslo['p95_ms']).' ms' : '—' }}</strong></td>
+                                <td class="oh-muted">{{ (int) $pslo['sample_count'] }}</td>
+                                <td><span class="oh-badge {{ $sCls }}">{{ $pslo['status'] === 'no_data' ? 'No samples' : strtoupper((string) $pslo['status']) }}</span></td>
+                            </tr>
+                        @endforeach
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    @endif
 </div>
 @endif
 
@@ -786,6 +852,16 @@ function ohFilterRedundancy(key) {
                     @endforeach
                 </tbody>
             </table>
+        </div>
+    @endif
+
+    @if(!empty($timeline['has_more']) && !empty($timeline['next_before_id']))
+        <div style="margin-top:12px;display:flex;justify-content:space-between;align-items:center">
+            <span class="oh-muted" style="font-size:12px">Keyset cursor pagination active (indexed <code>event_id &lt; {{ (int) $timeline['next_before_id'] }}</code>)</span>
+            <a href="{{ route('ops_hub.operations.index', ['tab' => 'timeline', 'hours' => $hours, 'category' => $category, 'location_id' => $locationFilter, 'raw' => $rawMode ? 1 : 0, 'before_id' => (int) $timeline['next_before_id']]) }}"
+               class="btn btn-sm btn-default">
+                Load Older Events &rarr;
+            </a>
         </div>
     @endif
 </div>

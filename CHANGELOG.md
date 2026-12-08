@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.11.0 (2026-12-08)
+
+- **8. Enterprise Scalability at 600 Sites & 10,000 Devices:**
+  - **Batched Snapshot & History Writes (`SnapshotStore::putSiteSnapshotsBatch`, `appendSiteHealthHistoryBatch`):** Replaces 1,200+ single-row queries during 600-site refresh with chunked 200-row SQL `upsert` and `insert` batches (~6 queries total) and consistent UTC timestamps everywhere.
+  - **Hourly & Daily Historical Rollups + Deterministic Cleanup (`ops_hub_site_history_rollups` + `ops-hub:prune-history`):** Eliminates probabilistic pruning on hot write paths; deterministically rolls up raw 5-minute history into hourly (30d) and daily (365d) buckets and prunes raw history past 48h in bounded chunks (cutting 30-day storage from 5.18M raw rows to <1M rolled-up rows).
+  - **Keyset Event Pagination (`LanOperationsService::getTimeline`):** Uses indexed `event_id < before_id` cursor pagination instead of slow `OFFSET` queries on large `eventlog` tables.
+  - **Cached LAN Health + Background Pre-Warming:** Caches `LanOperationsService::getLanHealth()` (180s TTL) and pre-warms it inside `ops-hub:refresh --sites`, eliminating request-time full-network scans.
+  - **Bounded Concurrent HTTP Probing (`ExternalHttpProber::probeConcurrent`):** Uses bounded `curl_multi` concurrency (max 6) with SSRF validation during `IntegrationHealthService::refreshAll()`.
+  - **Query Duration SLO Telemetry & Scheduler Self-Monitoring (`PerformanceMonitorService`, `ops_hub_query_metrics`, Operations → `Monitoring Infra`, `/api/v1/ops-hub/metrics`):** Records p50/p95 durations against production SLO targets (`<= 500ms` Overview, `<= 1s` Directory/Site 360°, `<= 2s` Endpoint/Topology, `<= 60s` Full Refresh) and monitors Ops Hub's own scheduler jobs (`ok` / `delayed` / `missed`).
+  - **Reload-Free NOC Wallboard (`/plugin/ops-hub/wallboard/data`):** Polls lightweight JSON every 30s in Wallboard mode to update KPIs smoothly without full page reloads.
+  - **Synthetic Production-Scale Benchmark (`php artisan ops-hub:benchmark`):** Simulates 600 sites, 10,000 devices, 1,200 simultaneous active alerts, and hourly/daily rollup aggregation against SLO targets.
+
 ## v0.10.0 (2026-12-08)
 
 - **6. AI Integration Bridge (`AiInvestigationBridgeService` + `ops_hub_ai_investigations` + Incidents & Site 360°):**

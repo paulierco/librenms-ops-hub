@@ -26,14 +26,14 @@
             <i class="fa fa-crosshairs"></i> Endpoint Finder
         </a>
     </div>
-    <div class="oh-muted">Data age: <strong>{{ $dataAgeHuman }}</strong> · Rendered {{ $updatedAt }}</div>
+    <div class="oh-muted">Data age: <strong>{{ $dataAgeHuman }}</strong> · Rendered <span id="ohRenderedAt">{{ $updatedAt }}</span></div>
 </div>
 
 {{-- 6 Compact Above-the-Fold KPI Cards (4.1) --}}
 <div class="oh-kpi-grid">
     <a href="{{ route('ops_hub.sites.index') }}" class="oh-kpi-card">
         <div class="oh-muted" style="font-size:12px">Affected sites</div>
-        <div class="oh-kpi-val" style="color:{{ $fleet['sites_critical'] > 0 ? '#ef4444' : ($fleet['sites_affected'] > 0 ? '#f59e0b' : '#10b981') }}">
+        <div class="oh-kpi-val" id="ohKpiAffected" style="color:{{ $fleet['sites_critical'] > 0 ? '#ef4444' : ($fleet['sites_affected'] > 0 ? '#f59e0b' : '#10b981') }}">
             {{ number_format($fleet['sites_affected']) }} <span class="oh-muted" style="font-size:16px;font-weight:500">/ {{ number_format($fleet['sites_total']) }}</span>
         </div>
         <div style="font-size:12px" class="oh-muted">
@@ -44,7 +44,7 @@
 
     <a href="{{ route('ops_hub.sites.index') }}" class="oh-kpi-card">
         <div class="oh-muted" style="font-size:12px">Device availability</div>
-        <div class="oh-kpi-val" style="color:{{ $fleet['devices_down'] > 0 ? ($fleet['online_pct'] < 95 ? '#ef4444' : '#f59e0b') : '#10b981' }}">
+        <div class="oh-kpi-val" id="ohKpiAvail" style="color:{{ $fleet['devices_down'] > 0 ? ($fleet['online_pct'] < 95 ? '#ef4444' : '#f59e0b') : '#10b981' }}">
             {{ $fleet['devices_monitored'] > 0 ? number_format($fleet['online_pct'], 1).'%' : 'N/A' }}
         </div>
         <div style="font-size:12px">
@@ -60,7 +60,7 @@
     @endphp
     <a href="{{ route('ops_hub.incidents.index') }}" class="oh-kpi-card">
         <div class="oh-muted" style="font-size:12px">Active incidents</div>
-        <div class="oh-kpi-val" style="color:{{ ($incidents['critical_count'] ?? 0) > 0 ? '#ef4444' : (($incidents['correlated_count'] ?? 0) > 0 ? '#f59e0b' : '#10b981') }}">
+        <div class="oh-kpi-val" id="ohKpiIncidents" style="color:{{ ($incidents['critical_count'] ?? 0) > 0 ? '#ef4444' : (($incidents['correlated_count'] ?? 0) > 0 ? '#f59e0b' : '#10b981') }}">
             {{ (int) ($incidents['correlated_count'] ?? 0) }}
         </div>
         <div style="font-size:12px" class="oh-muted">
@@ -80,7 +80,7 @@
 
     <a href="{{ route('ops_hub.operations.index', ['tab' => 'lan']) }}" class="oh-kpi-card">
         <div class="oh-muted" style="font-size:12px">LAN findings</div>
-        <div class="oh-kpi-val" style="color:{{ $lanOpTotal > 0 ? '#f59e0b' : '#10b981' }}">{{ number_format($lanOpTotal) }}</div>
+        <div class="oh-kpi-val" id="ohKpiLan" style="color:{{ $lanOpTotal > 0 ? '#f59e0b' : '#10b981' }}">{{ number_format($lanOpTotal) }}</div>
         <div class="oh-muted" style="font-size:12px">
             {{ $lanOpTotal > 0 ? 'Requires inspection' : 'All modules nominal' }}
             @if($backupPct !== null) · Backups {{ number_format((float) $backupPct, 0) }}% @endif
@@ -408,5 +408,26 @@ document.getElementById('ohToolFilter')?.addEventListener('input', function() {
         el.style.display = (!q || (el.dataset.search || '').includes(q)) ? '' : 'none';
     });
 });
+// Reload-free NOC Wallboard auto-refresh (polls lightweight JSON every 30s without full page reload)
+setInterval(function() {
+    const root = document.getElementById('ohRoot');
+    if (!root || !root.classList.contains('oh-wallboard') || document.hidden) return;
+    fetch('{{ route('ops_hub.wallboard.data') }}', { headers: { 'Accept': 'application/json' } })
+        .then(r => r.ok ? r.json() : null)
+        .then(d => {
+            if (!d) return;
+            const elA = document.getElementById('ohKpiAffected');
+            if (elA) elA.innerHTML = Number(d.sites_affected).toLocaleString() + ' <span class="oh-muted" style="font-size:16px;font-weight:500">/ ' + Number(d.sites_total).toLocaleString() + '</span>';
+            const elV = document.getElementById('ohKpiAvail');
+            if (elV) elV.textContent = d.devices_monitored > 0 ? Number(d.online_pct).toFixed(1) + '%' : 'N/A';
+            const elI = document.getElementById('ohKpiIncidents');
+            if (elI) elI.textContent = String(d.incidents_total);
+            const elL = document.getElementById('ohKpiLan');
+            if (elL) elL.textContent = Number(d.lan_findings).toLocaleString();
+            const elT = document.getElementById('ohRenderedAt');
+            if (elT) elT.textContent = d.updated_at + ' (live)';
+        })
+        .catch(() => {});
+}, 30000);
 </script>
 @endsection

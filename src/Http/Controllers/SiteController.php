@@ -14,6 +14,7 @@ use LibreNMS\Plugins\OpsHub\Services\Adapters\PluginDiscovery;
 use LibreNMS\Plugins\OpsHub\Services\AiInvestigationBridgeService;
 use LibreNMS\Plugins\OpsHub\Services\LanOperationsService;
 use LibreNMS\Plugins\OpsHub\Services\NautobotSiteMetadataService;
+use LibreNMS\Plugins\OpsHub\Services\PerformanceMonitorService;
 use LibreNMS\Plugins\OpsHub\Services\ProactiveLanHealthService;
 use LibreNMS\Plugins\OpsHub\Services\RedundancyResilienceService;
 use LibreNMS\Plugins\OpsHub\Services\SiteAggregatorService;
@@ -26,6 +27,7 @@ final class SiteController extends Controller
         SiteAggregatorService $sitesService,
         NautobotSiteMetadataService $metadataService,
     ): View {
+        $t0 = microtime(true);
         $user = $request->user();
         $sites = $metadataService->enrichSites($sitesService->listSites($user));
 
@@ -37,6 +39,12 @@ final class SiteController extends Controller
 
         $hasNautobotMeta = count(array_filter($sites, static fn (array $s): bool => ($s['metadata_source'] ?? '') === 'nautobot')) > 0;
         $totalAffected = count(array_filter($sites, static fn (array $s): bool => in_array((string) ($s['status'] ?? 'healthy'), ['critical', 'degraded', 'unknown'], true)));
+
+        PerformanceMonitorService::record(
+            'site_directory',
+            (int) round((microtime(true) - $t0) * 1000),
+            count($sites).' sites'
+        );
 
         return view('ops-hub::sites.index', [
             'activeTab' => 'sites',
@@ -62,6 +70,7 @@ final class SiteController extends Controller
         AiInvestigationBridgeService $aiBridge,
         PluginDiscovery $discovery,
     ): View {
+        $t0 = microtime(true);
         $user = $request->user();
         $force = $request->boolean('refresh');
         $site = $sitesService->getSiteOverview($locationId, $user, $force);
@@ -72,7 +81,13 @@ final class SiteController extends Controller
 
         $allowedLocs = AccessGuard::authorizedLocationIds($user);
         $allowedDeviceIds = AccessGuard::authorizedDeviceIds($user);
+        $topoStart = microtime(true);
         $lldpGraph = $lldpService->buildForSite($site['devices'] ?? [], $allowedDeviceIds);
+        PerformanceMonitorService::record(
+            'topology_load',
+            (int) round((microtime(true) - $topoStart) * 1000),
+            'site #'.$locationId
+        );
         $siteMeta = $metadataService->metadataForSite((string) $site['location_name']);
 
         // Compare curated Logical Custom Map vs Live Discovered LLDP/CDP Topology (4.3 compliance drift check)
@@ -85,6 +100,12 @@ final class SiteController extends Controller
         $siteRedundancy = $redundancyService->getDashboard($allowedLocs, $allowedDeviceIds, $locationId);
         $siteProactive = $proactiveService->getProactiveHealth($allowedLocs, $allowedDeviceIds, $locationId, 7);
         $siteInvestigations = $aiBridge->getLatestForSite($locationId, 3);
+
+        PerformanceMonitorService::record(
+            'site_360_initial',
+            (int) round((microtime(true) - $t0) * 1000),
+            (string) ($site['location_name'] ?? 'site #'.$locationId)
+        );
 
         return view('ops-hub::sites.show', [
             'activeTab' => 'sites',

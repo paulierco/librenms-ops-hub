@@ -74,7 +74,7 @@ final class SnapshotStore
                         'recent_changes_24h' => (int) ($snapshot['recent_changes_24h'] ?? 0),
                         'payload_json' => json_encode($snapshot, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) ?: '{}',
                         'ai_summary' => $snapshot['ai_summary'] ?? null,
-                        'ai_summary_at' => ! empty($snapshot['ai_summary_at']) ? date('Y-m-d H:i:s', strtotime((string) $snapshot['ai_summary_at'])) : null,
+                        'ai_summary_at' => ! empty($snapshot['ai_summary_at']) ? gmdate('Y-m-d H:i:s', strtotime((string) $snapshot['ai_summary_at'])) : null,
                         'refreshed_at' => $now,
                         'updated_at' => $now,
                         'created_at' => $now,
@@ -92,7 +92,87 @@ final class SnapshotStore
     }
 
     /**
-     * Append a periodic site health data point for Historical Site Health trend charts (auto-pruned to 30 days).
+     * Batch upsert site snapshots (chunked 200/query — 3 SQL statements for 600 sites).
+     *
+     * @param array<int, array<string, mixed>> $snapshots
+     */
+    public function putSiteSnapshotsBatch(array $snapshots): int
+    {
+        if ($snapshots === []) {
+            return 0;
+        }
+
+        $now = gmdate('Y-m-d H:i:s');
+        $isoNow = gmdate('c');
+        $ttl = max(60, (int) (SettingsStore::all()['site_snapshot_ttl'] ?? 600));
+        $dbRows = [];
+        $count = 0;
+
+        foreach ($snapshots as $snapshot) {
+            $locId = (int) ($snapshot['location_id'] ?? 0);
+            if ($locId <= 0) {
+                continue;
+            }
+            $snapshot['refreshed_at'] = $snapshot['refreshed_at'] ?? $isoNow;
+            $dbRows[] = [
+                'location_id' => $locId,
+                'location_name' => (string) ($snapshot['location_name'] ?? 'Site #'.$locId),
+                'health_score' => isset($snapshot['health_score']) && is_numeric($snapshot['health_score']) ? (int) $snapshot['health_score'] : 0,
+                'status' => (string) ($snapshot['status'] ?? 'healthy'),
+                'devices_total' => (int) ($snapshot['devices_total'] ?? 0),
+                'devices_online' => (int) ($snapshot['devices_online'] ?? 0),
+                'devices_down' => (int) ($snapshot['devices_down'] ?? 0),
+                'alerts_active' => (int) ($snapshot['alerts_active'] ?? 0),
+                'alerts_critical' => (int) ($snapshot['alerts_critical'] ?? 0),
+                'wan_total' => (int) ($snapshot['wan_total'] ?? 0),
+                'wan_degraded' => (int) ($snapshot['wan_degraded'] ?? 0),
+                'documentation_pct' => $snapshot['documentation_pct'] ?? null,
+                'compliance_pct' => $snapshot['compliance_pct'] ?? null,
+                'recent_changes_24h' => (int) ($snapshot['recent_changes_24h'] ?? 0),
+                'payload_json' => json_encode($snapshot, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) ?: '{}',
+                'ai_summary' => $snapshot['ai_summary'] ?? null,
+                'ai_summary_at' => ! empty($snapshot['ai_summary_at']) ? gmdate('Y-m-d H:i:s', strtotime((string) $snapshot['ai_summary_at'])) : null,
+                'refreshed_at' => $now,
+                'updated_at' => $now,
+                'created_at' => $now,
+            ];
+            $this->cachePut('site:'.$locId, $snapshot, $ttl);
+            $count++;
+        }
+
+        if ($this->storageDriver() === 'database') {
+            try {
+                foreach (array_chunk($dbRows, 200) as $chunk) {
+                    DB::table('ops_hub_site_snapshots')->upsert(
+                        $chunk,
+                        ['location_id'],
+                        [
+                            'location_name', 'health_score', 'status', 'devices_total', 'devices_online',
+                            'devices_down', 'alerts_active', 'alerts_critical', 'wan_total', 'wan_degraded',
+                            'documentation_pct', 'compliance_pct', 'recent_changes_24h', 'payload_json',
+                            'ai_summary', 'ai_summary_at', 'refreshed_at', 'updated_at',
+                        ]
+                    );
+                }
+
+                return $count;
+            } catch (Throwable) {
+                // Fallback to per-site file persistence
+            }
+        }
+
+        foreach ($snapshots as $snapshot) {
+            $locId = (int) ($snapshot['location_id'] ?? 0);
+            if ($locId > 0) {
+                $this->putSiteSnapshotFile($locId, $snapshot);
+            }
+        }
+
+        return $count;
+    }
+
+    /**
+     * Append a single periodic site health data point (no probabilistic deletes on write path).
      */
     public function appendSiteHealthHistory(
         int $locationId,
@@ -102,43 +182,265 @@ final class SnapshotStore
         int $down,
         int $alerts,
     ): void {
-        $now = gmdate('Y-m-d H:i:s');
-
-        try {
-            if (class_exists(Schema::class) && Schema::hasTable('ops_hub_site_health_history')) {
-                DB::table('ops_hub_site_health_history')->insert([
-                    'location_id' => $locationId,
-                    'health_score' => $healthScore,
-                    'status' => $status,
-                    'devices_online' => $online,
-                    'devices_down' => $down,
-                    'alerts_active' => $alerts,
-                    'recorded_at' => $now,
-                ]);
-                // Lightweight probabilistic prune (2% of calls) for 30-day retention
-                if (random_int(1, 50) === 1) {
-                    DB::table('ops_hub_site_health_history')
-                        ->where('recorded_at', '<', gmdate('Y-m-d H:i:s', time() - 30 * 86400))
-                        ->delete();
-                }
-
-                return;
-            }
-        } catch (Throwable) {
-            // Non-fatal fallback
-        }
+        $this->appendSiteHealthHistoryBatch([[
+            'location_id' => $locationId,
+            'health_score' => $healthScore,
+            'status' => $status,
+            'devices_online' => $online,
+            'devices_down' => $down,
+            'alerts_active' => $alerts,
+        ]]);
     }
 
     /**
-     * Fetch historical site health points for the last N hours.
+     * Batch insert historical site health rows (chunked 200/query — eliminates 600 single-row writes
+     * and removes probabilistic DELETEs from the hot write path).
+     *
+     * @param array<int, array{location_id:int, health_score:?int, status:string, devices_online:int, devices_down:int, alerts_active:int, recorded_at?:string}> $entries
+     */
+    public function appendSiteHealthHistoryBatch(array $entries): int
+    {
+        if ($entries === []) {
+            return 0;
+        }
+
+        $now = gmdate('Y-m-d H:i:s');
+        $rows = [];
+        foreach ($entries as $e) {
+            $locId = (int) ($e['location_id'] ?? 0);
+            if ($locId <= 0) {
+                continue;
+            }
+            $rows[] = [
+                'location_id' => $locId,
+                'health_score' => isset($e['health_score']) && is_numeric($e['health_score']) ? (int) $e['health_score'] : null,
+                'status' => (string) ($e['status'] ?? 'healthy'),
+                'devices_online' => (int) ($e['devices_online'] ?? 0),
+                'devices_down' => (int) ($e['devices_down'] ?? 0),
+                'alerts_active' => (int) ($e['alerts_active'] ?? 0),
+                'recorded_at' => (string) ($e['recorded_at'] ?? $now),
+            ];
+        }
+
+        if ($rows === []) {
+            return 0;
+        }
+
+        try {
+            if (class_exists(Schema::class) && Schema::hasTable('ops_hub_site_health_history')) {
+                foreach (array_chunk($rows, 200) as $chunk) {
+                    DB::table('ops_hub_site_health_history')->insert($chunk);
+                }
+
+                return count($rows);
+            }
+        } catch (Throwable) {
+            // Non-fatal
+        }
+
+        return 0;
+    }
+
+    /**
+     * Pure deterministic hourly/daily rollup aggregator (unit-testable).
+     *
+     * @param array<int, array{location_id:int, health_score:?int, devices_down:int, alerts_active:int, recorded_at:string}> $rawRows
+     * @param 'hourly'|'daily' $granularity
+     * @return array<int, array<string, mixed>>
+     */
+    public static function computeRollups(array $rawRows, string $granularity = 'hourly'): array
+    {
+        $buckets = [];
+        $now = gmdate('Y-m-d H:i:s');
+
+        foreach ($rawRows as $r) {
+            $locId = (int) ($r['location_id'] ?? 0);
+            $ts = strtotime((string) ($r['recorded_at'] ?? ''));
+            if ($locId <= 0 || $ts === false) {
+                continue;
+            }
+            $bucketStart = $granularity === 'daily'
+                ? gmdate('Y-m-d 00:00:00', $ts)
+                : gmdate('Y-m-d H:00:00', $ts);
+            $k = $locId.'|'.$bucketStart;
+
+            if (! isset($buckets[$k])) {
+                $buckets[$k] = [
+                    'location_id' => $locId,
+                    'granularity' => $granularity,
+                    'bucket_start' => $bucketStart,
+                    'score_sum' => 0.0,
+                    'score_cnt' => 0,
+                    'min_score' => null,
+                    'max_score' => null,
+                    'max_devices_down' => 0,
+                    'max_active_alerts' => 0,
+                    'sample_count' => 0,
+                ];
+            }
+
+            $buckets[$k]['sample_count']++;
+            $buckets[$k]['max_devices_down'] = max($buckets[$k]['max_devices_down'], (int) ($r['devices_down'] ?? 0));
+            $buckets[$k]['max_active_alerts'] = max($buckets[$k]['max_active_alerts'], (int) ($r['alerts_active'] ?? 0));
+
+            if (isset($r['health_score']) && is_numeric($r['health_score'])) {
+                $sc = (int) $r['health_score'];
+                $buckets[$k]['score_sum'] += $sc;
+                $buckets[$k]['score_cnt']++;
+                $buckets[$k]['min_score'] = $buckets[$k]['min_score'] === null ? $sc : min($buckets[$k]['min_score'], $sc);
+                $buckets[$k]['max_score'] = $buckets[$k]['max_score'] === null ? $sc : max($buckets[$k]['max_score'], $sc);
+            }
+        }
+
+        $out = [];
+        foreach ($buckets as $b) {
+            $out[] = [
+                'location_id' => $b['location_id'],
+                'granularity' => $b['granularity'],
+                'bucket_start' => $b['bucket_start'],
+                'avg_score' => $b['score_cnt'] > 0 ? round($b['score_sum'] / $b['score_cnt'], 2) : null,
+                'min_score' => $b['min_score'],
+                'max_score' => $b['max_score'],
+                'max_devices_down' => $b['max_devices_down'],
+                'max_active_alerts' => $b['max_active_alerts'],
+                'sample_count' => $b['sample_count'],
+                'updated_at' => $now,
+            ];
+        }
+
+        return $out;
+    }
+
+    /**
+     * Deterministic scheduled rollup & bounded-chunk cleanup:
+     *  - Keeps raw 5-minute history for 48 hours (instead of 5.18M 30-day raw rows)
+     *  - Maintains hourly rollups for 30 days
+     *  - Maintains daily rollups for 365 days
+     *  - Prunes query metrics older than 14 days
+     *
+     * @return array{hourly_upserted:int, daily_upserted:int, raw_pruned:int, hourly_pruned:int, daily_pruned:int, metrics_pruned:int}
+     */
+    public function rollupAndPruneHistory(
+        int $rawRetentionHours = 48,
+        int $hourlyRetentionDays = 30,
+        int $dailyRetentionDays = 365,
+    ): array {
+        $stats = [
+            'hourly_upserted' => 0,
+            'daily_upserted' => 0,
+            'raw_pruned' => 0,
+            'hourly_pruned' => 0,
+            'daily_pruned' => 0,
+            'metrics_pruned' => 0,
+        ];
+
+        $hasRaw = class_exists(Schema::class) && Schema::hasTable('ops_hub_site_health_history');
+        $hasRollups = class_exists(Schema::class) && Schema::hasTable('ops_hub_site_history_rollups');
+
+        // 1. Roll up recent raw samples (last 72h) into hourly & daily buckets in SQL
+        if ($hasRaw && $hasRollups) {
+            try {
+                $sinceRaw = gmdate('Y-m-d H:i:s', time() - (72 * 3600));
+                $rawRows = DB::table('ops_hub_site_health_history')
+                    ->where('recorded_at', '>=', $sinceRaw)
+                    ->get(['location_id', 'health_score', 'devices_down', 'alerts_active', 'recorded_at'])
+                    ->map(static fn ($r): array => (array) $r)
+                    ->all();
+
+                $hourly = self::computeRollups($rawRows, 'hourly');
+                foreach (array_chunk($hourly, 200) as $chunk) {
+                    DB::table('ops_hub_site_history_rollups')->upsert(
+                        $chunk,
+                        ['location_id', 'granularity', 'bucket_start'],
+                        ['avg_score', 'min_score', 'max_score', 'max_devices_down', 'max_active_alerts', 'sample_count', 'updated_at']
+                    );
+                    $stats['hourly_upserted'] += count($chunk);
+                }
+
+                $daily = self::computeRollups($rawRows, 'daily');
+                foreach (array_chunk($daily, 200) as $chunk) {
+                    DB::table('ops_hub_site_history_rollups')->upsert(
+                        $chunk,
+                        ['location_id', 'granularity', 'bucket_start'],
+                        ['avg_score', 'min_score', 'max_score', 'max_devices_down', 'max_active_alerts', 'sample_count', 'updated_at']
+                    );
+                    $stats['daily_upserted'] += count($chunk);
+                }
+            } catch (Throwable) {
+                // Non-fatal
+            }
+        }
+
+        // 2. Bounded-chunk deterministic deletes (avoids long InnoDB locks)
+        if ($hasRaw) {
+            $rawCutoff = gmdate('Y-m-d H:i:s', time() - (max(24, $rawRetentionHours) * 3600));
+            $stats['raw_pruned'] = $this->deleteOldRowsChunked('ops_hub_site_health_history', 'recorded_at', $rawCutoff);
+        }
+
+        if ($hasRollups) {
+            try {
+                $hCutoff = gmdate('Y-m-d H:i:s', time() - (max(7, $hourlyRetentionDays) * 86400));
+                $stats['hourly_pruned'] = (int) DB::table('ops_hub_site_history_rollups')
+                    ->where('granularity', 'hourly')
+                    ->where('bucket_start', '<', $hCutoff)
+                    ->delete();
+
+                $dCutoff = gmdate('Y-m-d H:i:s', time() - (max(30, $dailyRetentionDays) * 86400));
+                $stats['daily_pruned'] = (int) DB::table('ops_hub_site_history_rollups')
+                    ->where('granularity', 'daily')
+                    ->where('bucket_start', '<', $dCutoff)
+                    ->delete();
+            } catch (Throwable) {
+                // Non-fatal
+            }
+        }
+
+        if (class_exists(Schema::class) && Schema::hasTable('ops_hub_query_metrics')) {
+            $mCutoff = gmdate('Y-m-d H:i:s', time() - (14 * 86400));
+            $stats['metrics_pruned'] = $this->deleteOldRowsChunked('ops_hub_query_metrics', 'recorded_at', $mCutoff);
+        }
+
+        return $stats;
+    }
+
+    /**
+     * Fetch historical site health points for the last N hours
+     * (raw 5m points for <= 48h, hourly rollups for <= 30d, daily rollups for > 30d).
      *
      * @return array<int, array{health_score:?int, status:string, recorded_at:string}>
      */
     public function getSiteHealthHistory(int $locationId, int $hours = 24): array
     {
+        $h = max(1, min(8760, $hours));
+
         try {
+            if ($h > 48 && class_exists(Schema::class) && Schema::hasTable('ops_hub_site_history_rollups')) {
+                $gran = $h > 720 ? 'daily' : 'hourly';
+                $since = gmdate('Y-m-d H:i:s', time() - $h * 3600);
+                $rows = DB::table('ops_hub_site_history_rollups')
+                    ->where('location_id', $locationId)
+                    ->where('granularity', $gran)
+                    ->where('bucket_start', '>=', $since)
+                    ->orderBy('bucket_start')
+                    ->limit(365)
+                    ->get(['avg_score', 'min_score', 'bucket_start']);
+
+                if (! $rows->isEmpty()) {
+                    return $rows->map(static function ($r): array {
+                        $sc = $r->avg_score !== null ? (int) round((float) $r->avg_score) : null;
+                        $st = $sc === null ? 'unknown' : ($sc < 60 ? 'critical' : ($sc < 85 ? 'degraded' : 'healthy'));
+
+                        return [
+                            'health_score' => $sc,
+                            'status' => $st,
+                            'recorded_at' => (string) $r->bucket_start,
+                        ];
+                    })->all();
+                }
+            }
+
             if (class_exists(Schema::class) && Schema::hasTable('ops_hub_site_health_history')) {
-                $since = gmdate('Y-m-d H:i:s', time() - max(1, min(720, $hours)) * 3600);
+                $since = gmdate('Y-m-d H:i:s', time() - min(720, $h) * 3600);
 
                 return DB::table('ops_hub_site_health_history')
                     ->where('location_id', $locationId)
@@ -158,6 +460,28 @@ final class SnapshotStore
         }
 
         return [];
+    }
+
+    private function deleteOldRowsChunked(string $table, string $column, string $cutoff, int $batchSize = 5000, int $maxBatches = 20): int
+    {
+        $total = 0;
+        try {
+            for ($i = 0; $i < $maxBatches; $i++) {
+                $ids = DB::table($table)->where($column, '<', $cutoff)->limit($batchSize)->pluck('id')->all();
+                if ($ids === []) {
+                    break;
+                }
+                $deleted = (int) DB::table($table)->whereIn('id', $ids)->delete();
+                $total += $deleted;
+                if ($deleted < $batchSize) {
+                    break;
+                }
+            }
+        } catch (Throwable) {
+            // Non-fatal
+        }
+
+        return $total;
     }
 
     /**

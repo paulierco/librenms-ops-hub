@@ -9,7 +9,9 @@ use Illuminate\Support\ServiceProvider;
 use LibreNMS\Interfaces\Plugins\Hooks\MenuEntryHook;
 use LibreNMS\Interfaces\Plugins\Hooks\SettingsHook;
 use LibreNMS\Interfaces\Plugins\PluginManagerInterface;
+use LibreNMS\Plugins\OpsHub\Console\BenchmarkScaleCommand;
 use LibreNMS\Plugins\OpsHub\Console\CheckHealthCommand;
+use LibreNMS\Plugins\OpsHub\Console\PruneAndRollupHistoryCommand;
 use LibreNMS\Plugins\OpsHub\Console\RefreshSnapshotsCommand;
 use LibreNMS\Plugins\OpsHub\Console\SyncCustomMapsCommand;
 use LibreNMS\Plugins\OpsHub\Hooks\OpsHubMenu;
@@ -20,7 +22,7 @@ use Throwable;
 final class OpsHubServiceProvider extends ServiceProvider
 {
     public const NAME = 'ops-hub';
-    public const VERSION = '0.10.0';
+    public const VERSION = '0.11.0';
 
     public function register(): void
     {
@@ -46,6 +48,8 @@ final class OpsHubServiceProvider extends ServiceProvider
                 RefreshSnapshotsCommand::class,
                 CheckHealthCommand::class,
                 SyncCustomMapsCommand::class,
+                PruneAndRollupHistoryCommand::class,
+                BenchmarkScaleCommand::class,
             ]);
         }
 
@@ -77,6 +81,12 @@ final class OpsHubServiceProvider extends ServiceProvider
                 } else {
                     $event->everyThirtyMinutes();
                 }
+
+                // Deterministic hourly rollup & bounded-chunk history cleanup (replaces probabilistic pruning)
+                $schedule->command('ops-hub:prune-history')
+                    ->hourlyAt(15)
+                    ->withoutOverlapping(20)
+                    ->runInBackground();
 
                 if (! empty($settings['auto_sync_custom_maps'])) {
                     $schedule->command('ops-hub:sync-custom-maps')

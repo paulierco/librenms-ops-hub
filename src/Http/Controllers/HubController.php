@@ -16,6 +16,7 @@ use LibreNMS\Plugins\OpsHub\Services\DeviceContextBuilder;
 use LibreNMS\Plugins\OpsHub\Services\IncidentHandoverService;
 use LibreNMS\Plugins\OpsHub\Services\IntegrationHealthService;
 use LibreNMS\Plugins\OpsHub\Services\LanOperationsService;
+use LibreNMS\Plugins\OpsHub\Services\PerformanceMonitorService;
 use LibreNMS\Plugins\OpsHub\Services\SiteAggregatorService;
 use LibreNMS\Plugins\OpsHub\Services\ToolCatalogStore;
 use Throwable;
@@ -31,6 +32,7 @@ final class HubController extends Controller
         ToolCatalogStore $toolStore,
         PluginDiscovery $discovery,
     ): View {
+        $reqStart = microtime(true);
         $user = $request->user();
         $userId = (int) ($user?->user_id ?? $user?->id ?? 0);
         $allowedLocs = AccessGuard::authorizedLocationIds($user);
@@ -139,6 +141,12 @@ final class HubController extends Controller
             $userPrefs['bookmarks'] !== [] ? ['Personal'] : []
         )));
 
+        PerformanceMonitorService::record(
+            'overview_load',
+            (int) round((microtime(true) - $reqStart) * 1000),
+            $fleet['sites_total'].' sites'
+        );
+
         return view('ops-hub::hub.index', [
             'activeTab' => 'hub',
             'isAdmin' => AccessGuard::isAdmin($user),
@@ -157,6 +165,74 @@ final class HubController extends Controller
             'categories' => $categories,
             'updatedAt' => gmdate('H:i:s').' UTC',
             'dataAgeHuman' => $dataAgeHuman,
+        ]);
+    }
+
+    /**
+     * Lightweight JSON feed for NOC Wallboard refresh without full page reload.
+     */
+    public function wallboardData(
+        Request $request,
+        SiteAggregatorService $sitesService,
+        IntegrationHealthService $healthService,
+        IncidentHandoverService $incidentService,
+        LanOperationsService $lanService,
+    ): JsonResponse {
+        $user = $request->user();
+        $allowedLocs = AccessGuard::authorizedLocationIds($user);
+        $allowedDevs = AccessGuard::authorizedDeviceIds($user);
+
+        $sites = $sitesService->listSites($user);
+        $health = $healthService->getHealth(false);
+        $incidents = $incidentService->getCorrelatedIncidents($allowedLocs, $allowedDevs, 1, 15);
+        $lanHealth = $lanService->getLanHealth($allowedLocs);
+
+        $affected = 0;
+        $critical = 0;
+        $healthy = 0;
+        $online = 0;
+        $down = 0;
+        $monitored = 0;
+        $total = 0;
+        foreach ($sites as $s) {
+            $st = (string) ($s['status'] ?? 'healthy');
+            if ($st === 'critical') {
+                $critical++;
+                $affected++;
+            } elseif ($st === 'degraded' || $st === 'unknown') {
+                $affected++;
+            } elseif ($st === 'healthy') {
+                $healthy++;
+            }
+            $on = (int) ($s['devices_online'] ?? 0);
+            $dn = (int) ($s['devices_down'] ?? 0);
+            $online += $on;
+            $down += $dn;
+            $monitored += (int) ($s['devices_monitored'] ?? ($on + $dn));
+            $total += (int) ($s['devices_total'] ?? ($on + $dn));
+        }
+
+        $hs = $health['summary'] ?? [];
+
+        return response()->json([
+            'updated_at' => gmdate('H:i:s').' UTC',
+            'sites_total' => count($sites),
+            'sites_affected' => $affected,
+            'sites_critical' => $critical,
+            'sites_healthy' => $healthy,
+            'devices_online' => $online,
+            'devices_down' => $down,
+            'devices_monitored' => $monitored,
+            'devices_total' => $total,
+            'online_pct' => $monitored > 0 ? round(($online / $monitored) * 100, 1) : 100.0,
+            'coverage_pct' => $total > 0 ? round(($monitored / $total) * 100, 1) : 100.0,
+            'incidents_total' => (int) ($incidents['correlated_count'] ?? 0),
+            'incidents_critical' => (int) ($incidents['critical_count'] ?? 0),
+            'lan_findings' => (int) ($lanHealth['operational_total'] ?? 0),
+            'integrations_operational' => (int) ($hs['operational'] ?? 0),
+            'integrations_active' => (int) ($hs['active_total'] ?? 0),
+            'integrations_degraded' => (int) ($hs['degraded'] ?? 0),
+            'integrations_down' => (int) ($hs['unavailable'] ?? 0),
         ]);
     }
 

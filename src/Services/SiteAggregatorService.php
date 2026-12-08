@@ -57,28 +57,34 @@ final class SiteAggregatorService
     {
         $start = microtime(true);
         $live = $this->queryLiveSiteSummaries(null);
-        $count = 0;
+        $now = gmdate('Y-m-d H:i:s');
+        $historyBatch = [];
 
         foreach ($live as $site) {
             $locId = (int) ($site['location_id'] ?? 0);
             if ($locId <= 0) {
                 continue;
             }
-            $this->snapshots->putSiteSnapshot($locId, $site);
-            $this->snapshots->appendSiteHealthHistory(
-                $locId,
-                isset($site['health_score']) && is_numeric($site['health_score']) ? (int) $site['health_score'] : null,
-                (string) ($site['status'] ?? 'healthy'),
-                (int) ($site['devices_online'] ?? 0),
-                (int) ($site['devices_down'] ?? 0),
-                (int) ($site['alerts_active'] ?? 0),
-            );
-            $count++;
+            $historyBatch[] = [
+                'location_id' => $locId,
+                'health_score' => isset($site['health_score']) && is_numeric($site['health_score']) ? (int) $site['health_score'] : null,
+                'status' => (string) ($site['status'] ?? 'healthy'),
+                'devices_online' => (int) ($site['devices_online'] ?? 0),
+                'devices_down' => (int) ($site['devices_down'] ?? 0),
+                'alerts_active' => (int) ($site['alerts_active'] ?? 0),
+                'recorded_at' => $now,
+            ];
         }
+
+        $count = $this->snapshots->putSiteSnapshotsBatch($live);
+        $this->snapshots->appendSiteHealthHistoryBatch($historyBatch);
+
+        $durationMs = (int) round((microtime(true) - $start) * 1000);
+        PerformanceMonitorService::record('site_snapshot_refresh', $durationMs, "{$count} sites");
 
         return [
             'sites_refreshed' => $count,
-            'duration_ms' => (int) round((microtime(true) - $start) * 1000),
+            'duration_ms' => $durationMs,
         ];
     }
 

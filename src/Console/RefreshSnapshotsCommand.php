@@ -7,6 +7,7 @@ namespace LibreNMS\Plugins\OpsHub\Console;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Cache;
 use LibreNMS\Plugins\OpsHub\Services\IntegrationHealthService;
+use LibreNMS\Plugins\OpsHub\Services\LanOperationsService;
 use LibreNMS\Plugins\OpsHub\Services\ProactiveLanHealthService;
 use LibreNMS\Plugins\OpsHub\Services\SiteAggregatorService;
 use LibreNMS\Plugins\OpsHub\Services\SnapshotStore;
@@ -30,6 +31,7 @@ final class RefreshSnapshotsCommand extends Command
         IntegrationHealthService $health,
         SnapshotStore $store,
         ProactiveLanHealthService $proactive,
+        LanOperationsService $lan,
     ): int {
         $onlySites = (bool) $this->option('sites');
         $onlyHealth = (bool) $this->option('health');
@@ -55,12 +57,14 @@ final class RefreshSnapshotsCommand extends Command
             if ($runSites) {
                 $res = $sites->refreshAllSiteSnapshots();
                 $sampleRes = $proactive->captureDailySamples();
+                // Pre-warm global LAN operational health cache in the background (avoids request-time full-network scans)
+                $lan->getLanHealth(null, true);
                 $store->recordJobHeartbeat(
                     'ops-hub:refresh-sites',
                     'ok',
                     "{$res['sites_refreshed']} sites in {$res['duration_ms']}ms · {$sampleRes['samples_written']} proactive samples"
                 );
-                $this->info("Refreshed {$res['sites_refreshed']} site snapshot(s) in {$res['duration_ms']} ms ({$sampleRes['samples_written']} proactive samples).");
+                $this->info("Refreshed {$res['sites_refreshed']} site snapshot(s) in {$res['duration_ms']} ms ({$sampleRes['samples_written']} proactive samples + LAN cache warmed).");
             }
 
             if ($runHealth) {

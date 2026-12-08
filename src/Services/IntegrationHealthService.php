@@ -53,6 +53,7 @@ final class IntegrationHealthService
      */
     public function refreshAll(): array
     {
+        $refreshStart = microtime(true);
         $settings = SettingsStore::all();
         $plugins = $this->discovery->discover();
         $items = [];
@@ -88,6 +89,9 @@ final class IntegrationHealthService
 
         $items[] = $this->probeLibreNmsCore();
 
+        // Probe all enabled external tools concurrently with bounded concurrency (max 6)
+        $toolTargets = [];
+        $toolsByKey = [];
         foreach ($this->tools->listGlobalTools(null) as $tool) {
             if (empty($tool['probe_enabled'])) {
                 continue;
@@ -96,33 +100,40 @@ final class IntegrationHealthService
             if ($probeUrl === '') {
                 continue;
             }
-            $res = $this->prober->probe(
-                $probeUrl,
-                (int) ($settings['probe_timeout_seconds'] ?? 3),
-                (bool) ($settings['probe_verify_ssl'] ?? true),
-                (bool) ($settings['probe_allow_private_ips'] ?? true),
-            );
-            $st = self::normalizeStatus($res['status']);
+            $tKey = 'tool:'.(string) $tool['slug'];
+            $toolsByKey[$tKey] = $tool;
+            $toolTargets[$tKey] = [
+                'url' => $probeUrl,
+                'timeout' => (int) ($settings['probe_timeout_seconds'] ?? 3),
+                'verify_ssl' => (bool) ($settings['probe_verify_ssl'] ?? true),
+                'allow_private' => (bool) ($settings['probe_allow_private_ips'] ?? true),
+            ];
+        }
+
+        $toolProbeResults = $this->prober->probeConcurrent($toolTargets, 6);
+        foreach ($toolsByKey as $tKey => $tool) {
+            $res = $toolProbeResults[$tKey] ?? ['ok' => false, 'status' => 'down', 'http_code' => 0, 'latency_ms' => 0, 'tls_days_remaining' => null, 'error' => 'Probe failed'];
+            $st = self::normalizeStatus((string) ($res['status'] ?? 'down'));
             $items[] = [
-                'key' => 'tool:'.(string) $tool['slug'],
+                'key' => $tKey,
                 'name' => (string) $tool['name'],
                 'category' => 'external_tool',
                 'status' => $st,
-                'summary' => $res['ok']
+                'summary' => ! empty($res['ok'])
                     ? ('HTTP '.$res['http_code'].' · '.$res['latency_ms'].' ms'.($res['tls_days_remaining'] !== null ? ' · TLS '.$res['tls_days_remaining'].'d' : ''))
                     : ($res['error'] ?? 'Unreachable'),
                 'checks' => [
-                    'connectivity' => $res['ok'] ? 'ok' : 'fail',
-                    'authentication' => ($res['http_code'] === 401 || $res['http_code'] === 403) ? 'auth_required' : ($res['ok'] ? 'ok' : 'unknown'),
-                    'functional' => $res['ok'] ? 'ok' : 'fail',
+                    'connectivity' => ! empty($res['ok']) ? 'ok' : 'fail',
+                    'authentication' => ($res['http_code'] === 401 || $res['http_code'] === 403) ? 'auth_required' : (! empty($res['ok']) ? 'ok' : 'unknown'),
+                    'functional' => ! empty($res['ok']) ? 'ok' : 'fail',
                 ],
-                'latency_ms' => $res['latency_ms'],
-                'p95_latency_ms' => $res['latency_ms'],
-                'error_count_1h' => $res['ok'] ? 0 : 1,
+                'latency_ms' => (int) ($res['latency_ms'] ?? 0),
+                'p95_latency_ms' => (int) ($res['latency_ms'] ?? 0),
+                'error_count_1h' => ! empty($res['ok']) ? 0 : 1,
                 'version' => null,
-                'last_success_at' => $res['ok'] ? gmdate('c') : null,
+                'last_success_at' => ! empty($res['ok']) ? gmdate('c') : null,
                 'credential_rotation' => ['status' => 'na', 'days_remaining' => null, 'rotated_at' => null],
-                'tls_days_remaining' => $res['tls_days_remaining'],
+                'tls_days_remaining' => $res['tls_days_remaining'] ?? null,
                 'url' => (string) $tool['url'],
                 'settings_url' => null,
             ];
@@ -157,6 +168,11 @@ final class IntegrationHealthService
         }
 
         $this->snapshots->putIntegrationHealth($items);
+        PerformanceMonitorService::record(
+            'integration_refresh',
+            (int) round((microtime(true) - $refreshStart) * 1000),
+            count($items).' integrations'
+        );
 
         return [
             'checked_at' => gmdate('c'),

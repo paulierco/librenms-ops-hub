@@ -41,7 +41,7 @@ final class LanOperationsService
      *   details: array<string, array<int, array<string, mixed>>>
      * }
      */
-    public function getLanHealth(?array $allowedLocationIds = null): array
+    public function getLanHealth(?array $allowedLocationIds = null, bool $forceRefresh = false): array
     {
         if ($allowedLocationIds === []) {
             return [
@@ -56,6 +56,19 @@ final class LanOperationsService
             ];
         }
 
+        $cacheKey = 'ops_hub:lan_health:'.($allowedLocationIds === null ? 'global' : md5(implode(',', array_map('intval', $allowedLocationIds))));
+        if (! $forceRefresh && class_exists(Cache::class)) {
+            try {
+                $cached = Cache::get($cacheKey);
+                if (is_array($cached) && isset($cached['summary'])) {
+                    return $cached;
+                }
+            } catch (Throwable) {
+                // Continue live
+            }
+        }
+
+        $t0 = microtime(true);
         $uplinks = $this->queryUplinkDegradation($allowedLocationIds);
         $nac = $this->queryNacIssues($allowedLocationIds);
         $flapping = $this->queryFlappingInterfaces($allowedLocationIds);
@@ -93,13 +106,14 @@ final class LanOperationsService
         $backupTotal = ! empty($backups['has_telemetry']) ? (int) ($backups['total'] ?? count($backups['items'])) : null;
         $inventoryTotal = ! empty($inventory['has_telemetry']) ? (int) ($inventory['total'] ?? count($inventory['items'])) : 0;
 
-        return [
+        $payload = [
             'operational_total' => $operationalTotal,
             'backup_total' => $backupTotal,
             'backup_compliance_pct' => $backups['compliance_pct'] ?? null,
             'backup_source' => (string) ($backups['source'] ?? 'Oxidized'),
             'backup_changed_24h' => (int) ($backups['changed_24h_count'] ?? 0),
             'inventory_total' => $inventoryTotal,
+            'cached_at' => gmdate('c'),
             'summary' => $modules,
             'details' => [
                 'uplinks' => $uplinks['items'],
@@ -128,6 +142,22 @@ final class LanOperationsService
                 'inventory' => self::pageMeta($inventory),
             ],
         ];
+
+        PerformanceMonitorService::record(
+            'lan_health_compute',
+            (int) round((microtime(true) - $t0) * 1000),
+            $allowedLocationIds === null ? 'global' : count($allowedLocationIds).' sites'
+        );
+
+        if (class_exists(Cache::class)) {
+            try {
+                Cache::put($cacheKey, $payload, 180);
+            } catch (Throwable) {
+                // Non-fatal
+            }
+        }
+
+        return $payload;
     }
 
     /**
@@ -218,21 +248,29 @@ final class LanOperationsService
         ?string $category = null,
         int $hours = 24,
         int $limit = 150,
+        ?int $beforeId = null,
     ): array {
         if ($allowedLocationIds === []) {
-            return ['raw_count' => 0, 'group_count' => 0, 'groups' => [], 'raw' => []];
+            return ['raw_count' => 0, 'group_count' => 0, 'groups' => [], 'raw' => [], 'next_before_id' => null, 'has_more' => false];
         }
 
         $since = gmdate('Y-m-d H:i:s', time() - max(1, min(720, $hours)) * 3600);
         $raw = [];
+        $hasMore = false;
+        $minEventId = null;
 
         try {
+            // Keyset pagination on indexed primary key `event_id` (avoids slow OFFSET scans on huge eventlog tables)
             $q = DB::table('eventlog as e')
                 ->leftJoin('devices as d', 'd.device_id', '=', 'e.device_id')
                 ->leftJoin('locations as l', 'l.id', '=', 'd.location_id')
                 ->where('e.datetime', '>=', $since)
-                ->orderByDesc('e.datetime')
-                ->limit($limit);
+                ->orderByDesc('e.event_id')
+                ->limit($limit + 1);
+
+            if ($beforeId !== null && $beforeId > 0) {
+                $q->where('e.event_id', '<', $beforeId);
+            }
 
             if ($locationId !== null && $locationId > 0) {
                 $q->where('d.location_id', $locationId);
@@ -240,7 +278,17 @@ final class LanOperationsService
                 $q->whereIn('d.location_id', $allowedLocationIds);
             }
 
-            foreach ($q->get(['e.datetime', 'e.type', 'e.message', 'e.username', 'd.device_id', 'd.hostname', 'l.location']) as $r) {
+            $rows = $q->get(['e.event_id', 'e.datetime', 'e.type', 'e.message', 'e.username', 'd.device_id', 'd.hostname', 'l.location']);
+            if ($rows->count() > $limit) {
+                $hasMore = true;
+                $rows = $rows->slice(0, $limit);
+            }
+
+            foreach ($rows as $r) {
+                $evId = (int) ($r->event_id ?? 0);
+                if ($evId > 0 && ($minEventId === null || $evId < $minEventId)) {
+                    $minEventId = $evId;
+                }
                 $msg = (string) ($r->message ?? '');
                 $type = (string) ($r->type ?? 'system');
                 $cat = self::classifyEventCategory($type, $msg);
@@ -250,6 +298,7 @@ final class LanOperationsService
                 }
 
                 $raw[] = [
+                    'event_id' => $evId,
                     'time' => (string) $r->datetime,
                     'source' => self::sourceLabel($type),
                     'category' => $cat,
@@ -272,6 +321,8 @@ final class LanOperationsService
             'group_count' => count($groups),
             'groups' => $groups,
             'raw' => $raw,
+            'next_before_id' => $hasMore ? $minEventId : null,
+            'has_more' => $hasMore,
         ];
     }
 
@@ -394,6 +445,9 @@ final class LanOperationsService
         $diskFree = @disk_free_space($diskPath);
         $diskTotal = @disk_total_space($diskPath);
 
+        $heartbeats = $snapshots->getJobHeartbeats();
+        $perfMonitor = new PerformanceMonitorService();
+
         return [
             'mysql_latency_ms' => $mysqlLatencyMs,
             'overdue_devices' => $overdueDevices,
@@ -404,7 +458,9 @@ final class LanOperationsService
             'cache_status' => $cacheStatus,
             'disk_used_pct' => ($diskFree !== false && $diskTotal !== false && $diskTotal > 0) ? round((1 - ($diskFree / $diskTotal)) * 100, 1) : null,
             'disk_free_gb' => $diskFree !== false ? round($diskFree / 1073741824, 1) : null,
-            'heartbeats' => $snapshots->getJobHeartbeats(),
+            'heartbeats' => $heartbeats,
+            'scheduler_health' => PerformanceMonitorService::evaluateSchedulerHealth($heartbeats, SettingsStore::all()),
+            'performance_slos' => $perfMonitor->getPerformanceSummary(24),
             'stale_warning' => $overdueDevices > 0,
         ];
     }

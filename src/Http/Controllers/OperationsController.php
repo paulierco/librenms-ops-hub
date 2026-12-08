@@ -14,6 +14,7 @@ use LibreNMS\Plugins\OpsHub\Services\ConfigComplianceService;
 use LibreNMS\Plugins\OpsHub\Services\EndpointFinderService;
 use LibreNMS\Plugins\OpsHub\Services\LanOperationsService;
 use LibreNMS\Plugins\OpsHub\Services\LanPathExplorerService;
+use LibreNMS\Plugins\OpsHub\Services\PerformanceMonitorService;
 use LibreNMS\Plugins\OpsHub\Services\ProactiveLanHealthService;
 use LibreNMS\Plugins\OpsHub\Services\RedundancyResilienceService;
 use LibreNMS\Plugins\OpsHub\Services\SiteAggregatorService;
@@ -42,6 +43,7 @@ final class OperationsController extends Controller
         $hours = max(1, min(168, (int) $request->query('hours', 24)));
         $category = (string) $request->query('category', 'all');
         $locFilter = (int) $request->query('location_id', 0);
+        $beforeId = $request->filled('before_id') ? max(0, (int) $request->query('before_id')) : null;
         $rawMode = $request->boolean('raw');
         $proactiveDays = in_array((int) $request->query('days', 7), [7, 14, 30], true) ? (int) $request->query('days', 7) : 7;
         $endpointQuery = trim((string) $request->query('q', ''));
@@ -54,13 +56,16 @@ final class OperationsController extends Controller
         $pathSite = (int) $request->query('path_site', 0);
         $pathVrf = trim((string) $request->query('path_vrf', ''));
 
-        $endpointResult = ($subTab === 'endpoint' && $endpointQuery !== '')
-            ? $endpointFinder->find($endpointQuery, $allowedLocs, $allowedDevs, [
+        $endpointResult = null;
+        if ($subTab === 'endpoint' && $endpointQuery !== '') {
+            $epStart = microtime(true);
+            $endpointResult = $endpointFinder->find($endpointQuery, $allowedLocs, $allowedDevs, [
                 'location_id' => $epSite > 0 ? $epSite : null,
                 'vlan' => is_numeric($epVlan) ? (int) $epVlan : null,
                 'vrf' => $epVrf !== '' ? $epVrf : null,
-            ])
-            : null;
+            ]);
+            PerformanceMonitorService::record('endpoint_search', (int) round((microtime(true) - $epStart) * 1000), $endpointQuery);
+        }
 
         $pathResult = ($subTab === 'path' && $pathSrc !== '' && $pathDst !== '')
             ? $pathExplorer->trace($pathSrc, $pathDst, $allowedLocs, $allowedDevs, [
@@ -86,7 +91,7 @@ final class OperationsController extends Controller
             'subTab' => $subTab,
             'isAdmin' => AccessGuard::isAdmin($user),
             'lanHealth' => $lanService->getLanHealth($allowedLocs),
-            'timeline' => $lanService->getTimeline($allowedLocs, $locFilter > 0 ? $locFilter : null, $category, $hours),
+            'timeline' => $lanService->getTimeline($allowedLocs, $locFilter > 0 ? $locFilter : null, $category, $hours, 150, $beforeId),
             'infra' => $lanService->getInfrastructureHealth($snapshots),
             'sites' => $siteService->listSites($user),
             'plugins' => $discovery->discover(),
@@ -113,16 +118,20 @@ final class OperationsController extends Controller
 
     public function findEndpointApi(Request $request, EndpointFinderService $finder): JsonResponse
     {
+        $t0 = microtime(true);
         $user = $request->user();
         $q = trim((string) $request->query('q', ''));
         $allowedLocs = AccessGuard::authorizedLocationIds($user);
         $allowedDevs = AccessGuard::authorizedDeviceIds($user);
 
-        return response()->json($finder->find($q, $allowedLocs, $allowedDevs, [
+        $res = $finder->find($q, $allowedLocs, $allowedDevs, [
             'location_id' => $request->filled('location_id') ? (int) $request->query('location_id') : null,
             'vlan' => $request->filled('vlan') && is_numeric($request->query('vlan')) ? (int) $request->query('vlan') : null,
             'vrf' => $request->filled('vrf') ? trim((string) $request->query('vrf')) : null,
-        ]));
+        ]);
+        PerformanceMonitorService::record('endpoint_search', (int) round((microtime(true) - $t0) * 1000), $q);
+
+        return response()->json($res);
     }
 
     public function traceLanPathApi(Request $request, LanPathExplorerService $explorer): JsonResponse

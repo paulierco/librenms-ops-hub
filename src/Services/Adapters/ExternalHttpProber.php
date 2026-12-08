@@ -152,6 +152,167 @@ final class ExternalHttpProber
     }
 
     /**
+     * Probe multiple HTTP/HTTPS endpoints concurrently with bounded concurrency (`curl_multi`).
+     * Validates every target URL against SSRF policy before scheduling and falls back safely
+     * to `probe()` if redirects occur or `curl_multi_init` is unavailable.
+     *
+     * @param array<string, array{url:string, timeout?:int, verify_ssl?:bool, allow_private?:bool, headers?:array<int, string>, capture_body?:bool}> $targets
+     * @return array<string, array<string, mixed>>
+     */
+    public function probeConcurrent(array $targets, int $maxConcurrency = 6): array
+    {
+        if ($targets === []) {
+            return [];
+        }
+
+        $limit = max(1, min(16, $maxConcurrency));
+        if (! function_exists('curl_multi_init') || count($targets) === 1) {
+            $out = [];
+            foreach ($targets as $key => $t) {
+                $out[$key] = $this->probe(
+                    (string) ($t['url'] ?? ''),
+                    (int) ($t['timeout'] ?? 3),
+                    (bool) ($t['verify_ssl'] ?? true),
+                    (bool) ($t['allow_private'] ?? true),
+                    (array) ($t['headers'] ?? []),
+                    (bool) ($t['capture_body'] ?? false),
+                );
+            }
+
+            return $out;
+        }
+
+        $results = [];
+        foreach (array_chunk($targets, $limit, true) as $batch) {
+            $mh = curl_multi_init();
+            $handles = [];
+            $starts = [];
+            $meta = [];
+
+            foreach ($batch as $key => $t) {
+                $url = ToolCatalogStore::sanitizeUrl((string) ($t['url'] ?? ''));
+                $allowPrivate = (bool) ($t['allow_private'] ?? true);
+                if ($url === '') {
+                    $results[$key] = $this->failResult(false, null, 0, 0, null, 'Invalid URL');
+                    continue;
+                }
+                $val = self::validateDestinationUrl($url, $allowPrivate);
+                if (! $val['ok']) {
+                    $results[$key] = $this->failResult($val['dns_ok'], null, 0, 0, null, $val['error']);
+                    continue;
+                }
+
+                $timeout = max(1, min(15, (int) ($t['timeout'] ?? 3)));
+                $verifySsl = (bool) ($t['verify_ssl'] ?? true);
+                $headers = (array) ($t['headers'] ?? []);
+                $captureBody = (bool) ($t['capture_body'] ?? false);
+                $isHttps = str_starts_with(strtolower($url), 'https://');
+
+                $ch = curl_init($url);
+                if ($ch === false) {
+                    $results[$key] = $this->failResult(true, null, 0, 0, null, 'cURL init failed');
+                    continue;
+                }
+                $opts = [
+                    CURLOPT_RETURNTRANSFER => true,
+                    CURLOPT_NOBODY => false,
+                    CURLOPT_FOLLOWLOCATION => false,
+                    CURLOPT_CONNECTTIMEOUT => min(3, $timeout),
+                    CURLOPT_TIMEOUT => $timeout,
+                    CURLOPT_SSL_VERIFYPEER => $verifySsl,
+                    CURLOPT_SSL_VERIFYHOST => $verifySsl ? 2 : 0,
+                    CURLOPT_CERTINFO => $isHttps,
+                    CURLOPT_USERAGENT => 'LibreNMS-OpsHub-Prober/0.11',
+                ];
+                if ($headers !== []) {
+                    $opts[CURLOPT_HTTPHEADER] = $headers;
+                }
+                if (! $captureBody) {
+                    $opts[CURLOPT_RANGE] = '0-2048';
+                }
+                curl_setopt_array($ch, $opts);
+                curl_multi_add_handle($mh, $ch);
+                $handles[$key] = $ch;
+                $starts[$key] = microtime(true);
+                $meta[$key] = ['url' => $url, 'https' => $isHttps, 'capture' => $captureBody, 'spec' => $t];
+            }
+
+            if ($handles !== []) {
+                $running = 0;
+                do {
+                    $status = curl_multi_exec($mh, $running);
+                    if ($running > 0) {
+                        curl_multi_select($mh, 0.2);
+                    }
+                } while ($running > 0 && $status === CURLM_OK);
+
+                foreach ($handles as $key => $ch) {
+                    $rawBody = curl_multi_getcontent($ch);
+                    $errno = curl_errno($ch);
+                    $error = curl_error($ch);
+                    $httpCode = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+                    $redirectUrl = (string) curl_getinfo($ch, CURLINFO_REDIRECT_URL);
+                    $certInfo = curl_getinfo($ch, CURLINFO_CERTINFO);
+                    $latencyMs = (int) round((microtime(true) - $starts[$key]) * 1000);
+                    curl_multi_remove_handle($mh, $ch);
+                    unset($ch);
+
+                    $isHttps = (bool) $meta[$key]['https'];
+                    $capture = (bool) $meta[$key]['capture'];
+
+                    if ($errno !== 0 || $httpCode === 0) {
+                        $isTlsErr = in_array($errno, [35, 51, 58, 59, 60, 77, 83, 90], true);
+                        $results[$key] = $this->failResult(
+                            $errno !== 6,
+                            $isHttps ? ($isTlsErr ? false : null) : null,
+                            $httpCode,
+                            $latencyMs,
+                            null,
+                            $error !== '' ? mb_substr($error, 0, 180) : 'Connection failed'
+                        );
+                        continue;
+                    }
+
+                    // Delegate safe multi-hop redirects to single-URL hop-by-hop SSRF prober
+                    if ($httpCode >= 300 && $httpCode < 400 && $redirectUrl !== '') {
+                        $spec = $meta[$key]['spec'];
+                        $results[$key] = $this->probe(
+                            (string) $spec['url'],
+                            (int) ($spec['timeout'] ?? 3),
+                            (bool) ($spec['verify_ssl'] ?? true),
+                            (bool) ($spec['allow_private'] ?? true),
+                            (array) ($spec['headers'] ?? []),
+                            $capture,
+                        );
+                        continue;
+                    }
+
+                    $tlsDays = $isHttps ? $this->extractTlsDaysRemaining($certInfo) : null;
+                    $tlsOk = $isHttps ? ($tlsDays === null || $tlsDays > 0) : null;
+                    $reachable = ($httpCode >= 200 && $httpCode < 400) || $httpCode === 401 || $httpCode === 403;
+                    $degraded = ($tlsDays !== null && $tlsDays <= 14) || $latencyMs >= 2000 || ($httpCode >= 500);
+
+                    $results[$key] = [
+                        'ok' => $reachable,
+                        'status' => $reachable ? ($degraded ? 'degraded' : 'connected') : ($httpCode >= 500 ? 'down' : 'degraded'),
+                        'dns_ok' => true,
+                        'tls_ok' => $tlsOk,
+                        'http_code' => $httpCode,
+                        'latency_ms' => $latencyMs,
+                        'tls_days_remaining' => $tlsDays,
+                        'body' => $capture && is_string($rawBody) ? mb_substr($rawBody, 0, 65536) : null,
+                        'error' => $reachable ? null : 'HTTP '.$httpCode,
+                    ];
+                }
+            }
+
+            curl_multi_close($mh);
+        }
+
+        return $results;
+    }
+
+    /**
      * Validate a URL destination against scheme, DNS resolution, and private-IP SSRF policy.
      * Called on BOTH the initial URL AND every HTTP redirect hop.
      *
