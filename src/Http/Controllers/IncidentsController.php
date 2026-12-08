@@ -10,17 +10,26 @@ use Illuminate\Http\Response;
 use Illuminate\Routing\Controller;
 use Illuminate\View\View;
 use LibreNMS\Plugins\OpsHub\Services\AccessGuard;
+use LibreNMS\Plugins\OpsHub\Services\Adapters\PluginDiscovery;
+use LibreNMS\Plugins\OpsHub\Services\ChangeIntelligenceService;
 use LibreNMS\Plugins\OpsHub\Services\IncidentHandoverService;
 
 final class IncidentsController extends Controller
 {
-    public function index(Request $request, IncidentHandoverService $service): View
-    {
+    public function index(
+        Request $request,
+        IncidentHandoverService $service,
+        ChangeIntelligenceService $changeIntel,
+        PluginDiscovery $discovery,
+    ): View {
         $user = $request->user();
         $allowedLocs = AccessGuard::authorizedLocationIds($user);
         $allowedDevs = AccessGuard::authorizedDeviceIds($user);
         $page = max(1, (int) $request->query('page', 1));
         $incidents = $service->getCorrelatedIncidents($allowedLocs, $allowedDevs, $page, 25);
+        if (! empty($incidents['incidents'])) {
+            $incidents['incidents'] = $changeIntel->enrichIncidentsWithChangeCorrelation($incidents['incidents']);
+        }
         $maintenance = $service->getActiveMaintenanceWindows();
         $notes = $service->listHandoverNotes(true, $allowedLocs);
         $direction = in_array($request->query('shift'), IncidentHandoverService::SHIFT_DIRECTIONS, true)
@@ -34,6 +43,7 @@ final class IncidentsController extends Controller
             'notes' => $notes,
             'direction' => $direction,
             'directions' => IncidentHandoverService::SHIFT_DIRECTIONS,
+            'plugins' => $discovery->discover(),
             'markdownBrief' => IncidentHandoverService::buildMarkdownSummary($direction, $incidents, $notes, $maintenance),
         ]);
     }

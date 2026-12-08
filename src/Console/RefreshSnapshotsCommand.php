@@ -7,6 +7,7 @@ namespace LibreNMS\Plugins\OpsHub\Console;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Cache;
 use LibreNMS\Plugins\OpsHub\Services\IntegrationHealthService;
+use LibreNMS\Plugins\OpsHub\Services\ProactiveLanHealthService;
 use LibreNMS\Plugins\OpsHub\Services\SiteAggregatorService;
 use LibreNMS\Plugins\OpsHub\Services\SnapshotStore;
 use Throwable;
@@ -28,6 +29,7 @@ final class RefreshSnapshotsCommand extends Command
         SiteAggregatorService $sites,
         IntegrationHealthService $health,
         SnapshotStore $store,
+        ProactiveLanHealthService $proactive,
     ): int {
         $onlySites = (bool) $this->option('sites');
         $onlyHealth = (bool) $this->option('health');
@@ -52,8 +54,13 @@ final class RefreshSnapshotsCommand extends Command
         try {
             if ($runSites) {
                 $res = $sites->refreshAllSiteSnapshots();
-                $store->recordJobHeartbeat('ops-hub:refresh-sites', 'ok', "{$res['sites_refreshed']} sites in {$res['duration_ms']}ms");
-                $this->info("Refreshed {$res['sites_refreshed']} site snapshot(s) in {$res['duration_ms']} ms.");
+                $sampleRes = $proactive->captureDailySamples();
+                $store->recordJobHeartbeat(
+                    'ops-hub:refresh-sites',
+                    'ok',
+                    "{$res['sites_refreshed']} sites in {$res['duration_ms']}ms · {$sampleRes['samples_written']} proactive samples"
+                );
+                $this->info("Refreshed {$res['sites_refreshed']} site snapshot(s) in {$res['duration_ms']} ms ({$sampleRes['samples_written']} proactive samples).");
             }
 
             if ($runHealth) {

@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.9.0 (2026-12-08)
+
+- **5.2 Network Change Intelligence (`ChangeIntelligenceService` + Incidents & Site 360° Changes):**
+  - Correlates recent network changes across **Semaphore** (`semaphore_runs`), **Oxidized** (24h config diffs), **Graylog / Syslog** (STP topology changes, config commits, LACP/RADIUS/reload messages), and **LibreNMS** alerts into a chronological **Incident Change Correlation** timeline.
+  - Synthesizes a **LibreNMS AI** insight node explicitly distinguishing potential correlation from confirmed causation (*"Investigation recommended; causation not yet confirmed"*) with 1-click AI investigation launch.
+- **5.3 Network Redundancy & Resilience Dashboard (`RedundancyResilienceService` + Operations → `Redundancy` & Site 360° → `Redundancy`):**
+  - Answers *"Can the network survive the next failure?"* across 8 checks: **Core redundancy**, **LACP redundancy**, **Stack redundancy**, **PSU redundancy**, **Firewall HA**, **STP root redundancy**, **RADIUS redundancy**, and **Access Uplink redundancy**, computing an overall Resilience Readiness score and filterable SPOF table.
+- **5.4 Authoritative Configuration Compliance (`ConfigComplianceService` + Operations → `Compliance` & Site 360° → `Compliance & Docs`):**
+  - Integrates **Nautobot Golden Config** (`/api/plugins/golden-config/config-compliance/`) as the authoritative compliance source enriched with **Oxidized** backup freshness (NTP, RADIUS, SNMPv3, Legacy SNMP, SSH/Telnet, Management VLAN, STP, NAC, Syslog, Firmware, Switch hardening) with direct Nautobot UI deep links, plus an honestly labeled LibreNMS + Oxidized baseline view when Golden Config is not installed.
+- **5.5 Proactive LAN Health & Early-Warning Trends (`ProactiveLanHealthService` + `ops_hub_proactive_samples` + Operations → `Proactive LAN`):**
+  - Adds lightweight daily metric baseline capture (auto-populated by `ops-hub:refresh`, 35-day retention) and detects developing degradation across 10 metrics: **Optical RX** (7d/30d trend slope + offline inline SVG chart vs transceiver warning threshold), **CRC errors**, **Interface utilization**, **PoE budget headroom**, **Temperature**, **CPU baseline**, **MAC movement**, **STP TCNs**, **NAC auth failures**, and **Recurring switch reboots**.
+
 ## v0.8.0 (2026-12-08)
 
 - **5.1 LAN Path Explorer (`LanPathExplorerService`, Operations → `LAN Path Explorer`, Site 360° → `Path Explorer`, `/operations/lan-path`):**

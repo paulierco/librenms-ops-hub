@@ -13,6 +13,8 @@ use LibreNMS\Plugins\OpsHub\Services\AccessGuard;
 use LibreNMS\Plugins\OpsHub\Services\Adapters\PluginDiscovery;
 use LibreNMS\Plugins\OpsHub\Services\LanOperationsService;
 use LibreNMS\Plugins\OpsHub\Services\NautobotSiteMetadataService;
+use LibreNMS\Plugins\OpsHub\Services\ProactiveLanHealthService;
+use LibreNMS\Plugins\OpsHub\Services\RedundancyResilienceService;
 use LibreNMS\Plugins\OpsHub\Services\SiteAggregatorService;
 use LibreNMS\Plugins\OpsHub\Services\SiteLldpTopologyService;
 
@@ -54,6 +56,8 @@ final class SiteController extends Controller
         SiteLldpTopologyService $lldpService,
         NautobotSiteMetadataService $metadataService,
         LanOperationsService $lanService,
+        RedundancyResilienceService $redundancyService,
+        ProactiveLanHealthService $proactiveService,
         PluginDiscovery $discovery,
     ): View {
         $user = $request->user();
@@ -64,6 +68,7 @@ final class SiteController extends Controller
             abort(404, 'Site not found or access denied.');
         }
 
+        $allowedLocs = AccessGuard::authorizedLocationIds($user);
         $allowedDeviceIds = AccessGuard::authorizedDeviceIds($user);
         $lldpGraph = $lldpService->buildForSite($site['devices'] ?? [], $allowedDeviceIds);
         $siteMeta = $metadataService->metadataForSite((string) $site['location_name']);
@@ -73,8 +78,10 @@ final class SiteController extends Controller
         $curatedDevices = $primaryMapId > 0 ? $lldpService->getCustomMapDevices($primaryMapId) : [];
         $topologyDrift = SiteLldpTopologyService::computeTopologyDrift($curatedDevices, $lldpGraph['nodes'] ?? []);
 
-        // Site-scoped LAN health for in-page troubleshooting without leaving Site 360°
+        // Site-scoped LAN health, Redundancy & Proactive trends for in-page troubleshooting without leaving Site 360°
         $siteLanHealth = $lanService->getLanHealth([$locationId]);
+        $siteRedundancy = $redundancyService->getDashboard($allowedLocs, $allowedDeviceIds, $locationId);
+        $siteProactive = $proactiveService->getProactiveHealth($allowedLocs, $allowedDeviceIds, $locationId, 7);
 
         return view('ops-hub::sites.show', [
             'activeTab' => 'sites',
@@ -84,6 +91,8 @@ final class SiteController extends Controller
             'lldpGraph' => $lldpGraph,
             'topologyDrift' => $topologyDrift,
             'siteLanHealth' => $siteLanHealth,
+            'siteRedundancy' => $siteRedundancy,
+            'siteProactive' => $siteProactive,
             'plugins' => $discovery->discover(),
         ]);
     }

@@ -1,16 +1,25 @@
 @extends('ops-hub::layouts.hub')
 
 @section('ops_hub_content')
-{{-- Operations Sub-Navigation (LAN Health | Event & Change Timeline | Monitoring Infrastructure | Endpoint Finder) --}}
+{{-- Operations Sub-Navigation --}}
 <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px">
     <a href="{{ route('ops_hub.operations.index', ['tab' => 'lan']) }}" class="oh-tab {{ $subTab === 'lan' ? 'active' : '' }}">
         <i class="fa fa-sliders"></i> LAN Health
+    </a>
+    <a href="{{ route('ops_hub.operations.index', ['tab' => 'proactive']) }}" class="oh-tab {{ $subTab === 'proactive' ? 'active' : '' }}">
+        <i class="fa fa-line-chart"></i> Proactive LAN
+    </a>
+    <a href="{{ route('ops_hub.operations.index', ['tab' => 'redundancy']) }}" class="oh-tab {{ $subTab === 'redundancy' ? 'active' : '' }}">
+        <i class="fa fa-shield"></i> Redundancy
+    </a>
+    <a href="{{ route('ops_hub.operations.index', ['tab' => 'compliance']) }}" class="oh-tab {{ $subTab === 'compliance' ? 'active' : '' }}">
+        <i class="fa fa-check-square-o"></i> Compliance
     </a>
     <a href="{{ route('ops_hub.operations.index', ['tab' => 'timeline']) }}" class="oh-tab {{ $subTab === 'timeline' ? 'active' : '' }}">
         <i class="fa fa-history"></i> Event &amp; Change Timeline ({{ (int) ($timeline['group_count'] ?? 0) }})
     </a>
     <a href="{{ route('ops_hub.operations.index', ['tab' => 'infra']) }}" class="oh-tab {{ $subTab === 'infra' ? 'active' : '' }}">
-        <i class="fa fa-server"></i> Monitoring Infrastructure
+        <i class="fa fa-server"></i> Monitoring Infra
     </a>
     <a href="{{ route('ops_hub.operations.index', ['tab' => 'endpoint']) }}" class="oh-tab {{ $subTab === 'endpoint' ? 'active' : '' }}">
         <i class="fa fa-crosshairs"></i> Endpoint Finder
@@ -518,5 +527,382 @@ function loadLanPage(key, delta) {
         @endif
     @endif
 </div>
+@endif
+
+{{-- SUBTAB 6: REDUNDANCY & RESILIENCE DASHBOARD (5.3) --}}
+@if($subTab === 'redundancy')
+@php $red = $redundancyData ?? []; $redScore = (int) ($red['resilience_score'] ?? 100); @endphp
+<div class="oh-card">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px">
+        <div>
+            <h4 style="margin:0;font-weight:700"><i class="fa fa-shield" style="color:#60a5fa"></i> Network Redundancy &amp; Resilience</h4>
+            <div class="oh-muted" style="font-size:12px">
+                Answers <em>&ldquo;Can the network survive the next failure?&rdquo;</em> across Core, LACP, Stack, PSU, Firewall HA, STP Root, RADIUS &amp; Access Uplinks.
+            </div>
+        </div>
+        <form method="GET" action="{{ route('ops_hub.operations.index') }}" style="display:flex;gap:6px;align-items:center">
+            <input type="hidden" name="tab" value="redundancy">
+            <select name="location_id" class="form-control input-sm" onchange="this.form.submit()" style="width:200px">
+                <option value="0">All sites</option>
+                @foreach($sites as $s)
+                    <option value="{{ (int) $s['location_id'] }}" {{ (int) $locationFilter === (int) $s['location_id'] ? 'selected' : '' }}>{{ $s['location_name'] }}</option>
+                @endforeach
+            </select>
+        </form>
+    </div>
+
+    <div class="oh-kpi-grid" style="grid-template-columns:repeat(auto-fit, minmax(170px, 1fr));margin-bottom:16px">
+        <div class="oh-sub">
+            <div class="oh-muted" style="font-size:11.5px">Resilience Readiness</div>
+            <strong style="font-size:26px;color:{{ $redScore >= 90 ? '#10b981' : ($redScore >= 70 ? '#f59e0b' : '#ef4444') }}">{{ $redScore }} / 100</strong>
+        </div>
+        <div class="oh-sub">
+            <div class="oh-muted" style="font-size:11.5px">Checks Passing</div>
+            <strong style="font-size:26px">{{ (int) ($red['checks_passing'] ?? 0) }} / {{ (int) ($red['checks_evaluated'] ?? 0) }}</strong>
+        </div>
+        <div class="oh-sub">
+            <div class="oh-muted" style="font-size:11.5px">Critical SPOFs</div>
+            <strong style="font-size:26px;color:{{ ((int) ($red['critical_findings'] ?? 0)) > 0 ? '#ef4444' : '#10b981' }}">{{ (int) ($red['critical_findings'] ?? 0) }}</strong>
+        </div>
+        <div class="oh-sub">
+            <div class="oh-muted" style="font-size:11.5px">Degraded Redundancy</div>
+            <strong style="font-size:26px;color:{{ ((int) ($red['warning_findings'] ?? 0)) > 0 ? '#f59e0b' : '#10b981' }}">{{ (int) ($red['warning_findings'] ?? 0) }}</strong>
+        </div>
+    </div>
+
+    <div style="display:grid;grid-template-columns:repeat(auto-fill, minmax(220px, 1fr));gap:10px;margin-bottom:16px">
+        @foreach($red['checks'] ?? [] as $chk)
+            @php
+                $st = (string) ($chk['status'] ?? 'no_telemetry');
+                $cCol = match($st) {
+                    'critical' => '#ef4444',
+                    'degraded' => '#f59e0b',
+                    'resilient' => '#10b981',
+                    default => '#64748b',
+                };
+                $cBadge = match($st) {
+                    'critical' => ['oh-b-crit', 'At Risk'],
+                    'degraded' => ['oh-b-warn', 'Degraded'],
+                    'resilient' => ['oh-b-ok', 'Resilient'],
+                    default => ['oh-b-muted', 'No Telemetry'],
+                };
+            @endphp
+            <div class="oh-sub" style="border-left:3px solid {{ $cCol }};cursor:pointer" onclick="ohFilterRedundancy('{{ $chk['key'] }}')">
+                <div style="display:flex;justify-content:space-between;align-items:center">
+                    <i class="fa {{ $chk['icon'] }}" style="color:{{ $cCol }}"></i>
+                    <span class="oh-badge {{ $cBadge[0] }}">{{ $cBadge[1] }}</span>
+                </div>
+                <div style="font-size:24px;font-weight:700;margin:6px 0 2px;color:{{ $cCol }}">
+                    {{ $st === 'no_telemetry' ? 'N/A' : (int) $chk['total'] }}
+                </div>
+                <div style="font-size:13px;font-weight:600">{{ $chk['label'] }}</div>
+                <div class="oh-muted" style="font-size:11px;margin-top:2px">{{ $chk['description'] }}</div>
+            </div>
+        @endforeach
+    </div>
+
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:8px">
+        <strong style="font-size:13px">Redundancy Risks &amp; Single Points of Failure ({{ (int) ($red['total_findings'] ?? 0) }})</strong>
+        <button type="button" class="btn btn-xs btn-default" onclick="ohFilterRedundancy('all')">Show all checks</button>
+    </div>
+
+    @if(empty($red['findings']))
+        <div class="oh-sub text-success" style="text-align:center;padding:20px">
+            <i class="fa fa-check-circle"></i> All evaluated redundancy checks passed across the selected scope.
+        </div>
+    @else
+        <div class="table-responsive">
+            <table class="table table-condensed table-hover" id="ohRedTable" style="margin:0;font-size:12.5px">
+                <thead><tr class="oh-muted"><th>Check</th><th>Site</th><th>Device</th><th>Finding</th><th>Details &amp; Recommendation</th><th>Severity</th></tr></thead>
+                <tbody>
+                    @foreach($red['findings'] as $rf)
+                        <tr data-check="{{ $rf['check_key'] ?? '' }}">
+                            <td><strong>{{ $rf['check_label'] ?? '' }}</strong></td>
+                            <td>
+                                @if(!empty($rf['location_id']))
+                                    <a href="{{ route('ops_hub.sites.show', ['locationId' => (int) $rf['location_id']]) }}">{{ $rf['site'] }}</a>
+                                @else
+                                    {{ $rf['site'] ?? '—' }}
+                                @endif
+                            </td>
+                            <td>
+                                @if(!empty($rf['device_id']))
+                                    <a href="javascript:void(0)" onclick="window.openOpsHubDeviceActions({{ (int) $rf['device_id'] }})"><strong>{{ $rf['hostname'] }}</strong></a>
+                                @else
+                                    <strong>{{ $rf['hostname'] ?? '—' }}</strong>
+                                @endif
+                            </td>
+                            <td><strong>{{ $rf['summary'] ?? '' }}</strong></td>
+                            <td class="oh-muted">
+                                {{ $rf['detail'] ?? '' }}
+                                @if(!empty($rf['recommendation']))<div style="font-size:11px;margin-top:2px"><em>Next step: {{ $rf['recommendation'] }}</em></div>@endif
+                            </td>
+                            <td><span class="oh-badge {{ ($rf['severity'] ?? '') === 'critical' ? 'oh-b-crit' : 'oh-b-warn' }}">{{ ucfirst((string) ($rf['severity'] ?? 'warning')) }}</span></td>
+                        </tr>
+                    @endforeach
+                </tbody>
+            </table>
+        </div>
+    @endif
+</div>
+<script>
+function ohFilterRedundancy(key) {
+    document.querySelectorAll('#ohRedTable tbody tr[data-check]').forEach(tr => {
+        tr.style.display = (key === 'all' || tr.dataset.check === key) ? '' : 'none';
+    });
+}
+</script>
+@endif
+
+{{-- SUBTAB 7: AUTHORITATIVE CONFIGURATION COMPLIANCE (5.4 — Nautobot Golden Config + Oxidized) --}}
+@if($subTab === 'compliance')
+@php
+    $comp = $complianceData ?? [];
+    $csum = $comp['summary'] ?? [];
+    $cPct = (float) ($csum['compliance_pct'] ?? 100.0);
+    $isAuthGc = ($comp['source'] ?? '') === 'nautobot_golden_config';
+@endphp
+<div class="oh-card">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px">
+        <div>
+            <h4 style="margin:0;font-weight:700">
+                <i class="fa fa-check-square-o" style="color:#10b981"></i> Configuration Compliance
+                <span class="oh-badge {{ $isAuthGc ? 'oh-b-ok' : 'oh-b-info' }}" style="margin-left:6px">{{ $comp['source_label'] ?? 'Compliance' }}</span>
+            </h4>
+            <div class="oh-muted" style="font-size:12px;margin-top:2px">
+                Uses <strong>Nautobot Golden Config</strong> as the authoritative policy engine enriched with <strong>Oxidized</strong> backup freshness.
+            </div>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center">
+            @if(!empty($comp['nautobot_ui_url']))
+                <a href="{{ $comp['nautobot_ui_url'] }}" target="_blank" class="btn btn-xs btn-default">Open Nautobot Golden Config &nearr;</a>
+            @endif
+            <form method="GET" action="{{ route('ops_hub.operations.index') }}" style="display:flex;gap:6px;margin:0">
+                <input type="hidden" name="tab" value="compliance">
+                <select name="location_id" class="form-control input-sm" onchange="this.form.submit()" style="width:190px">
+                    <option value="0">All sites</option>
+                    @foreach($sites as $s)
+                        <option value="{{ (int) $s['location_id'] }}" {{ (int) $locationFilter === (int) $s['location_id'] ? 'selected' : '' }}>{{ $s['location_name'] }}</option>
+                    @endforeach
+                </select>
+            </form>
+        </div>
+    </div>
+
+    @if(!$isAuthGc)
+        <div class="oh-sub" style="margin-bottom:14px;border-left:3px solid #3b82f6;font-size:12.5px">
+            <strong>Nautobot Golden Config plugin not detected</strong> — showing factual LibreNMS + Oxidized baseline telemetry (SNMPv3, legacy SNMPv1/v2c, firmware consistency, Oxidized backups). Install <code>nautobot-golden-config</code> in Nautobot to automatically surface authoritative NTP, RADIUS, SSH/Telnet, Management VLAN, STP, NAC, Syslog, and switch hardening compliance here.
+        </div>
+    @endif
+
+    <div class="oh-kpi-grid" style="grid-template-columns:repeat(auto-fit, minmax(170px, 1fr));margin-bottom:16px">
+        <div class="oh-sub">
+            <div class="oh-muted" style="font-size:11.5px">Policy Compliance</div>
+            <strong style="font-size:26px;color:{{ $cPct >= 95 ? '#10b981' : ($cPct >= 80 ? '#f59e0b' : '#ef4444') }}">{{ number_format($cPct, 1) }}%</strong>
+        </div>
+        <div class="oh-sub">
+            <div class="oh-muted" style="font-size:11.5px">Compliant Devices</div>
+            <strong style="font-size:26px">{{ (int) ($csum['devices_compliant'] ?? 0) }} / {{ (int) ($csum['devices_evaluated'] ?? 0) }}</strong>
+        </div>
+        <div class="oh-sub">
+            <div class="oh-muted" style="font-size:11.5px">Non-Compliant Devices</div>
+            <strong style="font-size:26px;color:{{ ((int) ($csum['devices_non_compliant'] ?? 0)) > 0 ? '#f59e0b' : '#10b981' }}">{{ (int) ($csum['devices_non_compliant'] ?? 0) }}</strong>
+        </div>
+        <div class="oh-sub">
+            <div class="oh-muted" style="font-size:11.5px">Oxidized Backups OK / Changed 24h</div>
+            <strong style="font-size:22px">{{ (int) ($csum['oxidized']['ok'] ?? 0) }} <span class="oh-muted" style="font-size:14px">/ {{ (int) ($csum['oxidized']['changed_24h'] ?? 0) }} chg</span></strong>
+        </div>
+    </div>
+
+    {{-- Policy Breakdown Table --}}
+    <h5 style="font-weight:700;margin:0 0 8px">Compliance by Policy</h5>
+    <div class="table-responsive" style="margin-bottom:16px">
+        <table class="table table-condensed" style="margin:0;font-size:12.5px">
+            <thead><tr class="oh-muted"><th>Policy</th><th>Compliant</th><th>Non-Compliant</th><th style="width:220px">Score</th></tr></thead>
+            <tbody>
+                @forelse($comp['policies'] ?? [] as $pol)
+                    @php $pp = (float) ($pol['pct'] ?? 100); $pcol = $pp >= 95 ? '#10b981' : ($pp >= 80 ? '#f59e0b' : '#ef4444'); @endphp
+                    <tr>
+                        <td><strong>{{ $pol['label'] }}</strong></td>
+                        <td class="text-success">{{ (int) $pol['compliant'] }}</td>
+                        <td class="{{ ((int) $pol['non_compliant']) > 0 ? 'text-danger' : 'oh-muted' }}">{{ (int) $pol['non_compliant'] }}</td>
+                        <td>
+                            <div style="display:flex;align-items:center;gap:8px">
+                                <div class="oh-bar-track" style="flex:1;margin:0"><div class="oh-bar-fill" style="width:{{ $pp }}%;background:{{ $pcol }}"></div></div>
+                                <strong style="width:44px;text-align:right">{{ number_format($pp, 1) }}%</strong>
+                            </div>
+                        </td>
+                    </tr>
+                @empty
+                    <tr><td colspan="4" class="oh-muted">No policy checks available for this scope.</td></tr>
+                @endforelse
+            </tbody>
+        </table>
+    </div>
+
+    {{-- Non-Compliant Device Drill-Down --}}
+    <h5 style="font-weight:700;margin:0 0 8px">Non-Compliant Devices ({{ (int) ($comp['total_non_compliant_devices'] ?? 0) }})</h5>
+    @if(empty($comp['non_compliant_devices']))
+        <div class="oh-sub text-success"><i class="fa fa-check-circle"></i> All evaluated devices are compliant.</div>
+    @else
+        <div class="table-responsive">
+            <table class="table table-condensed table-hover" style="margin:0;font-size:12.5px">
+                <thead><tr class="oh-muted"><th>Device</th><th>Site</th><th>Failed Policies</th><th>Oxidized Backup</th><th>Action</th></tr></thead>
+                <tbody>
+                    @foreach($comp['non_compliant_devices'] as $nd)
+                        @php $oxSt = (string) ($nd['oxidized']['status'] ?? 'missing'); @endphp
+                        <tr>
+                            <td>
+                                @if(!empty($nd['device_id']))
+                                    <a href="javascript:void(0)" onclick="window.openOpsHubDeviceActions({{ (int) $nd['device_id'] }})"><strong>{{ $nd['hostname'] }}</strong></a>
+                                @else
+                                    <strong>{{ $nd['hostname'] }}</strong>
+                                @endif
+                                @if(!empty($nd['diff_preview']))
+                                    <div class="oh-muted" style="font-size:11px;font-family:monospace">{{ $nd['diff_preview'] }}</div>
+                                @endif
+                            </td>
+                            <td>
+                                @if(!empty($nd['location_id']))
+                                    <a href="{{ route('ops_hub.sites.show', ['locationId' => (int) $nd['location_id']]) }}">{{ $nd['site'] }}</a>
+                                @else
+                                    {{ $nd['site'] }}
+                                @endif
+                            </td>
+                            <td>
+                                @foreach($nd['failed_policies'] ?? [] as $fp)
+                                    <span class="oh-badge oh-b-warn" style="margin:1px">{{ $fp }}</span>
+                                @endforeach
+                            </td>
+                            <td>
+                                <span class="oh-badge {{ $oxSt === 'ok' ? 'oh-b-ok' : ($oxSt === 'failed' ? 'oh-b-crit' : 'oh-b-muted') }}">{{ ucfirst($oxSt) }}</span>
+                            </td>
+                            <td>
+                                @if(!empty($nd['ui_url']))
+                                    <a href="{{ $nd['ui_url'] }}" target="_blank" class="btn btn-xs btn-default">Inspect &nearr;</a>
+                                @endif
+                            </td>
+                        </tr>
+                    @endforeach
+                </tbody>
+            </table>
+        </div>
+    @endif
+</div>
+@endif
+
+{{-- SUBTAB 8: PROACTIVE LAN HEALTH & EARLY-WARNING TRENDS (5.5) --}}
+@if($subTab === 'proactive')
+@php $pro = $proactiveData ?? []; @endphp
+<div class="oh-card">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px">
+        <div>
+            <h4 style="margin:0;font-weight:700"><i class="fa fa-line-chart" style="color:#38bdf8"></i> Proactive LAN Health &amp; Degradation Trends</h4>
+            <div class="oh-muted" style="font-size:12px">
+                Detects developing issues before failure across 10 LAN telemetry signals ·
+                Baseline history: <strong>{{ (int) ($pro['sample_days_collected'] ?? 0) }}</strong> day(s) captured (auto-collected by <code>ops-hub:refresh</code>)
+            </div>
+        </div>
+        <form method="GET" action="{{ route('ops_hub.operations.index') }}" style="display:flex;gap:6px;align-items:center">
+            <input type="hidden" name="tab" value="proactive">
+            <select name="days" class="form-control input-sm" onchange="this.form.submit()" style="width:110px">
+                <option value="7" {{ (int) $proactiveDays === 7 ? 'selected' : '' }}>7 days</option>
+                <option value="14" {{ (int) $proactiveDays === 14 ? 'selected' : '' }}>14 days</option>
+                <option value="30" {{ (int) $proactiveDays === 30 ? 'selected' : '' }}>30 days</option>
+            </select>
+            <select name="location_id" class="form-control input-sm" onchange="this.form.submit()" style="width:190px">
+                <option value="0">All sites</option>
+                @foreach($sites as $s)
+                    <option value="{{ (int) $s['location_id'] }}" {{ (int) $locationFilter === (int) $s['location_id'] ? 'selected' : '' }}>{{ $s['location_name'] }}</option>
+                @endforeach
+            </select>
+        </form>
+    </div>
+
+    {{-- Featured Optical RX Degradation Chart (5.5 Inline SVG) --}}
+    @if(!empty($pro['featured_optical']['svg_chart']))
+        @php $fo = $pro['featured_optical']; @endphp
+        <div class="oh-sub" style="margin-bottom:16px;border-left:3px solid {{ ($fo['severity'] ?? '') === 'critical' ? '#ef4444' : '#3b82f6' }}">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:8px;margin-bottom:8px">
+                <div>
+                    <strong style="font-size:13.5px"><i class="fa fa-signal" style="color:#3b82f6"></i> Optical RX Power Degradation — {{ $fo['hostname'] }} ({{ $fo['entity'] }})</strong>
+                    <div class="oh-muted" style="font-size:12px">{{ $fo['site'] }} · Current: <strong>{{ $fo['current_label'] }}</strong> · Trend: <strong>{{ $fo['trend_label'] }}</strong></div>
+                </div>
+                <span class="oh-badge {{ ($fo['severity'] ?? '') === 'critical' ? 'oh-b-crit' : 'oh-b-warn' }}">{{ $fo['recommendation'] }}</span>
+            </div>
+            <div style="margin:6px 0">{!! $fo['svg_chart'] !!}</div>
+            <div style="display:flex;gap:16px;justify-content:center;font-size:11.5px;margin-top:4px" class="oh-muted">
+                <span><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:#3b82f6;margin-right:4px"></span>Optical RX power</span>
+                <span><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:#22c55e;margin-right:4px"></span>Transceiver warning threshold ({{ $fo['threshold_label'] ?? '-22 dBm' }})</span>
+            </div>
+        </div>
+    @endif
+
+    {{-- 10 Proactive Metric Cards --}}
+    <div style="display:grid;grid-template-columns:repeat(auto-fill, minmax(195px, 1fr));gap:10px;margin-bottom:16px">
+        @foreach($pro['modules'] ?? [] as $mKey => $pm)
+            @php
+                $hasTel = !empty($pm['has_telemetry']);
+                $cnt = (int) ($pm['total'] ?? 0);
+                $pCol = !$hasTel ? '#64748b' : ($cnt > 0 ? '#f59e0b' : '#10b981');
+            @endphp
+            <div class="oh-sub" style="border-left:3px solid {{ $pCol }};cursor:pointer" onclick="ohFilterProactive('{{ $mKey }}')">
+                <div style="display:flex;justify-content:space-between;align-items:center">
+                    <i class="fa {{ $pm['icon'] ?? 'fa-line-chart' }}" style="color:{{ $pCol }}"></i>
+                    <span class="oh-badge {{ !$hasTel ? 'oh-b-muted' : ($cnt > 0 ? 'oh-b-warn' : 'oh-b-ok') }}">{{ !$hasTel ? 'N/A' : ($cnt > 0 ? 'Developing' : 'Stable') }}</span>
+                </div>
+                <div style="font-size:24px;font-weight:700;margin:6px 0 2px;color:{{ $pCol }}">{{ $hasTel ? $cnt : 'N/A' }}</div>
+                <div style="font-size:13px;font-weight:600">{{ $pm['label'] ?? $mKey }}</div>
+                <div class="oh-muted" style="font-size:11px;margin-top:2px">{{ $pm['detection'] ?? '' }}</div>
+            </div>
+        @endforeach
+    </div>
+
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:8px">
+        <strong style="font-size:13px">Developing Issues &amp; Early Warnings ({{ (int) ($pro['total_findings'] ?? 0) }})</strong>
+        <button type="button" class="btn btn-xs btn-default" onclick="ohFilterProactive('all')">Show all 10 metrics</button>
+    </div>
+
+    @if(empty($pro['findings']))
+        <div class="oh-sub text-success" style="text-align:center;padding:20px">
+            <i class="fa fa-check-circle"></i> No developing LAN degradation trends detected over the last {{ (int) $proactiveDays }} day(s).
+        </div>
+    @else
+        <div class="table-responsive">
+            <table class="table table-condensed table-hover" id="ohProTable" style="margin:0;font-size:12.5px">
+                <thead><tr class="oh-muted"><th>Metric</th><th>Site</th><th>Device / Entity</th><th>Current</th><th>Trend / Margin</th><th>Recommended Action</th><th>Severity</th></tr></thead>
+                <tbody>
+                    @foreach($pro['findings'] as $pf)
+                        <tr data-metric="{{ $pf['metric_key'] ?? '' }}">
+                            <td><strong>{{ $pf['metric_label'] ?? '' }}</strong></td>
+                            <td>
+                                @if(!empty($pf['location_id']))
+                                    <a href="{{ route('ops_hub.sites.show', ['locationId' => (int) $pf['location_id']]) }}">{{ $pf['site'] }}</a>
+                                @else
+                                    {{ $pf['site'] ?? '—' }}
+                                @endif
+                            </td>
+                            <td>
+                                <a href="javascript:void(0)" onclick="window.openOpsHubDeviceActions({{ (int) ($pf['device_id'] ?? 0) }})"><strong>{{ $pf['hostname'] ?? '' }}</strong></a>
+                                <div class="oh-muted" style="font-size:11px">{{ $pf['entity'] ?? '' }}</div>
+                            </td>
+                            <td><strong>{{ $pf['current_label'] ?? '' }}</strong></td>
+                            <td class="oh-muted">{{ $pf['trend_label'] ?? '' }}</td>
+                            <td class="oh-muted" style="font-size:12px">{{ $pf['recommendation'] ?? '' }}</td>
+                            <td><span class="oh-badge {{ ($pf['severity'] ?? '') === 'critical' ? 'oh-b-crit' : 'oh-b-warn' }}">{{ ucfirst((string) ($pf['severity'] ?? 'warning')) }}</span></td>
+                        </tr>
+                    @endforeach
+                </tbody>
+            </table>
+        </div>
+    @endif
+</div>
+<script>
+function ohFilterProactive(key) {
+    document.querySelectorAll('#ohProTable tbody tr[data-metric]').forEach(tr => {
+        tr.style.display = (key === 'all' || tr.dataset.metric === key) ? '' : 'none';
+    });
+}
+</script>
 @endif
 @endsection

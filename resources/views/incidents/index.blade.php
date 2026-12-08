@@ -124,6 +124,66 @@
                         </div>
                     @endif
 
+                    @if(!empty($inc['change_correlation']['has_correlation']))
+                        @php
+                            $cc = $inc['change_correlation'];
+                            $ccConf = (string) ($cc['confidence'] ?? 'medium');
+                            $ccBadge = $ccConf === 'high' ? 'oh-b-crit' : ($ccConf === 'medium' ? 'oh-b-warn' : 'oh-b-info');
+                        @endphp
+                        <div style="border-top:1px solid var(--oh-border, #2c313a);padding-top:10px;margin-top:8px;margin-bottom:8px">
+                            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:8px">
+                                <div style="font-size:12px;font-weight:700">
+                                    <i class="fa fa-code-fork" style="color:#a78bfa"></i> Incident change correlation
+                                    <span class="oh-badge {{ $ccBadge }}" style="margin-left:4px">{{ ucfirst($ccConf) }} correlation</span>
+                                </div>
+                                @if(!empty($plugins['ai']['available']))
+                                    <a href="{{ $plugins['ai']['url'] ?? '/plugin/ai' }}" target="_blank" class="btn btn-xs btn-default">
+                                        <i class="fa fa-magic"></i> Investigate with AI
+                                    </a>
+                                @endif
+                            </div>
+                            <div style="padding-left:4px">
+                                @foreach($cc['timeline'] ?? [] as $idx => $cev)
+                                    @php
+                                        $cLast = ($idx === count($cc['timeline']) - 1);
+                                        $cSev = (string) ($cev['severity'] ?? 'info');
+                                        $cDotCol = match($cSev) {
+                                            'critical' => '#ef4444',
+                                            'warning' => '#f59e0b',
+                                            'ai' => '#a78bfa',
+                                            default => '#94a3b8',
+                                        };
+                                        $cIcon = match($cSev) {
+                                            'critical' => 'fa-exclamation-circle',
+                                            'warning' => 'fa-exclamation-triangle',
+                                            'ai' => 'fa-magic',
+                                            default => 'fa-dot-circle-o',
+                                        };
+                                    @endphp
+                                    <div style="display:flex;gap:10px;align-items:stretch">
+                                        <div style="display:flex;flex-direction:column;align-items:center;width:18px;flex-shrink:0">
+                                            <i class="fa {{ $cIcon }}" style="color:{{ $cDotCol }};font-size:13px;margin-top:2px"></i>
+                                            @if(!$cLast)
+                                                <div style="width:2px;flex:1;min-height:18px;background:var(--oh-border, #334155);margin:3px 0"></div>
+                                            @endif
+                                        </div>
+                                        <div style="flex:1;padding-bottom:{{ $cLast ? '2px' : '10px' }}">
+                                            <div class="oh-muted" style="font-size:11.5px">
+                                                <strong>{{ $cev['time_hhmm'] ?? '' }}</strong> &mdash; {{ $cev['source'] ?? 'LibreNMS' }}
+                                            </div>
+                                            <div style="font-size:12.5px;font-weight:700;margin-top:1px;color:{{ $cSev === 'ai' ? '#c4b5fd' : 'inherit' }}">
+                                                {{ $cev['title'] ?? '' }}
+                                            </div>
+                                            @if(!empty($cev['detail']))
+                                                <div class="oh-muted" style="font-size:11.5px">{{ $cev['detail'] }}</div>
+                                            @endif
+                                        </div>
+                                    </div>
+                                @endforeach
+                            </div>
+                        </div>
+                    @endif
+
                     @if(!empty($inc['timeline']))
                         <div style="border-top:1px solid var(--oh-border, #2c313a);padding-top:8px">
                             <div class="oh-muted" style="font-size:11.5px;font-weight:700;margin-bottom:6px">Incident &amp; investigation timeline</div>

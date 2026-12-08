@@ -10,9 +10,12 @@ use Illuminate\Routing\Controller;
 use Illuminate\View\View;
 use LibreNMS\Plugins\OpsHub\Services\AccessGuard;
 use LibreNMS\Plugins\OpsHub\Services\Adapters\PluginDiscovery;
+use LibreNMS\Plugins\OpsHub\Services\ConfigComplianceService;
 use LibreNMS\Plugins\OpsHub\Services\EndpointFinderService;
 use LibreNMS\Plugins\OpsHub\Services\LanOperationsService;
 use LibreNMS\Plugins\OpsHub\Services\LanPathExplorerService;
+use LibreNMS\Plugins\OpsHub\Services\ProactiveLanHealthService;
+use LibreNMS\Plugins\OpsHub\Services\RedundancyResilienceService;
 use LibreNMS\Plugins\OpsHub\Services\SiteAggregatorService;
 use LibreNMS\Plugins\OpsHub\Services\SnapshotStore;
 
@@ -24,6 +27,9 @@ final class OperationsController extends Controller
         SiteAggregatorService $siteService,
         EndpointFinderService $endpointFinder,
         LanPathExplorerService $pathExplorer,
+        RedundancyResilienceService $redundancyService,
+        ConfigComplianceService $complianceService,
+        ProactiveLanHealthService $proactiveService,
         PluginDiscovery $discovery,
         SnapshotStore $snapshots,
     ): View {
@@ -31,12 +37,13 @@ final class OperationsController extends Controller
         $allowedLocs = AccessGuard::authorizedLocationIds($user);
         $allowedDevs = AccessGuard::authorizedDeviceIds($user);
 
-        $subTab = in_array($request->query('tab'), ['lan', 'timeline', 'infra', 'endpoint', 'path'], true)
+        $subTab = in_array($request->query('tab'), ['lan', 'proactive', 'redundancy', 'compliance', 'timeline', 'infra', 'endpoint', 'path'], true)
             ? (string) $request->query('tab') : 'lan';
         $hours = max(1, min(168, (int) $request->query('hours', 24)));
         $category = (string) $request->query('category', 'all');
         $locFilter = (int) $request->query('location_id', 0);
         $rawMode = $request->boolean('raw');
+        $proactiveDays = in_array((int) $request->query('days', 7), [7, 14, 30], true) ? (int) $request->query('days', 7) : 7;
         $endpointQuery = trim((string) $request->query('q', ''));
         $epSite = (int) $request->query('ep_site', 0);
         $epVlan = trim((string) $request->query('ep_vlan', ''));
@@ -62,6 +69,18 @@ final class OperationsController extends Controller
             ])
             : null;
 
+        $redundancyData = $subTab === 'redundancy'
+            ? $redundancyService->getDashboard($allowedLocs, $allowedDevs, $locFilter > 0 ? $locFilter : null)
+            : null;
+
+        $complianceData = $subTab === 'compliance'
+            ? $complianceService->getComplianceOverview($allowedLocs, $allowedDevs, $locFilter > 0 ? $locFilter : null)
+            : null;
+
+        $proactiveData = $subTab === 'proactive'
+            ? $proactiveService->getProactiveHealth($allowedLocs, $allowedDevs, $locFilter > 0 ? $locFilter : null, $proactiveDays)
+            : null;
+
         return view('ops-hub::operations.index', [
             'activeTab' => 'operations',
             'subTab' => $subTab,
@@ -75,6 +94,7 @@ final class OperationsController extends Controller
             'category' => $category,
             'locationFilter' => $locFilter,
             'rawMode' => $rawMode,
+            'proactiveDays' => $proactiveDays,
             'endpointQuery' => $endpointQuery,
             'epSite' => $epSite,
             'epVlan' => $epVlan,
@@ -85,6 +105,9 @@ final class OperationsController extends Controller
             'pathSite' => $pathSite,
             'pathVrf' => $pathVrf,
             'pathResult' => $pathResult,
+            'redundancyData' => $redundancyData,
+            'complianceData' => $complianceData,
+            'proactiveData' => $proactiveData,
         ]);
     }
 
@@ -127,5 +150,43 @@ final class OperationsController extends Controller
         $perPage = max(10, min(200, (int) $request->query('per_page', 40)));
 
         return response()->json($lanService->getLanModulePage($module, $allowedLocs, $page, $perPage));
+    }
+
+    public function redundancyApi(Request $request, RedundancyResilienceService $service): JsonResponse
+    {
+        $user = $request->user();
+        $locFilter = $request->filled('location_id') ? (int) $request->query('location_id') : null;
+
+        return response()->json($service->getDashboard(
+            AccessGuard::authorizedLocationIds($user),
+            AccessGuard::authorizedDeviceIds($user),
+            $locFilter
+        ));
+    }
+
+    public function complianceApi(Request $request, ConfigComplianceService $service): JsonResponse
+    {
+        $user = $request->user();
+        $locFilter = $request->filled('location_id') ? (int) $request->query('location_id') : null;
+
+        return response()->json($service->getComplianceOverview(
+            AccessGuard::authorizedLocationIds($user),
+            AccessGuard::authorizedDeviceIds($user),
+            $locFilter
+        ));
+    }
+
+    public function proactiveApi(Request $request, ProactiveLanHealthService $service): JsonResponse
+    {
+        $user = $request->user();
+        $locFilter = $request->filled('location_id') ? (int) $request->query('location_id') : null;
+        $days = in_array((int) $request->query('days', 7), [7, 14, 30], true) ? (int) $request->query('days', 7) : 7;
+
+        return response()->json($service->getProactiveHealth(
+            AccessGuard::authorizedLocationIds($user),
+            AccessGuard::authorizedDeviceIds($user),
+            $locFilter,
+            $days
+        ));
     }
 }

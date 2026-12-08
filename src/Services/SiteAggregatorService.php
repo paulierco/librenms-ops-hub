@@ -1102,7 +1102,13 @@ final class SiteAggregatorService
             ->get(['e.datetime', 'e.type', 'e.message', 'e.username', 'd.device_id', 'd.hostname'])
             ->map(static fn ($r): array => (array) $r)->all();
 
-        return ['section' => 'changes', 'events' => $events];
+        $changeIntel = (new ChangeIntelligenceService($this->oxidized))->getSiteChangeIntelligence($deviceIds, 72);
+
+        return [
+            'section' => 'changes',
+            'events' => $events,
+            'change_intelligence' => $changeIntel,
+        ];
     }
 
     /** @param array<int, int> $deviceIds @return array<string, mixed> */
@@ -1171,11 +1177,13 @@ final class SiteAggregatorService
         $monitoredTotal = max(1, (int) DB::table('devices')->whereIn('device_id', $deviceIds)->where('disabled', 0)->count());
 
         $backups = $this->oxidized->getBackupStatus([$locationId]);
+        $goldenConfig = (new ConfigComplianceService($this->oxidized))->getComplianceOverview([$locationId], $deviceIds, $locationId);
 
         return [
             'section' => 'compliance',
             'location_id' => $locationId,
             'authoritative_compliance_sot' => (string) ($settings['sot_compliance'] ?? 'nautobot'),
+            'golden_config' => $goldenConfig,
             'backups' => [
                 'has_telemetry' => (bool) $backups['has_telemetry'],
                 'source' => (string) $backups['source'],

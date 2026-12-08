@@ -466,6 +466,7 @@
     <ul class="nav nav-tabs" id="ohSiteTabs" style="margin-bottom:12px">
         <li class="active"><a href="#tab-devices" data-local="devices">Devices ({{ count($site['devices']) }})</a></li>
         <li><a href="#tab-lan" data-local="lan">LAN Health ({{ (int) ($siteLanHealth['operational_total'] ?? 0) }})</a></li>
+        <li><a href="#tab-redundancy" data-local="redundancy"><i class="fa fa-shield"></i> Redundancy ({{ (int) ($siteRedundancy['total_findings'] ?? 0) }})</a></li>
         <li><a href="#tab-endpoints" data-local="endpoints"><i class="fa fa-crosshairs"></i> Endpoints</a></li>
         <li><a href="#tab-path" data-local="path"><i class="fa fa-random"></i> Path Explorer</a></li>
         <li><a href="#tab-async" data-section="wan">WAN &amp; BGP</a></li>
@@ -556,6 +557,74 @@
         @if(!$anyLanItems)
             <div class="oh-sub text-success"><i class="fa fa-check-circle"></i> Zero active LAN anomalies detected in this site.</div>
         @endif
+
+        {{-- Compact Site-Scoped Proactive LAN Degradation Callout (5.5) --}}
+        @if(!empty($siteProactive['findings']))
+            <div class="oh-sub" style="margin-top:12px;border-left:3px solid #38bdf8">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+                    <strong style="font-size:12.5px"><i class="fa fa-line-chart" style="color:#38bdf8"></i> Proactive Early Warnings ({{ (int) ($siteProactive['total_findings'] ?? 0) }})</strong>
+                    <a href="{{ route('ops_hub.operations.index', ['tab' => 'proactive', 'location_id' => $site['location_id']]) }}" class="btn btn-xs btn-default">Full Trend Analysis &rarr;</a>
+                </div>
+                @if(!empty($siteProactive['featured_optical']['svg_chart']))
+                    <div style="margin:6px 0 8px">{!! $siteProactive['featured_optical']['svg_chart'] !!}</div>
+                @endif
+                @foreach(array_slice($siteProactive['findings'], 0, 5) as $spf)
+                    <div style="font-size:12px;margin-bottom:4px">
+                        <span class="oh-badge {{ ($spf['severity'] ?? '') === 'critical' ? 'oh-b-crit' : 'oh-b-warn' }}">{{ $spf['metric_label'] ?? '' }}</span>
+                        <strong>{{ $spf['hostname'] ?? '' }}</strong> ({{ $spf['entity'] ?? '' }}): {{ $spf['current_label'] ?? '' }}
+                        <span class="oh-muted">&mdash; {{ $spf['recommendation'] ?? '' }}</span>
+                    </div>
+                @endforeach
+            </div>
+        @endif
+    </div>
+
+    {{-- In-Page Site Redundancy & Resilience Tab (5.3) --}}
+    <div id="ohTabRedundancy" style="display:none">
+        @php $sr = $siteRedundancy ?? []; $srScore = (int) ($sr['resilience_score'] ?? 100); @endphp
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+            <div style="font-size:12.5px">
+                <strong>Site Resilience Readiness:</strong>
+                <span class="oh-badge {{ $srScore >= 90 ? 'oh-b-ok' : ($srScore >= 70 ? 'oh-b-warn' : 'oh-b-crit') }}">{{ $srScore }} / 100</span>
+                <span class="oh-muted" style="margin-left:6px">{{ (int) ($sr['checks_passing'] ?? 0) }} / {{ (int) ($sr['checks_evaluated'] ?? 0) }} evaluated checks resilient</span>
+            </div>
+            <a href="{{ route('ops_hub.operations.index', ['tab' => 'redundancy', 'location_id' => $site['location_id']]) }}" class="btn btn-xs btn-default">Global Redundancy Dashboard &rarr;</a>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fill, minmax(175px, 1fr));gap:8px;margin-bottom:12px">
+            @foreach($sr['checks'] ?? [] as $chk)
+                @php
+                    $cst = (string) ($chk['status'] ?? 'no_telemetry');
+                    $cc = match($cst) { 'critical' => '#ef4444', 'degraded' => '#f59e0b', 'resilient' => '#10b981', default => '#64748b' };
+                @endphp
+                <div class="oh-sub" style="border-left:3px solid {{ $cc }};padding:8px 10px">
+                    <div style="display:flex;justify-content:space-between;align-items:center">
+                        <i class="fa {{ $chk['icon'] }}" style="color:{{ $cc }}"></i>
+                        <strong style="color:{{ $cc }};font-size:18px">{{ $cst === 'no_telemetry' ? 'N/A' : (int) $chk['total'] }}</strong>
+                    </div>
+                    <div style="font-size:12px;font-weight:600;margin-top:3px">{{ $chk['label'] }}</div>
+                </div>
+            @endforeach
+        </div>
+        @if(empty($sr['findings']))
+            <div class="oh-sub text-success"><i class="fa fa-check-circle"></i> No redundancy single-points-of-failure detected in {{ $site['location_name'] }}.</div>
+        @else
+            <div class="table-responsive">
+                <table class="table table-condensed" style="margin:0;font-size:12.5px">
+                    <thead><tr class="oh-muted"><th>Check</th><th>Device</th><th>Finding</th><th>Details</th><th>Severity</th></tr></thead>
+                    <tbody>
+                        @foreach($sr['findings'] as $rf)
+                            <tr>
+                                <td><strong>{{ $rf['check_label'] ?? '' }}</strong></td>
+                                <td><a href="javascript:void(0)" onclick="window.openOpsHubDeviceActions({{ (int) ($rf['device_id'] ?? 0) }})"><strong>{{ $rf['hostname'] ?? '' }}</strong></a></td>
+                                <td><strong>{{ $rf['summary'] ?? '' }}</strong></td>
+                                <td class="oh-muted">{{ $rf['detail'] ?? '' }}</td>
+                                <td><span class="oh-badge {{ ($rf['severity'] ?? '') === 'critical' ? 'oh-b-crit' : 'oh-b-warn' }}">{{ ucfirst((string) ($rf['severity'] ?? 'warning')) }}</span></td>
+                            </tr>
+                        @endforeach
+                    </tbody>
+                </table>
+            </div>
+        @endif
     </div>
 
     {{-- In-Page Site-Locked Endpoint Finder Tab (4.3) --}}
@@ -625,6 +694,7 @@
     const tabs = document.querySelectorAll('#ohSiteTabs a');
     const devPane = document.getElementById('ohTabDevices');
     const lanPane = document.getElementById('ohTabLan');
+    const redPane = document.getElementById('ohTabRedundancy');
     const epPane = document.getElementById('ohTabEndpoints');
     const pathPane = document.getElementById('ohTabPath');
     const asyncPane = document.getElementById('ohTabAsync');
@@ -700,8 +770,32 @@
             const missing = data.missing_serial_devices || [];
             const bk = data.backups || { has_telemetry: false, source: 'Oxidized (not configured)', items: [] };
             const bkPct = bk.compliance_pct != null ? Number(bk.compliance_pct) : null;
+            const gc = data.golden_config || null;
 
-            let html = `<h5 style="font-weight:700;margin:0 0 8px"><i class="fa fa-archive"></i> Configuration Backups <span class="oh-badge oh-b-muted">${esc(bk.source || 'Oxidized')}</span></h5>`;
+            let html = '';
+            if (gc && gc.summary) {
+                const gcPct = Number(gc.summary.compliance_pct || 0);
+                const isAuth = gc.source === 'nautobot_golden_config';
+                html += `<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:8px">
+                    <h5 style="font-weight:700;margin:0"><i class="fa fa-check-square-o"></i> Policy Compliance <span class="oh-badge ${isAuth ? 'oh-b-ok' : 'oh-b-info'}">${esc(gc.source_label || 'Compliance')}</span></h5>
+                    ${gc.nautobot_ui_url ? `<a href="${esc(gc.nautobot_ui_url)}" target="_blank" class="btn btn-xs btn-default">Nautobot Golden Config &nearr;</a>` : ''}
+                </div>`;
+                html += `<div class="oh-kpi-grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr));margin-bottom:10px">
+                    <div class="oh-sub"><div class="oh-muted" style="font-size:11.5px">Compliance Score</div><strong style="font-size:20px;color:${gcPct >= 95 ? '#10b981' : (gcPct >= 80 ? '#f59e0b' : '#ef4444')}">${gcPct.toFixed(1)}%</strong></div>
+                    <div class="oh-sub"><div class="oh-muted" style="font-size:11.5px">Compliant Devices</div><strong style="font-size:20px">${Number(gc.summary.devices_compliant || 0)} / ${Number(gc.summary.devices_evaluated || 0)}</strong></div>
+                    <div class="oh-sub"><div class="oh-muted" style="font-size:11.5px">Non-Compliant Rules</div><strong style="font-size:20px;color:${Number(gc.summary.non_compliant_rules || 0) > 0 ? '#f59e0b' : '#10b981'}">${Number(gc.summary.non_compliant_rules || 0)}</strong></div>
+                </div>`;
+                const pols = gc.policies || [];
+                if (pols.length) {
+                    html += '<div class="table-responsive" style="margin-bottom:16px"><table class="table table-condensed" style="margin:0;font-size:12px"><thead><tr class="oh-muted"><th>Policy</th><th>Compliant</th><th>Non-Compliant</th><th style="width:160px">Score</th></tr></thead><tbody>';
+                    pols.forEach(p => {
+                        html += `<tr><td><strong>${esc(p.label)}</strong></td><td class="text-success">${Number(p.compliant)}</td><td class="${Number(p.non_compliant) > 0 ? 'text-danger' : 'oh-muted'}">${Number(p.non_compliant)}</td><td>${utilBar(p.pct)}</td></tr>`;
+                    });
+                    html += '</tbody></table></div>';
+                }
+            }
+
+            html += `<h5 style="font-weight:700;margin:0 0 8px"><i class="fa fa-archive"></i> Configuration Backups <span class="oh-badge oh-b-muted">${esc(bk.source || 'Oxidized')}</span></h5>`;
             if (!bk.has_telemetry) {
                 html += `<div class="oh-sub oh-muted" style="margin-bottom:16px">Oxidized telemetry unavailable (${esc(bk.source || 'not configured')}). Configure Oxidized in LibreNMS or Ops Hub Settings to track real backup freshness.</div>`;
             } else {
@@ -740,13 +834,28 @@
         }
 
         if (sec === 'changes') {
+            const ci = data.change_intelligence || null;
+            const ciEvs = (ci && ci.events) ? ci.events : [];
             const evs = data.events || [];
-            if (!evs.length) return '<div class="oh-sub oh-muted">No recorded change or system events in the last 7 days.</div>';
-            let html = '<div class="table-responsive"><table class="table table-condensed table-hover" style="margin:0;font-size:12.5px"><thead><tr class="oh-muted"><th>Time</th><th>Type</th><th>Device</th><th>User</th><th>Message</th></tr></thead><tbody>';
-            evs.forEach(e => {
-                html += `<tr><td class="oh-muted" style="white-space:nowrap">${esc(e.datetime)}</td><td><span class="oh-badge oh-b-muted">${esc(e.type || 'system')}</span></td><td>${e.device_id ? devLink(e.device_id, e.hostname) : esc(e.hostname || 'System')}</td><td class="oh-muted">${esc(e.username || '—')}</td><td>${esc(e.message)}</td></tr>`;
-            });
-            return html + '</tbody></table></div>';
+            let html = '';
+            if (ciEvs.length) {
+                html += `<h5 style="font-weight:700;margin:0 0 8px"><i class="fa fa-code-fork" style="color:#a78bfa"></i> Change Intelligence (${ciEvs.length} correlated signals across Semaphore, Oxidized &amp; Syslog/Graylog)</h5>`;
+                html += '<div class="table-responsive" style="margin-bottom:14px"><table class="table table-condensed table-hover" style="margin:0;font-size:12.5px"><thead><tr class="oh-muted"><th>Time</th><th>Source</th><th>Device</th><th>Event</th><th>Details</th></tr></thead><tbody>';
+                ciEvs.slice(0, 25).forEach(e => {
+                    const bCls = e.severity === 'critical' ? 'oh-b-crit' : (e.severity === 'warning' ? 'oh-b-warn' : 'oh-b-info');
+                    html += `<tr><td class="oh-muted" style="white-space:nowrap">${esc(e.time)}</td><td><span class="oh-badge ${bCls}">${esc(e.source)}</span></td><td>${e.device_id ? devLink(e.device_id, e.hostname) : esc(e.hostname || 'Site')}</td><td><strong>${esc(e.title)}</strong></td><td class="oh-muted">${esc(e.detail || '')}</td></tr>`;
+                });
+                html += '</tbody></table></div>';
+            }
+            if (!evs.length && !ciEvs.length) return '<div class="oh-sub oh-muted">No recorded change or system events in the last 7 days.</div>';
+            if (evs.length) {
+                html += '<h5 style="font-weight:700;margin:0 0 8px">LibreNMS Eventlog (7 days)</h5><div class="table-responsive"><table class="table table-condensed table-hover" style="margin:0;font-size:12.5px"><thead><tr class="oh-muted"><th>Time</th><th>Type</th><th>Device</th><th>User</th><th>Message</th></tr></thead><tbody>';
+                evs.forEach(e => {
+                    html += `<tr><td class="oh-muted" style="white-space:nowrap">${esc(e.datetime)}</td><td><span class="oh-badge oh-b-muted">${esc(e.type || 'system')}</span></td><td>${e.device_id ? devLink(e.device_id, e.hostname) : esc(e.hostname || 'System')}</td><td class="oh-muted">${esc(e.username || '—')}</td><td>${esc(e.message)}</td></tr>`;
+                });
+                html += '</tbody></table></div>';
+            }
+            return html;
         }
 
         if (sec === 'incidents') {
@@ -813,11 +922,13 @@
         const sec = this.dataset.section;
         devPane.style.display = 'none';
         if (lanPane) lanPane.style.display = 'none';
+        if (redPane) redPane.style.display = 'none';
         if (epPane) epPane.style.display = 'none';
         if (pathPane) pathPane.style.display = 'none';
         asyncPane.style.display = 'none';
         if (localTab === 'devices' || (!localTab && !sec)) { devPane.style.display = ''; return; }
         if (localTab === 'lan' && lanPane) { lanPane.style.display = ''; return; }
+        if (localTab === 'redundancy' && redPane) { redPane.style.display = ''; return; }
         if (localTab === 'endpoints' && epPane) { epPane.style.display = ''; return; }
         if (localTab === 'path' && pathPane) { pathPane.style.display = ''; return; }
         asyncPane.style.display = '';
