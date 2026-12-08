@@ -1,0 +1,45 @@
+{
+    "name": "community/librenms-ops-hub",
+    "description": "Enterprise NOC Command Center, Visual Tool Launchpad, Unified Site Operations Dashboard (600+ sites / 10,000+ devices), and Integration Health Center for LibreNMS.",
+    "type": "library",
+    "license": "MIT",
+    "keywords": [
+        "librenms",
+        "librenms-plugin",
+        "noc",
+        "dashboard",
+        "site-operations",
+        "integration-health",
+        "launchpad",
+        "nautobot",
+        "akvorado",
+        "semaphore",
+        "mtr",
+        "webssh"
+    ],
+    "require": {
+        "php": ">=8.2"
+    },
+    "require-dev": {
+        "phpunit/phpunit": "^10.5 || ^11.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "LibreNMS\\Plugins\\OpsHub\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "LibreNMS\\Plugins\\OpsHub\\Tests\\": "tests/"
+        }
+    },
+    "extra": {
+        "laravel": {
+            "providers": [
+                "LibreNMS\\Plugins\\OpsHub\\OpsHubServiceProvider"
+            ]
+        }
+    },
+    "minimum-stability": "stable",
+    "prefer-stable": true
+}
