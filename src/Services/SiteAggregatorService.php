@@ -39,13 +39,33 @@ final class SiteAggregatorService
 
         if (! $forceLive && ! $isDeviceRestricted) {
             $cached = $this->snapshots->listSiteSnapshots($allowedIds);
-            // Only use cached snapshots if they contain v0.4 canonical fields (core_total)
+            // Only use cached snapshots if they contain v0.4 canonical fields AND are fresh (< 10 min old).
+            // If stale (e.g. cron not configured), auto-refresh on demand so sites never turn grey "Unknown".
             if ($cached !== [] && array_key_exists('core_total', $cached[0])) {
-                return $cached;
+                $anyStale = false;
+                foreach ($cached as $row) {
+                    $age = (int) ($row['snapshot_age_seconds'] ?? 0);
+                    if ($age > 600 || ($row['snapshot_freshness'] ?? '') === 'unknown') {
+                        $anyStale = true;
+                        break;
+                    }
+                }
+                if (! $anyStale) {
+                    return $cached;
+                }
             }
         }
 
-        return $this->queryLiveSiteSummaries($allowedIds, $allowedDeviceIds);
+        $live = $this->queryLiveSiteSummaries($allowedIds, $allowedDeviceIds);
+        if (! $isDeviceRestricted && $allowedIds === null && $live !== []) {
+            try {
+                $this->snapshots->putSiteSnapshotsBatch($live);
+            } catch (Throwable) {
+                // Non-fatal
+            }
+        }
+
+        return $live;
     }
 
     /**

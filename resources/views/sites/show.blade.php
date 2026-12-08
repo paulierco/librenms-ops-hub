@@ -466,14 +466,10 @@
     <ul class="nav nav-tabs" id="ohSiteTabs" style="margin-bottom:12px">
         <li class="active"><a href="#tab-devices" data-local="devices">Devices ({{ count($site['devices']) }})</a></li>
         <li><a href="#tab-lan" data-local="lan">LAN Health ({{ (int) ($siteLanHealth['operational_total'] ?? 0) }})</a></li>
-        <li><a href="#tab-redundancy" data-local="redundancy"><i class="fa fa-shield"></i> Redundancy ({{ (int) ($siteRedundancy['total_findings'] ?? 0) }})</a></li>
         <li><a href="#tab-endpoints" data-local="endpoints"><i class="fa fa-crosshairs"></i> Endpoints</a></li>
         <li><a href="#tab-path" data-local="path"><i class="fa fa-random"></i> Path Explorer</a></li>
-        <li><a href="#tab-ai" data-local="ai"><i class="fa fa-magic"></i> AI Investigations ({{ count($siteInvestigations ?? []) }})</a></li>
         <li><a href="#tab-async" data-section="wan">WAN &amp; BGP</a></li>
         <li><a href="#tab-async" data-section="traffic">Traffic</a></li>
-        <li><a href="#tab-async" data-section="compliance">Compliance &amp; Backups</a></li>
-        <li><a href="#tab-async" data-section="changes">Changes</a></li>
         <li><a href="#tab-async" data-section="incidents">Incidents</a></li>
         <li><a href="#tab-async" data-section="security">Firmware &amp; Security</a></li>
         <li><a href="#tab-async" data-section="contacts">Apps &amp; Contacts</a></li>

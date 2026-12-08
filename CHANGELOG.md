@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.14.0 (2026-12-08)
+
+- **Lean, Calm & Focused UI Overhaul:**
+  - **Simplified Top Navigation:** Reduced from 5 tabs to 3 clean sections (**Overview**, **Sites**, **Integrations**), permanently removing the cluttered 8-sub-tab Operations page and Shift Handover from the main navigation.
+  - **Streamlined Overview (`hub/index.blade.php`):** Replaced noisy 6-KPI layout and dense LAN/Oxidized panels with 4 crisp status cards (**Sites**, **Devices**, **Active Alerts & Incidents**, **Integrations**), promoted **Tools & Bookmarks** front-and-center, added a simple **Active Incidents** list (`Acknowledge` / `Resolve`), and a clean **Site Health** strip.
+  - **Simplified Incidents & Site 360°:** Removed Shift Handover (EMEA/Americas/APAC), 7-state ceremony, and inline AI Investigation widgets (keeping AI cleanly in `librenms-ai`).
+  - **Auto-Refresh Sites On Demand (`SiteAggregatorService::listSites`):** Automatically refreshes stale snapshots (>10m old) on demand so sites always reflect real live health instead of turning grey `N/A · Unknown` when cron isn't running.
+
 ## v0.13.2 (2026-12-08)
 
 - **Compact AI Investigation Summary Card + Full-Width Tabbed Report Modal (`partials/ai_investigation_card.blade.php`):**

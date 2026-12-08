@@ -143,8 +143,6 @@ body.dark-mode .oh-wrap, body.dark-mode .oh-modal-bg,
             <div class="oh-tabs">
                 <a href="{{ route('ops_hub.index') }}" class="oh-tab {{ ($activeTab ?? '') === 'hub' ? 'active' : '' }}">Overview</a>
                 <a href="{{ route('ops_hub.sites.index') }}" class="oh-tab {{ ($activeTab ?? '') === 'sites' ? 'active' : '' }}">Sites</a>
-                <a href="{{ route('ops_hub.incidents.index') }}" class="oh-tab {{ ($activeTab ?? '') === 'incidents' ? 'active' : '' }}">Incidents</a>
-                <a href="{{ route('ops_hub.operations.index') }}" class="oh-tab {{ ($activeTab ?? '') === 'operations' ? 'active' : '' }}">Operations</a>
                 <a href="{{ route('ops_hub.health.index') }}" class="oh-tab {{ ($activeTab ?? '') === 'health' ? 'active' : '' }}">Integrations</a>
             </div>
         </div>
