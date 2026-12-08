@@ -114,7 +114,8 @@ final class ProductionScenariosIntegrationTest extends TestCase
         self::assertSame($globalEval['eval']['score'], $site360Eval['eval']['score']);
         self::assertSame($globalEval['eval']['status'], $site360Eval['eval']['status']);
         self::assertSame($globalEval['eval']['reasons'], $site360Eval['eval']['reasons']);
-        self::assertSame($globalEval['eval']['factors'], $site360Eval['eval']['factors']);
+        self::assertSame($globalEval['eval']['dimensions'], $site360Eval['eval']['dimensions']);
+        self::assertSame($globalEval['eval']['drivers'], $site360Eval['eval']['drivers']);
     }
 
     /** 4. All monitoring data becomes stale. */
