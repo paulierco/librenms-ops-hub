@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.13.2 (2026-12-08)
+
+- **Compact AI Investigation Summary Card + Full-Width Tabbed Report Modal (`partials/ai_investigation_card.blade.php`):**
+  - Replaces the sprawling inline 9-section wall inside incident cards with a crisp ~100px executive summary (top probable root cause, recommended next step, section counts, and Engineer Review / Semaphore bar) so the Incidents queue stays compact and scannable.
+  - Clicking **View Full Report (9 Sections)** opens a wide (`1060px`), cleanly tabbed modal reader (**Diagnosis & Resolution**, **Evidence & Gaps**, **Diagnostic Commands & History**).
+  - Updated `AiInvestigationBridgeService::buildReadOnlyPrompt()` with a conciseness constraint (3–5 high-signal bullets per section, max 5 commands) for faster, cleaner LLM reports.
+
 ## v0.13.1 (2026-12-08)
 
 - **Async Background AI Investigations (Fixes Cloudflare / nginx 504 Gateway Timeouts):**

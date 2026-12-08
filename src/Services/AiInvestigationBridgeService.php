@@ -731,6 +731,7 @@ final class AiInvestigationBridgeService
         }
 
         $lines[] = '';
+        $lines[] = 'CONCISENESS REQUIREMENT: Keep every section crisp and scannable for NOC engineers — at most 3 to 5 concise bullet points per list (1–2 short sentences each), at most 5 read-only diagnostic commands, and never repeat the same fact across multiple items.';
         $lines[] = 'Use available read-only LibreNMS / MCP Gateway / Nautobot / Graylog / Akvorado / Oxidized / MTR tools to gather evidence, then respond with a single valid JSON object inside a ```json fenced block using EXACTLY these 9 keys:';
         $lines[] = '{';
         $lines[] = '  "confirmed_facts": ["Verifiable facts directly observed in telemetry"],';
