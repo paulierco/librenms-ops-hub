@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.3.1 (2026-12-08)
+
+- **Site-Scoped Interactive Hierarchical LLDP/CDP Topology (replaces global LibreNMS `/map/` hairball):**
+  - Renders a clean, readable top-down SVG graph strictly scoped to the site's devices + direct upstream peers (`Upstream / Firewall → Core → Access → Edge`), deduplicating bidirectional LLDP/CDP links and aggregating parallel LAG/multi-cable links (`2x 20G · 22%`), with zoom controls and click-to-open Device Actions.
+  - Adds a searchable **LLDP/CDP Adjacency Table** right below the diagram (`Local Switch:Port ⇄ Remote Switch:Port`, protocol, speed/util, status/errors).
+  - Adds **1-Click Admin "Auto-Generate Custom Map"** to materialize the site's clean hierarchical LLDP/CDP layout as a native LibreNMS Custom Map (`custom_maps` / `custom_map_nodes` / `custom_map_edges`) so engineers can fine-tune positions directly in LibreNMS Custom Maps.
+  - Replaces the generic Device Dependencies link with an inline site-scoped Parent → Child dependency table from `device_relationships`.
+
 ## v0.3.0 (2026-12-08)
 
 P0 data correctness hardening, 4-subtab Operations redesign, Event Deduplication, Historical Site Health & Unified Endpoint Finder:

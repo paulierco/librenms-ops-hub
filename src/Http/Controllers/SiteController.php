@@ -12,6 +12,7 @@ use Illuminate\View\View;
 use LibreNMS\Plugins\OpsHub\Services\AccessGuard;
 use LibreNMS\Plugins\OpsHub\Services\Adapters\PluginDiscovery;
 use LibreNMS\Plugins\OpsHub\Services\SiteAggregatorService;
+use LibreNMS\Plugins\OpsHub\Services\SiteLldpTopologyService;
 
 final class SiteController extends Controller
 {
@@ -38,6 +39,7 @@ final class SiteController extends Controller
         Request $request,
         int $locationId,
         SiteAggregatorService $sitesService,
+        SiteLldpTopologyService $lldpService,
         PluginDiscovery $discovery,
     ): View {
         $user = $request->user();
@@ -52,8 +54,34 @@ final class SiteController extends Controller
             'activeTab' => 'sites',
             'isAdmin' => AccessGuard::isAdmin($user),
             'site' => $site,
+            'lldpGraph' => $lldpService->buildForSite($site['devices'] ?? []),
             'plugins' => $discovery->discover(),
         ]);
+    }
+
+    public function generateCustomMap(
+        Request $request,
+        int $locationId,
+        SiteAggregatorService $sitesService,
+        SiteLldpTopologyService $lldpService,
+    ): RedirectResponse {
+        if (! AccessGuard::isAdmin($request->user())) {
+            abort(403, 'Admin permission required.');
+        }
+
+        $site = $sitesService->getSiteOverview($locationId, $request->user(), false);
+        if ($site === null) {
+            abort(404);
+        }
+
+        $mapId = $lldpService->generateLibreNmsCustomMap($locationId, (string) $site['location_name'], $site['devices'] ?? []);
+        if ($mapId === null) {
+            return redirect()->route('ops_hub.sites.show', ['locationId' => $locationId])
+                ->with('ops_hub_error', 'Could not auto-generate Custom Map (no monitored devices or custom_maps table unavailable).');
+        }
+
+        return redirect()->route('ops_hub.sites.show', ['locationId' => $locationId])
+            ->with('ops_hub_ok', 'LibreNMS Custom Map auto-generated from site LLDP/CDP topology and linked to this site!');
     }
 
     public function linkCustomMap(Request $request, int $locationId, SiteAggregatorService $sitesService): RedirectResponse

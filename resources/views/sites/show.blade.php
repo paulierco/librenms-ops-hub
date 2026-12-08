@@ -269,20 +269,137 @@
         </svg>
     </div>
 
-    {{-- Mode 3: Discovered LLDP/CDP Network Map --}}
+    {{-- Mode 3: Site-Scoped Interactive Hierarchical LLDP/CDP Topology + Searchable Adjacency Table --}}
     <div id="ohTopo-discovered" style="display:none">
-        <div class="oh-sub" style="display:flex;justify-content:space-between;align-items:center">
-            <span class="oh-muted">Native LibreNMS LLDP/CDP Dynamic Network Map</span>
-            <a href="/map/" target="_blank" class="btn btn-xs btn-primary">Open Dynamic Network Map &nearr;</a>
+        @php
+            $lgNodes = $lldpGraph['nodes'] ?? [];
+            $lgEdges = $lldpGraph['edges'] ?? [];
+            $lgAdj = $lldpGraph['adjacencies'] ?? [];
+            $lgW = (int) ($lldpGraph['width'] ?? 860);
+            $lgH = (int) ($lldpGraph['height'] ?? 260);
+        @endphp
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+            <div class="oh-muted" style="font-size:12px">
+                Site-scoped LLDP/CDP topology: <strong>{{ count($lgNodes) }}</strong> nodes · <strong>{{ count($lgEdges) }}</strong> aggregated links (click any switch for actions)
+            </div>
+            <div style="display:flex;gap:6px;align-items:center">
+                <button type="button" class="btn btn-xs btn-default" onclick="ohZoomLldp(0.15)"><i class="fa fa-search-plus"></i></button>
+                <button type="button" class="btn btn-xs btn-default" onclick="ohZoomLldp(-0.15)"><i class="fa fa-search-minus"></i></button>
+                <button type="button" class="btn btn-xs btn-default" onclick="ohZoomLldp(0)">Reset</button>
+                @if($isAdmin && count($lgNodes) > 0)
+                    <form method="POST" action="{{ route('ops_hub.sites.custom_map.generate', ['locationId' => $site['location_id']]) }}" style="margin:0" onsubmit="return confirm('Auto-generate a native LibreNMS Custom Map from this site LLDP/CDP layout?')">
+                        @csrf
+                        <button type="submit" class="btn btn-xs btn-primary"><i class="fa fa-magic"></i> Auto-Generate Custom Map</button>
+                    </form>
+                @endif
+            </div>
         </div>
+
+        @if(count($lgNodes) === 0 || count($lgEdges) === 0)
+            <div class="oh-sub oh-muted" style="text-align:center;padding:24px">
+                No active LLDP/CDP neighbor links discovered in LibreNMS <code>links</code> table for <strong>{{ $site['location_name'] }}</strong> yet.
+            </div>
+        @else
+            <div class="oh-sub" style="overflow:auto;max-height:460px;margin-bottom:12px;text-align:center">
+                <svg id="ohLldpSvg" viewBox="0 0 {{ $lgW }} {{ $lgH }}" style="width:{{ $lgW }}px;max-width:none;height:auto;transition:transform .12s;transform-origin:top left">
+                    {{-- Aggregated LLDP/CDP Links --}}
+                    @foreach($lgEdges as $e)
+                        @php
+                            $eCol = $e['status'] === 'down' ? '#ef4444' : ($e['status'] === 'degraded' ? '#f59e0b' : '#22c55e');
+                            $dash = $e['status'] === 'down' ? 'stroke-dasharray="6,4"' : '';
+                        @endphp
+                        <g>
+                            <title>{{ $e['tooltip'] }}</title>
+                            <line x1="{{ $e['x1'] }}" y1="{{ $e['y1'] }}" x2="{{ $e['x2'] }}" y2="{{ $e['y2'] }}"
+                                  stroke="{{ $eCol }}" stroke-width="{{ $e['link_count'] > 1 ? 3 : 2 }}" {!! $dash !!} />
+                            @if(!empty($e['label']))
+                                <rect x="{{ $e['mx'] - 38 }}" y="{{ $e['my'] - 10 }}" width="76" height="18" rx="4" fill="#111827" stroke="{{ $eCol }}" stroke-width="1" />
+                                <text x="{{ $e['mx'] }}" y="{{ $e['my'] + 3 }}" text-anchor="middle" fill="#e2e8f0" font-size="10.5" font-weight="600">{{ $e['label'] }}</text>
+                            @endif
+                        </g>
+                    @endforeach
+
+                    {{-- Switch / Upstream Nodes --}}
+                    @foreach($lgNodes as $n)
+                        @php
+                            $nStyle = match($n['status']) {
+                                'critical' => ['fill' => '#3f1518', 'stroke' => '#ef4444'],
+                                'degraded' => ['fill' => '#3b2e13', 'stroke' => '#f59e0b'],
+                                'external' => ['fill' => '#1e293b', 'stroke' => '#64748b'],
+                                default => ['fill' => '#143325', 'stroke' => '#22c55e'],
+                            };
+                        @endphp
+                        <g style="cursor:{{ !empty($n['device_id']) ? 'pointer' : 'default' }}"
+                           @if(!empty($n['device_id'])) onclick="window.openOpsHubDeviceActions({{ (int) $n['device_id'] }})" @endif>
+                            <title>{{ $n['hostname'] }}{{ $n['external'] ? ' (Upstream / External)' : '' }}</title>
+                            <rect x="{{ $n['x'] }}" y="{{ $n['y'] }}" width="{{ $n['w'] }}" height="{{ $n['h'] }}" rx="8"
+                                  fill="{{ $nStyle['fill'] }}" stroke="{{ $nStyle['stroke'] }}" stroke-width="2"
+                                  @if(!empty($n['external'])) stroke-dasharray="4,3" @endif />
+                            <text x="{{ $n['cx'] }}" y="{{ $n['cy'] + 4 }}" text-anchor="middle" fill="#f8fafc" font-size="12.5" font-weight="600">{{ $n['label'] }}</text>
+                        </g>
+                    @endforeach
+                </svg>
+            </div>
+
+            {{-- Searchable LLDP/CDP Neighbor Table --}}
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+                <strong style="font-size:12.5px">Discovered LLDP/CDP Adjacencies ({{ count($lgAdj) }})</strong>
+                <input type="text" id="ohLldpSearch" class="form-control input-sm" placeholder="Filter switch, port, or status..." style="width:240px">
+            </div>
+            <div class="table-responsive" style="max-height:260px;overflow-y:auto">
+                <table class="table table-condensed table-hover" id="ohLldpTable" style="margin:0;font-size:12px">
+                    <thead><tr class="oh-muted"><th>Local Switch : Port</th><th>Remote Neighbor : Port</th><th>Proto</th><th>Speed / Util</th><th>Status</th></tr></thead>
+                    <tbody>
+                        @foreach($lgAdj as $adj)
+                            <tr data-q="{{ strtolower($adj['local_host'].' '.$adj['local_port'].' '.$adj['remote_host'].' '.$adj['remote_port'].' '.$adj['status']) }}">
+                                <td><a href="javascript:void(0)" onclick="window.openOpsHubDeviceActions({{ (int) $adj['local_device_id'] }})"><strong>{{ $adj['local_host'] }}</strong></a> : <code>{{ $adj['local_port'] }}</code></td>
+                                <td>
+                                    @if(!empty($adj['remote_device_id']))
+                                        <a href="javascript:void(0)" onclick="window.openOpsHubDeviceActions({{ (int) $adj['remote_device_id'] }})"><strong>{{ $adj['remote_host'] }}</strong></a>
+                                    @else
+                                        <strong>{{ $adj['remote_host'] }}</strong>
+                                    @endif
+                                    @if(!empty($adj['remote_port'])) : <code>{{ $adj['remote_port'] }}</code> @endif
+                                    @if(!empty($adj['external'])) <span class="oh-badge oh-b-muted" style="font-size:10px">Upstream</span> @endif
+                                </td>
+                                <td class="oh-muted">{{ $adj['protocol'] }}</td>
+                                <td>{{ $adj['speed_label'] ?: '—' }}@if($adj['util_pct'] > 0) · {{ $adj['util_pct'] }}%@endif</td>
+                                <td>
+                                    <span class="oh-badge {{ $adj['status'] === 'down' ? 'oh-b-crit' : ($adj['status'] === 'degraded' ? 'oh-b-warn' : 'oh-b-ok') }}">{{ ucfirst($adj['status']) }}</span>
+                                    @if($adj['errors'] > 0)<span class="text-danger" style="font-size:11px"> {{ (int) $adj['errors'] }} err</span>@endif
+                                </td>
+                            </tr>
+                        @endforeach
+                    </tbody>
+                </table>
+            </div>
+        @endif
     </div>
 
-    {{-- Mode 4: Device Dependencies --}}
+    {{-- Mode 4: Site-Scoped Device Dependencies --}}
     <div id="ohTopo-dependencies" style="display:none">
-        <div class="oh-sub" style="display:flex;justify-content:space-between;align-items:center">
-            <span class="oh-muted">Native LibreNMS Parent-Child Device Dependency Map (for outage impact &amp; root-cause analysis)</span>
-            <a href="/maps/devicedependency" target="_blank" class="btn btn-xs btn-primary">Open Dependency Map &nearr;</a>
+        @php $deps = $lldpGraph['dependencies'] ?? []; @endphp
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+            <span class="oh-muted" style="font-size:12px">Parent-child dependencies configured for <strong>{{ $site['location_name'] }}</strong> ({{ count($deps) }})</span>
+            <a href="/device-dependencies" target="_blank" class="btn btn-xs btn-default">Manage Dependencies in LibreNMS &nearr;</a>
         </div>
+        @if(empty($deps))
+            <div class="oh-sub oh-muted" style="text-align:center;padding:20px">No explicit parent-child device dependencies configured in LibreNMS for this site yet.</div>
+        @else
+            <table class="table table-condensed" style="margin:0;font-size:12.5px">
+                <thead><tr class="oh-muted"><th>Parent (Upstream)</th><th></th><th>Child (Downstream)</th><th>Child Status</th></tr></thead>
+                <tbody>
+                    @foreach($deps as $dp)
+                        <tr>
+                            <td><a href="javascript:void(0)" onclick="window.openOpsHubDeviceActions({{ (int) $dp['parent_id'] }})"><strong>{{ $dp['parent_host'] }}</strong></a></td>
+                            <td class="oh-muted">&rarr;</td>
+                            <td><a href="javascript:void(0)" onclick="window.openOpsHubDeviceActions({{ (int) $dp['child_id'] }})"><strong>{{ $dp['child_host'] }}</strong></a></td>
+                            <td><span class="oh-badge {{ $dp['child_status'] ? 'oh-b-ok' : 'oh-b-crit' }}">{{ $dp['child_status'] ? 'Online' : 'Down' }}</span></td>
+                        </tr>
+                    @endforeach
+                </tbody>
+            </table>
+        @endif
     </div>
 </div>
 
@@ -349,6 +466,20 @@
             if (el) el.style.display = (m === mode) ? '' : 'none';
         });
     }));
+
+    // LLDP Zoom & Neighbor Table Filter
+    let lldpScale = 1.0;
+    window.ohZoomLldp = function(delta) {
+        lldpScale = delta === 0 ? 1.0 : Math.max(0.5, Math.min(2.2, lldpScale + delta));
+        const svg = document.getElementById('ohLldpSvg');
+        if (svg) svg.style.transform = 'scale(' + lldpScale + ')';
+    };
+    document.getElementById('ohLldpSearch')?.addEventListener('input', function() {
+        const q = this.value.trim().toLowerCase();
+        document.querySelectorAll('#ohLldpTable tbody tr[data-q]').forEach(tr => {
+            tr.style.display = (!q || (tr.dataset.q || '').includes(q)) ? '' : 'none';
+        });
+    });
 
     // Multi Custom-Map Switcher
     document.querySelectorAll('.oh-cm-switch').forEach(btn => btn.addEventListener('click', function() {

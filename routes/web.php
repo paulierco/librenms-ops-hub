@@ -34,6 +34,9 @@ Route::middleware(['web', 'auth'])->prefix('/plugin/ops-hub')->name('ops_hub.')-
     Route::post('/sites/{locationId}/custom-map', [SiteController::class, 'linkCustomMap'])
         ->whereNumber('locationId')
         ->name('sites.custom_map.link');
+    Route::post('/sites/{locationId}/custom-map/generate', [SiteController::class, 'generateCustomMap'])
+        ->whereNumber('locationId')
+        ->name('sites.custom_map.generate');
     Route::get('/sites/{locationId}/section/{section}', [SiteController::class, 'section'])
         ->whereNumber('locationId')
         ->where('section', '[a-z]+')
