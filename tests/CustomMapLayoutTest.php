@@ -645,4 +645,192 @@ final class CustomMapLayoutTest extends TestCase
         $this->assertCount(2, $uniqueYs);
         $this->assertSame(146, $uniqueYs[1] - $uniqueYs[0]);
     }
+
+    public function test_nautobot_subtitle_dark_theme_and_regional_menu_groups(): void
+    {
+        $meta = [
+            'region' => 'EMEA',
+            'country' => 'Romania',
+            'site_type' => 'Manufacturing',
+            'network_zone' => 'IT/OT',
+        ];
+        $sub = CustomMapBlueprintKit::formatSiteSubtitle($meta);
+        $this->assertSame('EMEA · Romania · Manufacturing · IT/OT Infrastructure', $sub);
+        $this->assertSame('LibreNMS Ops Hub · Auto-Synced LLDP/CDP Topology', CustomMapBlueprintKit::formatSiteSubtitle(null));
+        $this->assertSame('LibreNMS Ops Hub · Auto-Synced LLDP/CDP Topology', CustomMapBlueprintKit::formatSiteSubtitle(['region' => 'Unassigned', 'country' => 'Unassigned']));
+
+        // Regional menu groups sort cleanly for 600-site deployments
+        $this->assertSame('01 - EMEA', SiteLldpTopologyService::resolveMenuGroupForSite(['region' => 'EMEA']));
+        $this->assertSame('02 - Americas', SiteLldpTopologyService::resolveMenuGroupForSite(['region' => 'North America']));
+        $this->assertSame('03 - APAC', SiteLldpTopologyService::resolveMenuGroupForSite(['region' => 'APAC']));
+        $this->assertSame('04 - LATAM', SiteLldpTopologyService::resolveMenuGroupForSite(['region' => 'LATAM']));
+        $this->assertSame('05 - MEA', SiteLldpTopologyService::resolveMenuGroupForSite(['region' => 'Middle East']));
+        $this->assertSame('Ops Hub · Nordic', SiteLldpTopologyService::resolveMenuGroupForSite(['region' => 'Nordic']));
+        $this->assertSame('Ops Hub Sites', SiteLldpTopologyService::resolveMenuGroupForSite(['region' => 'Unassigned']));
+        $this->assertSame('Ops Hub Sites', SiteLldpTopologyService::resolveMenuGroupForSite(null));
+
+        // Dark theme blueprint renders dark canvas, Nautobot subtitle, and remapped dark swimlanes
+        $graph = [
+            'width' => 1280,
+            'height' => 720,
+            'swimlanes' => [
+                ['label' => '01 WAN & SECURITY', 'x' => 28, 'y' => 92, 'w' => 1224, 'h' => 140, 'fill' => '#f1f5f9', 'stroke' => '#cbd5e1', 'label_color' => '#334155'],
+                ['label' => '02 OT / INDUSTRIAL NETWORK', 'x' => 28, 'y' => 260, 'w' => 1224, 'h' => 140, 'fill' => '#fff7ed', 'stroke' => '#fed7aa', 'label_color' => '#9a3412'],
+            ],
+            'header_right' => 'OT SECURITY TOPOLOGY',
+        ];
+        $darkSvg = CustomMapBlueprintKit::renderBackgroundSvg('Plant-Alpha', $graph, $sub, 'dark');
+        $this->assertStringContainsString('#0b1220', $darkSvg);
+        $this->assertStringContainsString('#162a47', $darkSvg);
+        $this->assertStringContainsString('#2b1d12', $darkSvg);
+        $this->assertStringContainsString('EMEA · Romania · Manufacturing · IT/OT Infrastructure', $darkSvg);
+        $this->assertStringContainsString('OT SECURITY TOPOLOGY', $darkSvg);
+
+        $lightSvg = CustomMapBlueprintKit::renderBackgroundSvg('Plant-Alpha', $graph, $sub, 'light');
+        $this->assertStringContainsString('#f8fafc', $lightSvg);
+        $this->assertStringContainsString('#fff7ed', $lightSvg);
+    }
+
+    public function test_firewall_ha_detection_and_side_by_side_it_ot_zone_columns(): void
+    {
+        $devices = [
+            1 => ['device_id' => 1, 'hostname' => 'fg-ha-cluster-01', 'sysName' => 'fg-ha-cluster-01', 'status' => 1, 'type' => 'firewall', 'os' => 'fortigate', 'hardware' => 'FortiGate 201F HA'],
+            2 => ['device_id' => 2, 'hostname' => 'core-01', 'sysName' => 'core-01', 'status' => 1, 'type' => 'network', 'os' => 'aos8'],
+            3 => ['device_id' => 3, 'hostname' => 'office-sw-01', 'sysName' => 'office-sw-01', 'status' => 1, 'type' => 'network', 'os' => 'ios'],
+            4 => ['device_id' => 4, 'hostname' => 'office-sw-02', 'sysName' => 'office-sw-02', 'status' => 1, 'type' => 'network', 'os' => 'ios'],
+            5 => ['device_id' => 5, 'hostname' => 'ot-plc-sw-01', 'sysName' => 'ot-plc-sw-01', 'status' => 1, 'type' => 'network', 'os' => 'aos6', 'hardware' => 'OS6465'],
+            6 => ['device_id' => 6, 'hostname' => 'mfg-line-sw-02', 'sysName' => 'mfg-line-sw-02', 'status' => 1, 'type' => 'network', 'os' => 'ios', 'hardware' => 'IE-4000'],
+        ];
+        $links = [
+            ['local_device_id' => 1, 'local_port_id' => 11, 'remote_device_id' => 2, 'remote_hostname' => 'core-01', 'local_ifName' => 'port1', 'remote_port' => '1/1/1', 'ifSpeed' => 10e9, 'ifOperStatus' => 'up'],
+            ['local_device_id' => 2, 'local_port_id' => 21, 'remote_device_id' => 3, 'remote_hostname' => 'office-sw-01', 'local_ifName' => '1/1/10', 'remote_port' => 'Gi1/0/49', 'ifSpeed' => 10e9, 'ifOperStatus' => 'up'],
+            ['local_device_id' => 2, 'local_port_id' => 22, 'remote_device_id' => 4, 'remote_hostname' => 'office-sw-02', 'local_ifName' => '1/1/11', 'remote_port' => 'Gi1/0/49', 'ifSpeed' => 10e9, 'ifOperStatus' => 'up'],
+            ['local_device_id' => 2, 'local_port_id' => 23, 'remote_device_id' => 5, 'remote_hostname' => 'ot-plc-sw-01', 'local_ifName' => '1/1/20', 'remote_port' => '1/1/25', 'ifSpeed' => 1e9, 'ifOperStatus' => 'up'],
+            ['local_device_id' => 2, 'local_port_id' => 24, 'remote_device_id' => 6, 'remote_hostname' => 'mfg-line-sw-02', 'local_ifName' => '1/1/21', 'remote_port' => 'Gi1/1', 'ifSpeed' => 1e9, 'ifOperStatus' => 'up'],
+        ];
+
+        $graph = SiteLldpTopologyService::layoutGraph($devices, $links);
+
+        // HA firewall detected cleanly as firewall_ha role
+        $byHost = [];
+        foreach ($graph['nodes'] as $n) {
+            $byHost[$n['hostname']] = $n;
+        }
+        $this->assertSame('firewall_ha', $byHost['fg-ha-cluster-01']['role']);
+        $this->assertSame('FW-HA', $byHost['fg-ha-cluster-01']['role_style']['badge']);
+
+        // Mixed IT + OT access tier splits into side-by-side OFFICE / IT LAN (left) and OT / INDUSTRIAL NETWORK (right)
+        $itLane = null;
+        $otLane = null;
+        foreach ($graph['swimlanes'] as $sl) {
+            if (str_contains($sl['label'], 'OFFICE / IT LAN')) {
+                $itLane = $sl;
+            }
+            if (str_contains($sl['label'], 'OT / INDUSTRIAL NETWORK')) {
+                $otLane = $sl;
+            }
+        }
+        $this->assertNotNull($itLane, 'Expected side-by-side OFFICE / IT LAN swimlane');
+        $this->assertNotNull($otLane, 'Expected side-by-side OT / INDUSTRIAL NETWORK swimlane');
+        $this->assertSame($itLane['y'], $otLane['y']);
+        $this->assertLessThan($otLane['x'], $itLane['x'] + $itLane['w']);
+
+        // Office switches sit left of OT switches
+        $this->assertLessThan($byHost['ot-plc-sw-01']['x'], $byHost['office-sw-01']['x']);
+        $this->assertLessThan($byHost['mfg-line-sw-02']['x'], $byHost['office-sw-02']['x']);
+    }
+
+    public function test_ot_purdue_template_and_logical_lacp_mode(): void
+    {
+        $devices = [
+            1 => ['device_id' => 1, 'hostname' => 'it-core-01', 'sysName' => 'it-core-01', 'status' => 1, 'type' => 'network', 'os' => 'ios'],
+            2 => ['device_id' => 2, 'hostname' => 'ot-fw-ha-01', 'sysName' => 'ot-fw-ha-01', 'status' => 1, 'type' => 'firewall', 'os' => 'fortigate', 'hardware' => 'FortiGate 100F HA'],
+            3 => ['device_id' => 3, 'hostname' => 'ot-core-01', 'sysName' => 'ot-core-01', 'status' => 1, 'type' => 'network', 'os' => 'aos8'],
+            4 => ['device_id' => 4, 'hostname' => 'plc-cell-sw-01', 'sysName' => 'plc-cell-sw-01', 'status' => 1, 'type' => 'network', 'os' => 'aos6', 'hardware' => 'OS6465'],
+        ];
+        $links = [
+            ['local_device_id' => 1, 'local_port_id' => 10, 'remote_device_id' => 2, 'remote_hostname' => 'ot-fw-ha-01', 'local_ifName' => 'Te1/0/1', 'remote_port' => 'port1', 'ifSpeed' => 10e9, 'util_pct' => 14, 'ifOperStatus' => 'up'],
+            // 2-member LACP bundle (Po1 / lag_port_id = 900) between Firewall and OT Core (both UP)
+            ['local_device_id' => 2, 'local_port_id' => 20, 'remote_device_id' => 3, 'remote_hostname' => 'ot-core-01', 'local_ifName' => 'port2', 'remote_port' => '1/1/49', 'ifSpeed' => 10e9, 'util_pct' => 32, 'ifOperStatus' => 'up'],
+            ['local_device_id' => 2, 'local_port_id' => 21, 'remote_device_id' => 3, 'remote_hostname' => 'ot-core-01', 'local_ifName' => 'port3', 'remote_port' => '1/1/50', 'ifSpeed' => 10e9, 'util_pct' => 36, 'ifOperStatus' => 'up'],
+            // 2-member LACP bundle between OT Core and PLC switch where 1 member is DOWN (degraded 1/2 UP)
+            ['local_device_id' => 3, 'local_port_id' => 30, 'remote_device_id' => 4, 'remote_hostname' => 'plc-cell-sw-01', 'local_ifName' => '1/1/1', 'remote_port' => '1/1/25', 'ifSpeed' => 1e9, 'util_pct' => 25, 'ifOperStatus' => 'up'],
+            ['local_device_id' => 3, 'local_port_id' => 31, 'remote_device_id' => 4, 'remote_hostname' => 'plc-cell-sw-01', 'local_ifName' => '1/1/2', 'remote_port' => '1/1/26', 'ifSpeed' => 1e9, 'util_pct' => 0, 'ifOperStatus' => 'down'],
+        ];
+        $lacpBundles = [
+            [
+                'device_id' => 2,
+                'lag_port_id' => 900,
+                'lag_name' => 'Port-channel1',
+                'lag_speed' => 20e9,
+                'lag_oper' => 'up',
+                'lag_util' => 34.0,
+                'members' => [
+                    ['port_id' => 20, 'ifName' => 'port2', 'ifDescr' => 'port2', 'ifOperStatus' => 'up', 'ifAdminStatus' => 'up', 'ifSpeed' => 10e9],
+                    ['port_id' => 21, 'ifName' => 'port3', 'ifDescr' => 'port3', 'ifOperStatus' => 'up', 'ifAdminStatus' => 'up', 'ifSpeed' => 10e9],
+                ],
+            ],
+        ];
+
+        $graph = SiteLldpTopologyService::layoutGraph($devices, $links, null, [
+            'template' => 'ot-purdue',
+            'lacp_mode' => 'logical',
+            'lacp_bundles' => $lacpBundles,
+        ]);
+
+        // OT Purdue banner and tier labels: IT NETWORK -> INDUSTRIAL DMZ -> OT CORE / DISTRIBUTION -> OT / PRODUCTION NETWORK
+        $this->assertSame('OT SECURITY TOPOLOGY', $graph['header_right']);
+        $laneLabels = array_column($graph['swimlanes'], 'label');
+        $this->assertSame('01 IT NETWORK', $laneLabels[0]);
+        $this->assertSame('02 INDUSTRIAL DMZ', $laneLabels[1]);
+        $this->assertSame('03 OT CORE / DISTRIBUTION', $laneLabels[2]);
+        $this->assertSame('04 OT / PRODUCTION NETWORK', $laneLabels[3]);
+
+        // Logical LACP mode collapses each multi-link pair to 1 bundled edge (3 total edges instead of 5)
+        $this->assertCount(3, $graph['edges']);
+
+        $byPair = [];
+        foreach ($graph['edges'] as $e) {
+            $byPair[$e['source'].'->'.$e['target']] = $e;
+        }
+        $fwToOt = $byPair['d:2->d:3'];
+        $this->assertSame(900, $fwToOt['port_id'], 'Logical LAG must bind to parent Port-channel port_id');
+        $this->assertSame('Po1 · 20G · 34%', $fwToOt['label']);
+        $this->assertSame('up', $fwToOt['status']);
+        $this->assertSame(2, $fwToOt['link_count']);
+
+        $otToPlc = $byPair['d:3->d:4'];
+        $this->assertSame('degraded', $otToPlc['status']);
+        $this->assertStringContainsString('1/2 UP', $otToPlc['label']);
+    }
+
+    public function test_hierarchy_navigation_map_layout_for_global_and_regional_rollout(): void
+    {
+        $layout = SiteLldpTopologyService::buildHierarchyMapLayout('01 - EMEA', [
+            'Germany' => [
+                ['label' => 'Munich Plant', 'map_id' => 101],
+                ['label' => 'Stuttgart Lab', 'map_id' => 102],
+            ],
+            'Romania' => [
+                ['label' => 'Arad Plant', 'map_id' => 201],
+                ['label' => 'Timisoara DC', 'map_id' => 202],
+                ['label' => 'Cluj Office', 'map_id' => 203],
+            ],
+        ]);
+
+        $this->assertSame('HIERARCHY NAVIGATION', $layout['header_right']);
+        $this->assertCount(5, $layout['nodes']);
+        $this->assertCount(2, $layout['swimlanes']);
+        $this->assertSame('01 GERMANY', $layout['swimlanes'][0]['label']);
+        $this->assertSame('02 ROMANIA', $layout['swimlanes'][1]['label']);
+        foreach ($layout['nodes'] as $n) {
+            $this->assertSame('site', $n['role']);
+            $this->assertGreaterThan(100, $n['linked_custom_map_id']);
+        }
+        // Swimlanes do not overlap vertically
+        $this->assertGreaterThan(
+            $layout['swimlanes'][0]['y'] + $layout['swimlanes'][0]['h'],
+            $layout['swimlanes'][1]['y']
+        );
+    }
 }

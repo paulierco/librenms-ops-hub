@@ -6,18 +6,19 @@
     <title>{{ $site['location_name'] }} — Topology Fullscreen · Ops Hub</title>
     <style>
         * { box-sizing: border-box; }
-        html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; background: #f8fafc; color: #0f172a; }
+        @php $isDarkFs = ($mapTheme ?? 'light') === 'dark'; @endphp
+        html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; background: {{ $isDarkFs ? '#0b1220' : '#f8fafc' }}; color: {{ $isDarkFs ? '#f1f5f9' : '#0f172a' }}; }
         .oh-fs-bar { height: 46px; padding: 0 14px; background: #0f2238; color: #f8fafc; display: flex; align-items: center; justify-content: space-between; gap: 10px; border-bottom: 1px solid #1e3a5f; }
         .oh-fs-left, .oh-fs-right { display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; min-width: 0; }
         .oh-fs-title { font-weight: 700; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-        .oh-fs-sub { font-size: 11.5px; color: #94a3b8; white-space: nowrap; }
+        .oh-fs-sub { font-size: 11.5px; color: #94a3b8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
         .oh-fs-btn { display: inline-flex; align-items: center; gap: 5px; padding: 5px 10px; font-size: 12px; font-weight: 600; border-radius: 6px; border: 1px solid rgba(255,255,255,.18); background: rgba(255,255,255,.08); color: #f8fafc; text-decoration: none; cursor: pointer; white-space: nowrap; }
         .oh-fs-btn:hover { background: rgba(255,255,255,.18); color: #ffffff; }
         .oh-fs-btn-primary { background: #2563eb; border-color: #3b82f6; color: #ffffff; }
         .oh-fs-btn-primary:hover { background: #1d4ed8; }
         .oh-fs-btn-active { background: #0284c7; border-color: #38bdf8; }
-        .oh-fs-stage { width: 100%; height: calc(100vh - 46px); position: relative; background: #f8fafc; }
-        .oh-fs-stage iframe { width: 100%; height: 100%; border: 0; display: block; background: #ffffff; }
+        .oh-fs-stage { width: 100%; height: calc(100vh - 46px); position: relative; background: {{ $isDarkFs ? '#0b1220' : '#f8fafc' }}; }
+        .oh-fs-stage iframe { width: 100%; height: 100%; border: 0; display: block; background: {{ $isDarkFs ? '#0b1220' : '#ffffff' }}; }
         .oh-fs-empty { display: flex; align-items: center; justify-content: center; height: 100%; color: #64748b; font-size: 14px; }
     </style>
 </head>
@@ -26,6 +27,9 @@
         <div class="oh-fs-left">
             <a href="{{ route('ops_hub.sites.show', ['locationId' => $site['location_id']]) }}" class="oh-fs-btn">&larr; Site 360&deg;</a>
             <span class="oh-fs-title">{{ $site['location_name'] }} — Network Topology</span>
+            @if(!empty($siteSubtitle))
+                <span class="oh-fs-sub">· {{ $siteSubtitle }}</span>
+            @endif
             @if(count($customMaps) > 1)
                 @foreach($customMaps as $cm)
                     @php $isSel = $selectedMap && (int) ($selectedMap['id'] ?? 0) === (int) ($cm['id'] ?? 0); @endphp
@@ -83,21 +87,23 @@
 
         function cropCanvasWhitespace(srcCanvas, pad) {
             const w = srcCanvas.width, h = srcCanvas.height;
+            const bgFill = @json(($mapTheme ?? 'light') === 'dark' ? '#0b1220' : '#ffffff');
             const tmp = document.createElement('canvas');
             tmp.width = w; tmp.height = h;
             const tctx = tmp.getContext('2d', { willReadFrequently: true });
-            tctx.fillStyle = '#ffffff';
+            tctx.fillStyle = bgFill;
             tctx.fillRect(0, 0, w, h);
             tctx.drawImage(srcCanvas, 0, 0);
             let minX = w, minY = h, maxX = -1, maxY = -1;
             try {
                 const data = tctx.getImageData(0, 0, w, h).data;
+                const bgR = data[0], bgG = data[1], bgB = data[2];
                 const step = Math.max(1, Math.floor(Math.min(w, h) / 700));
                 for (let y = 0; y < h; y += step) {
                     const row = y * w * 4;
                     for (let x = 0; x < w; x += step) {
                         const i = row + x * 4;
-                        if (data[i] < 250 || data[i + 1] < 250 || data[i + 2] < 250) {
+                        if (Math.abs(data[i] - bgR) > 6 || Math.abs(data[i + 1] - bgG) > 6 || Math.abs(data[i + 2] - bgB) > 6) {
                             if (x < minX) minX = x;
                             if (y < minY) minY = y;
                             if (x > maxX) maxX = x;
@@ -115,7 +121,7 @@
             out.width = sw + pad * 2;
             out.height = sh + pad * 2;
             const octx = out.getContext('2d');
-            octx.fillStyle = '#ffffff';
+            octx.fillStyle = bgFill;
             octx.fillRect(0, 0, out.width, out.height);
             octx.drawImage(tmp, sx, sy, sw, sh, pad, pad, sw, sh);
             return out;

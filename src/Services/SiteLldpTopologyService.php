@@ -51,8 +51,8 @@ final class SiteLldpTopologyService
     public static function nodeStyleForRole(string $role): array
     {
         return match ($role) {
-            'firewall' => [
-                'bg' => '#eef2ff', 'border' => '#4f46e5', 'text' => '#1e1b4b', 'border_width' => 3, 'font_size' => 13, 'badge' => 'FW',
+            'firewall', 'firewall_ha' => [
+                'bg' => '#eef2ff', 'border' => '#4f46e5', 'text' => '#1e1b4b', 'border_width' => 3, 'font_size' => 13, 'badge' => $role === 'firewall_ha' ? 'FW-HA' : 'FW',
                 'cm_style' => 'image', 'cm_image' => 'firewall.svg', 'cm_icon' => 'f3ed', 'cm_size' => 28,
             ],
             'router' => [
@@ -110,6 +110,8 @@ final class SiteLldpTopologyService
      * Build the site-scoped LLDP/CDP graph + searchable adjacency list.
      *
      * @param array<int, array<string, mixed>> $siteDevices
+     * @param array<int, int>|null $authorizedDeviceIds
+     * @param array{lacp_mode?:string, template?:string} $options
      * @return array{
      *   width: int,
      *   height: int,
@@ -119,7 +121,7 @@ final class SiteLldpTopologyService
      *   dependencies: array<int, array{parent_id:int, parent_host:string, child_id:int, child_host:string, child_status:int}>
      * }
      */
-    public function buildForSite(array $siteDevices, ?array $authorizedDeviceIds = null): array
+    public function buildForSite(array $siteDevices, ?array $authorizedDeviceIds = null, array $options = []): array
     {
         $monitored = array_values(array_filter(
             $siteDevices,
@@ -142,28 +144,46 @@ final class SiteLldpTopologyService
             $rawLinks = self::augmentDownLacpMembers($rawLinks, $lacpBundles, $deviceMap);
         }
         $deps = $this->querySiteDependencies($deviceIds);
+        $options['lacp_bundles'] = $lacpBundles;
 
-        return array_merge(self::layoutGraph($deviceMap, $rawLinks, $authorizedDeviceIds), ['dependencies' => $deps]);
+        return array_merge(self::layoutGraph($deviceMap, $rawLinks, $authorizedDeviceIds, $options), ['dependencies' => $deps]);
     }
 
     /**
-     * Pure hierarchical layout + bidirectional deduplication & parallel link aggregation (unit-testable).
+     * Pure hierarchical layout + bidirectional deduplication & parallel/logical LACP aggregation (unit-testable).
      * When `$authorizedDeviceIds` is non-null (restricted user), external connected LibreNMS devices
      * outside the user's permission scope are redacted instead of leaking hostnames/IDs.
      *
      * @param array<int, array<string, mixed>> $deviceMap Keyed by device_id
      * @param array<int, array<string, mixed>> $rawLinks
      * @param array<int, int>|null $authorizedDeviceIds
+     * @param array{lacp_mode?:string, template?:string, lacp_bundles?:array<int, array<string, mixed>>} $options
      * @return array{
      *   width: int,
      *   height: int,
      *   nodes: array<int, array<string, mixed>>,
      *   edges: array<int, array<string, mixed>>,
-     *   adjacencies: array<int, array<string, mixed>>
+     *   adjacencies: array<int, array<string, mixed>>,
+     *   swimlanes?: array<int, array<string, mixed>>,
+     *   header_right?: string
      * }
      */
-    public static function layoutGraph(array $deviceMap, array $rawLinks, ?array $authorizedDeviceIds = null): array
+    public static function layoutGraph(array $deviceMap, array $rawLinks, ?array $authorizedDeviceIds = null, array $options = []): array
     {
+        $lacpMode = strtolower(trim((string) ($options['lacp_mode'] ?? 'physical'))) === 'logical' ? 'logical' : 'physical';
+        $template = strtolower(trim((string) ($options['template'] ?? 'auto'))) === 'ot-purdue' ? 'ot-purdue' : 'auto';
+        $lacpBundles = is_array($options['lacp_bundles'] ?? null) ? $options['lacp_bundles'] : [];
+
+        // Index member port_id -> parent logical LAG metadata for `--lacp-mode=logical`
+        $lagByMemberPortId = [];
+        foreach ($lacpBundles as $lb) {
+            foreach ((array) ($lb['members'] ?? []) as $lm) {
+                $mpid = (int) ($lm['port_id'] ?? 0);
+                if ($mpid > 0) {
+                    $lagByMemberPortId[$mpid] = $lb;
+                }
+            }
+        }
         $authLookup = $authorizedDeviceIds !== null ? array_fill_keys($authorizedDeviceIds, true) : null;
         $nodes = [];
         foreach ($deviceMap as $did => $d) {
@@ -448,6 +468,61 @@ final class SiteLldpTopologyService
             $hasDownMember = in_array('down', array_column($members, 'status'), true);
 
             $memberCnt = count($members);
+            // Logical LAG mode (`--lacp-mode=logical`): condense 2+ member LACP bundle into 1 clean logical LAG edge
+            // bound directly to the parent Port-channel / LAG `port_id` (when available from `ports_stack`)
+            if ($lacpMode === 'logical' && $memberCnt >= 2) {
+                $matchedLag = null;
+                foreach ($members as $m) {
+                    $mpid = (int) ($m['port_id'] ?? 0);
+                    if ($mpid > 0 && isset($lagByMemberPortId[$mpid])) {
+                        $matchedLag = $lagByMemberPortId[$mpid];
+                        break;
+                    }
+                }
+                $upCnt = count(array_filter($members, static fn (array $m): bool => ($m['status'] ?? 'up') !== 'down'));
+                $lagPortId = $matchedLag !== null ? (int) ($matchedLag['lag_port_id'] ?? 0) : 0;
+                $lagName = $matchedLag !== null ? self::shortPortName((string) ($matchedLag['lag_name'] ?? '')) : '';
+                $lagSpeed = $matchedLag !== null && (float) ($matchedLag['lag_speed'] ?? 0) > 0
+                    ? (float) $matchedLag['lag_speed']
+                    : (float) $eb['total_speed_bps'];
+                $lagUtil = $matchedLag !== null && isset($matchedLag['lag_util'])
+                    ? (float) $matchedLag['lag_util']
+                    : (float) $eb['max_util'];
+                $lagOperDown = ($matchedLag !== null && strtolower((string) ($matchedLag['lag_oper'] ?? 'up')) !== 'up') || $upCnt === 0;
+                $lagStatus = $lagOperDown ? 'down' : ($upCnt < $memberCnt ? 'degraded' : 'up');
+                $spdStr = self::formatSpeed($lagSpeed);
+                $prefix = $lagName !== '' ? $lagName : 'LAG';
+                $speedLabel = trim($prefix.($spdStr !== '' ? (' · '.$spdStr) : ''));
+                $suffix = $lagOperDown
+                    ? ' · DOWN'
+                    : ($upCnt < $memberCnt
+                        ? (' · '.$upCnt.'/'.$memberCnt.' UP')
+                        : ($lagUtil > 0 ? (' · '.round($lagUtil, 0).'%') : ''));
+                $srcPorts = array_values(array_unique(array_filter(array_column($eb['port_pairs'], 'src'), static fn (string $p): bool => $p !== '')));
+                $dstPorts = array_values(array_unique(array_filter(array_column($eb['port_pairs'], 'dst'), static fn (string $p): bool => $p !== '')));
+                $edges[] = [
+                    'source' => $u,
+                    'target' => $v,
+                    'source_ports' => $lagName !== '' ? [$lagName] : $srcPorts,
+                    'target_ports' => $dstPorts,
+                    'port_id' => $lagPortId > 0 ? $lagPortId : $eb['port_id'],
+                    'link_count' => $memberCnt,
+                    'lag_member_index' => 0,
+                    'lag_member_count' => 1,
+                    'lag_logical' => true,
+                    'lag_group_key' => $bKey,
+                    'speed_bps' => $lagSpeed,
+                    'speed_label' => $speedLabel,
+                    'util_pct' => round($lagUtil, 1),
+                    'edge_width' => 3.5,
+                    'label' => trim($speedLabel.$suffix),
+                    'tooltip' => implode("\n", $eb['pairs']).' (Logical '.$prefix.' · '.$upCnt.'/'.$memberCnt.' members UP)',
+                    'status' => $lagStatus,
+                    'errors' => $eb['errors'],
+                ];
+                continue;
+            }
+
             if ($memberCnt >= 2 && $memberCnt <= 4 && (! $isHostBundle || $hasDownMember)) {
                 // Separate parallel physical member cables (each bound to its own port_id for independent up/down & traffic %)
                 usort($members, static fn (array $a, array $b): int => strnatcasecmp($a['src'].'|'.$a['dst'], $b['src'].'|'.$b['dst']));
@@ -528,7 +603,7 @@ final class SiteLldpTopologyService
         unset($n);
 
         // 1. True BFS topological layering from Firewall/Upstream/Core roots (+ dedicated isolated bottom tray)
-        $rawTiers = self::assignTopologicalTiers($activeNodes, $adj);
+        $rawTiers = self::assignTopologicalTiers($activeNodes, $adj, $template);
 
         // 2. Sugiyama barycenter crossing minimization (4 alternating top-down / bottom-up sweeps)
         $orderedTiers = self::orderTiersByBarycenter($rawTiers, $activeNodes, $adj);
@@ -650,8 +725,53 @@ final class SiteLldpTopologyService
         }
         $contentH = count($rows) > 0 ? ($rowRelY[count($rows) - 1] + $nodeH) : $nodeH;
 
+        // 4b. Side-by-side IT / OT zone partitioning on mixed access/distribution tiers (auto template)
+        $rowZoneSplit = [];
+        $zoneGapExtra = 64;
+        if ($template !== 'ot-purdue') {
+            foreach ($rows as $rIdx => $rowKeys) {
+                $tIdx = $rowTierIdx[$rIdx] ?? $rIdx;
+                if ($tIdx === 0 || ! empty($rowIsIsolated[$rIdx]) || count($rowKeys) < 2 || count($rowKeys) > 7) {
+                    continue;
+                }
+                // Only split single-row tiers (avoid splitting wrapped multi-row tiers)
+                $tierRowCount = 0;
+                foreach ($rowTierIdx as $rt) {
+                    if ($rt === $tIdx) {
+                        $tierRowCount++;
+                    }
+                }
+                if ($tierRowCount > 1) {
+                    continue;
+                }
+                $itKeys = [];
+                $otKeys = [];
+                $allSwitchLike = true;
+                foreach ($rowKeys as $rk) {
+                    $r = (string) ($activeNodes[$rk]['role'] ?? 'access');
+                    if (! in_array($r, ['access', 'distribution', 'industrial', 'stack'], true)) {
+                        $allSwitchLike = false;
+                        break;
+                    }
+                    if (self::isOtNode($activeNodes[$rk])) {
+                        $otKeys[] = $rk;
+                    } else {
+                        $itKeys[] = $rk;
+                    }
+                }
+                if ($allSwitchLike && $itKeys !== [] && $otKeys !== []) {
+                    $rows[$rIdx] = array_merge($itKeys, $otKeys);
+                    $rowZoneSplit[$rIdx] = ['it_count' => count($itKeys), 'ot_count' => count($otKeys)];
+                    foreach ($rows[$rIdx] as $newCIdx => $rk) {
+                        $nodeColPre[$rk] = $newCIdx;
+                    }
+                }
+            }
+        }
+
         $maxCols = max(1, ...array_map('count', $rows ?: [[]]));
-        $contentW = ($maxCols * $nodeW) + (($maxCols - 1) * $gapX);
+        $extraZoneW = $rowZoneSplit !== [] ? $zoneGapExtra : 0;
+        $contentW = ($maxCols * $nodeW) + (($maxCols - 1) * $gapX) + $extraZoneW;
         $svgW = max(1280, $contentW + ($padX * 2));
         $svgH = max(720, $contentH + $topMargin + $botMargin);
         $usableTop = 88;
@@ -662,20 +782,26 @@ final class SiteLldpTopologyService
         $tierBounds = [];
         foreach ($rows as $rIdx => $rowKeys) {
             $rowCount = count($rowKeys);
-            $rowW = ($rowCount * $nodeW) + (($rowCount - 1) * $gapX);
+            $split = $rowZoneSplit[$rIdx] ?? null;
+            $rowW = ($rowCount * $nodeW) + (($rowCount - 1) * $gapX) + ($split !== null ? $zoneGapExtra : 0);
             $startX = (int) round(($svgW - $rowW) / 2);
             $y = $startY + ($rowRelY[$rIdx] ?? 0);
             $tIdx = $rowTierIdx[$rIdx] ?? $rIdx;
 
             if (! isset($tierBounds[$tIdx])) {
-                $tierBounds[$tIdx] = ['min_y' => $y, 'max_y' => $y + $nodeH, 'roles' => [], 'isolated' => true];
+                $tierBounds[$tIdx] = ['min_y' => $y, 'max_y' => $y + $nodeH, 'roles' => [], 'isolated' => true, 'zone_split' => null];
             } else {
                 $tierBounds[$tIdx]['min_y'] = min($tierBounds[$tIdx]['min_y'], $y);
                 $tierBounds[$tIdx]['max_y'] = max($tierBounds[$tIdx]['max_y'], $y + $nodeH);
             }
 
+            $itMinX = PHP_INT_MAX;
+            $itMaxX = 0;
+            $otMinX = PHP_INT_MAX;
+            $otMaxX = 0;
             foreach ($rowKeys as $cIdx => $nKey) {
-                $x = $startX + $cIdx * ($nodeW + $gapX);
+                $zShift = ($split !== null && $cIdx >= $split['it_count']) ? $zoneGapExtra : 0;
+                $x = $startX + ($cIdx * ($nodeW + $gapX)) + $zShift;
                 $node = $activeNodes[$nKey];
                 $node['x'] = $x;
                 $node['y'] = $y;
@@ -687,22 +813,95 @@ final class SiteLldpTopologyService
                 $node['col_idx'] = $cIdx;
                 $positionedNodes[$nKey] = $node;
 
+                if ($split !== null) {
+                    if ($cIdx < $split['it_count']) {
+                        $itMinX = min($itMinX, $x);
+                        $itMaxX = max($itMaxX, $x + $nodeW);
+                    } else {
+                        $otMinX = min($otMinX, $x);
+                        $otMaxX = max($otMaxX, $x + $nodeW);
+                    }
+                }
+
                 $tierBounds[$tIdx]['roles'][] = (string) ($node['role'] ?? 'access');
                 if ((int) ($node['degree'] ?? 0) > 0) {
                     $tierBounds[$tIdx]['isolated'] = false;
                 }
             }
+            if ($split !== null && $itMaxX > 0 && $otMaxX > 0) {
+                $tierBounds[$tIdx]['zone_split'] = [
+                    'it_min_x' => $itMinX,
+                    'it_max_x' => $itMaxX,
+                    'ot_min_x' => $otMinX,
+                    'ot_max_x' => $otMaxX,
+                ];
+            }
         }
 
-        // Build numbered architectural swimlane metadata aligned 1:1 with each tier
+        // Build numbered architectural swimlane metadata aligned 1:1 with each tier (including side-by-side IT/OT zone columns & OT Purdue mode!)
         $swimlanes = [];
         $laneNum = 1;
         foreach ($tierBounds as $tIdx => $tb) {
             $roles = $tb['roles'];
             $roleCounts = array_count_values($roles);
-            if ($tb['isolated']) {
+            $topPad = $tIdx === 0 ? max(52, $maxTopArchLift + 32) : 42;
+            $sy = max(86, $tb['min_y'] - $topPad);
+            $sh = max(110, min($svgH - 64 - $sy, ($tb['max_y'] + 34) - $sy));
+
+            // Side-by-side IT / OT Zone Columns within the same tier (ChatGPT Sec 1 & 6B)
+            if (is_array($tb['zone_split'] ?? null)) {
+                $zs = $tb['zone_split'];
+                $midDiv = (int) round(($zs['it_max_x'] + $zs['ot_min_x']) / 2);
+                $itX = $leftGutterReserve;
+                $itW = max(200, ($midDiv - 10) - $itX);
+                $otX = $midDiv + 10;
+                $otW = max(200, ($svgW - $rightGutterReserve) - $otX);
+                $swimlanes[] = [
+                    'index' => $laneNum,
+                    'label' => sprintf('%02d OFFICE / IT LAN', $laneNum),
+                    'x' => $itX,
+                    'y' => $sy,
+                    'w' => $itW,
+                    'h' => $sh,
+                    'fill' => '#eff6ff',
+                    'stroke' => '#bfdbfe',
+                    'label_color' => '#1e40af',
+                ];
+                $laneNum++;
+                $swimlanes[] = [
+                    'index' => $laneNum,
+                    'label' => sprintf('%02d OT / INDUSTRIAL NETWORK', $laneNum),
+                    'x' => $otX,
+                    'y' => $sy,
+                    'w' => $otW,
+                    'h' => $sh,
+                    'fill' => '#fff7ed',
+                    'stroke' => '#fed7aa',
+                    'label_color' => '#9a3412',
+                ];
+                $laneNum++;
+                continue;
+            }
+
+            if ($template === 'ot-purdue') {
+                if ($tb['isolated']) {
+                    [$title, $fill, $stroke, $lblCol] = ['STANDALONE / UNLINKED', '#f8fafc', '#e2e8f0', '#64748b'];
+                } elseif (isset($roleCounts['firewall']) || isset($roleCounts['firewall_ha'])) {
+                    [$title, $fill, $stroke, $lblCol] = ['INDUSTRIAL DMZ', '#fff7ed', '#fed7aa', '#9a3412'];
+                } elseif ($tIdx === 0) {
+                    [$title, $fill, $stroke, $lblCol] = ['IT NETWORK', '#eff6ff', '#bfdbfe', '#1e40af'];
+                } elseif (isset($roleCounts['core']) || isset($roleCounts['distribution']) || isset($roleCounts['stack'])) {
+                    [$title, $fill, $stroke, $lblCol] = ['OT CORE / DISTRIBUTION', '#ecfeff', '#a5f3fc', '#155e75'];
+                } elseif (count($roleCounts) === 1 && isset($roleCounts['wireless'])) {
+                    [$title, $fill, $stroke, $lblCol] = ['OT WIRELESS / SENSORS', '#fefce8', '#fde68a', '#854d0e'];
+                } elseif (array_diff(array_keys($roleCounts), ['server', 'storage', 'printer', 'power']) === []) {
+                    [$title, $fill, $stroke, $lblCol] = ['PLANT SERVERS / SCADA', '#faf5ff', '#e9d5ff', '#6b21a8'];
+                } else {
+                    [$title, $fill, $stroke, $lblCol] = ['OT / PRODUCTION NETWORK', '#f0fdf4', '#bbf7d0', '#166534'];
+                }
+            } elseif ($tb['isolated']) {
                 [$title, $fill, $stroke, $lblCol] = ['STANDALONE / UNLINKED', '#f8fafc', '#e2e8f0', '#64748b'];
-            } elseif ($tIdx === 0 && (isset($roleCounts['firewall']) || isset($roleCounts['router']) || isset($roleCounts['external']))) {
+            } elseif ($tIdx === 0 && (isset($roleCounts['firewall']) || isset($roleCounts['firewall_ha']) || isset($roleCounts['router']) || isset($roleCounts['external']))) {
                 [$title, $fill, $stroke, $lblCol] = ['WAN & SECURITY', '#f1f5f9', '#cbd5e1', '#334155'];
             } elseif (isset($roleCounts['core']) || isset($roleCounts['stack'])) {
                 [$title, $fill, $stroke, $lblCol] = ['CORE NETWORK', '#eff6ff', '#bfdbfe', '#1e40af'];
@@ -718,16 +917,13 @@ final class SiteLldpTopologyService
                 [$title, $fill, $stroke, $lblCol] = ['ACCESS & SWITCHING', '#f0fdf4', '#bbf7d0', '#166534'];
             }
 
-            $topPad = $tIdx === 0 ? max(52, $maxTopArchLift + 32) : 42;
-            $sy = max(86, $tb['min_y'] - $topPad);
-            $sh = min($svgH - 64 - $sy, ($tb['max_y'] + 34) - $sy);
             $swimlanes[] = [
                 'index' => $laneNum,
                 'label' => sprintf('%02d %s', $laneNum, $title),
                 'x' => $leftGutterReserve,
                 'y' => $sy,
                 'w' => max(240, $svgW - $leftGutterReserve - $rightGutterReserve),
-                'h' => max(110, $sh),
+                'h' => $sh,
                 'fill' => $fill,
                 'stroke' => $stroke,
                 'label_color' => $lblCol,
@@ -1040,6 +1236,7 @@ final class SiteLldpTopologyService
             'edges' => $finalEdges,
             'adjacencies' => $adjacencies,
             'swimlanes' => $swimlanes,
+            'header_right' => $template === 'ot-purdue' ? 'OT SECURITY TOPOLOGY' : 'LOGICAL TOPOLOGY',
         ];
     }
 
@@ -1500,6 +1697,281 @@ final class SiteLldpTopologyService
     }
 
     /**
+     * Resolve sorted LibreNMS Custom Maps `menu_group` from site metadata so 600+ sites
+     * organize cleanly into regional folders (`01 - EMEA`, `02 - Americas`, `03 - APAC`, etc.)
+     * instead of a flat 600-entry list, falling back to `Ops Hub Sites` when unassigned.
+     *
+     * @param array<string, mixed>|null $siteMeta
+     */
+    public static function resolveMenuGroupForSite(?array $siteMeta): string
+    {
+        $region = trim((string) ($siteMeta['region'] ?? ''));
+        if ($region === '' || strcasecmp($region, 'Unassigned') === 0) {
+            return 'Ops Hub Sites';
+        }
+        $norm = strtolower($region);
+
+        return match (true) {
+            in_array($norm, ['emea', 'europe', 'eu'], true) => '01 - EMEA',
+            in_array($norm, ['americas', 'north america', 'na', 'us', 'usa', 'nam'], true) => '02 - Americas',
+            in_array($norm, ['apac', 'asia', 'asia-pacific', 'apj'], true) => '03 - APAC',
+            in_array($norm, ['latam', 'south america', 'la'], true) => '04 - LATAM',
+            in_array($norm, ['mea', 'middle east', 'africa'], true) => '05 - MEA',
+            default => mb_substr('Ops Hub · '.$region, 0, 96),
+        };
+    }
+
+    /**
+     * Pure layout builder for nested Global -> Region -> Site navigation Custom Maps
+     * using LibreNMS `linked_custom_map_id` + `Site / Building` circular medallions (unit-testable).
+     *
+     * @param array<string, array<int, array{label:string, map_id:int}>> $groups Keyed by swimlane heading (e.g. Country or "REGIONS")
+     * @return array{width:int, height:int, nodes:array<int, array<string, mixed>>, swimlanes:array<int, array<string, mixed>>, header_suffix:string, header_right:string}
+     */
+    public static function buildHierarchyMapLayout(string $headerSuffix, array $groups, int $maxCols = 6): array
+    {
+        $maxCols = max(2, min(8, $maxCols));
+        $nodeW = 190;
+        $nodeH = 54;
+        $gapX = 88;
+        $rowGapY = 104;
+        $laneGapY = 74;
+        $padX = 80;
+        $topY = 148;
+        $botMargin = 108;
+
+        $maxRowNodes = 1;
+        foreach ($groups as $items) {
+            $maxRowNodes = max($maxRowNodes, min($maxCols, max(1, count($items))));
+        }
+        $contentW = ($maxRowNodes * $nodeW) + (($maxRowNodes - 1) * $gapX);
+        $svgW = max(1120, $contentW + ($padX * 2));
+
+        $nodes = [];
+        $swimlanes = [];
+        $curY = $topY;
+        $laneNum = 1;
+        $palettes = [
+            ['#eff6ff', '#bfdbfe', '#1e40af'],
+            ['#f0fdf4', '#bbf7d0', '#166534'],
+            ['#fff7ed', '#fed7aa', '#9a3412'],
+            ['#ecfeff', '#a5f3fc', '#155e75'],
+            ['#faf5ff', '#e9d5ff', '#6b21a8'],
+        ];
+
+        foreach ($groups as $groupLabel => $items) {
+            if ($items === []) {
+                continue;
+            }
+            $chunks = array_chunk(array_values($items), $maxCols);
+            $laneTopY = $curY - 40;
+            $lastNodeBot = $curY + $nodeH;
+
+            foreach ($chunks as $chunk) {
+                $cnt = count($chunk);
+                $rowW = ($cnt * $nodeW) + (($cnt - 1) * $gapX);
+                $startX = (int) round(($svgW - $rowW) / 2);
+                foreach ($chunk as $cIdx => $item) {
+                    $x = $startX + ($cIdx * ($nodeW + $gapX));
+                    $nodes[] = [
+                        'label' => mb_substr(trim((string) ($item['label'] ?? 'Site')), 0, 50),
+                        'linked_custom_map_id' => (int) ($item['map_id'] ?? 0),
+                        'x' => $x,
+                        'y' => $curY,
+                        'cx' => $x + (int) ($nodeW / 2),
+                        'cy' => $curY + (int) ($nodeH / 2),
+                        'role' => 'site',
+                    ];
+                }
+                $lastNodeBot = $curY + $nodeH;
+                $curY += $nodeH + $rowGapY;
+            }
+
+            [$fill, $stroke, $lblCol] = $palettes[($laneNum - 1) % count($palettes)];
+            $swimlanes[] = [
+                'index' => $laneNum,
+                'label' => sprintf('%02d %s', $laneNum, strtoupper(trim((string) $groupLabel))),
+                'x' => 28,
+                'y' => max(86, $laneTopY),
+                'w' => $svgW - 56,
+                'h' => max(118, ($lastNodeBot + 34) - max(86, $laneTopY)),
+                'fill' => $fill,
+                'stroke' => $stroke,
+                'label_color' => $lblCol,
+            ];
+            $laneNum++;
+            $curY = $lastNodeBot + 34 + $laneGapY;
+        }
+
+        $svgH = max(620, ($swimlanes !== [] ? ($swimlanes[count($swimlanes) - 1]['y'] + $swimlanes[count($swimlanes) - 1]['h'] + $botMargin) : 620));
+
+        return [
+            'width' => $svgW,
+            'height' => $svgH,
+            'nodes' => $nodes,
+            'swimlanes' => $swimlanes,
+            'header_suffix' => $headerSuffix,
+            'header_right' => 'HIERARCHY NAVIGATION',
+        ];
+    }
+
+    /**
+     * Build or update nested Global -> Region -> Site Custom Maps using LibreNMS `linked_custom_map_id`
+     * (each Site/Region node uses the `Site / Building` circular icon and automatically turns RED
+     * via LibreNMS `CustomMapNode::linkedMapIsDown()` when any child device goes offline).
+     *
+     * @param array<int, array{location_id:int, location_name:string, map_id:int, region:string, country:string, menu_group:string}> $syncedSites
+     * @return array{global_map_id:?int, regional_map_ids:array<string, int>}
+     */
+    public function syncHierarchyNavigationMaps(array $syncedSites, string $theme = 'light'): array
+    {
+        if (
+            $syncedSites === []
+            || ! class_exists(CustomMap::class)
+            || ! Schema::hasTable('custom_maps')
+            || ! Schema::hasColumn('custom_map_nodes', 'linked_custom_map_id')
+        ) {
+            return ['global_map_id' => null, 'regional_map_ids' => []];
+        }
+
+        $isDark = strtolower(trim($theme)) === 'dark';
+        $hasNodeImageId = Schema::hasColumn('custom_map_nodes', 'node_image_id');
+        $nodeImageIds = $hasNodeImageId ? CustomMapBlueprintKit::ensureLibreNmsNodeImages() : [];
+        $siteIconId = $nodeImageIds['site'] ?? null;
+        $manifests = $this->readMapManifests();
+
+        // Group synced sites by menu_group (Region) -> Country
+        $byRegion = [];
+        foreach ($syncedSites as $s) {
+            if ((int) ($s['map_id'] ?? 0) <= 0) {
+                continue;
+            }
+            $mg = trim((string) ($s['menu_group'] ?? 'Ops Hub Sites')) ?: 'Ops Hub Sites';
+            $country = trim((string) ($s['country'] ?? ''));
+            if ($country === '' || strcasecmp($country, 'Unassigned') === 0) {
+                $country = 'Sites';
+            }
+            $byRegion[$mg][$country][] = [
+                'label' => (string) $s['location_name'],
+                'map_id' => (int) $s['map_id'],
+            ];
+        }
+        ksort($byRegion);
+
+        $upsertNavMap = function (string $manifestKey, string $mapName, string $menuGroup, string $bannerTitle, string $headerSuffix, string $subtitle, array $groups) use (&$manifests, $isDark, $hasNodeImageId, $siteIconId, $theme): int {
+            $layout = self::buildHierarchyMapLayout($headerSuffix, $groups);
+
+            return DB::transaction(function () use ($manifestKey, $mapName, $menuGroup, $subtitle, $layout, &$manifests, $isDark, $hasNodeImageId, $siteIconId, $theme): int {
+                $existingId = (int) ($manifests[$manifestKey]['custom_map_id'] ?? 0);
+                $map = $existingId > 0 ? CustomMap::query()->where('custom_map_id', $existingId)->first() : null;
+                if ($map === null) {
+                    $map = CustomMap::query()->where('name', $mapName)->where('menu_group', $menuGroup)->first() ?? new CustomMap();
+                }
+
+                $map->name = mb_substr($mapName, 0, 96);
+                $map->menu_group = mb_substr($menuGroup, 0, 96);
+                $map->width = $layout['width'].'px';
+                $map->height = $layout['height'].'px';
+                $map->node_align = 20;
+                $map->edge_separation = 20;
+                $map->reverse_arrows = 0;
+                $map->background_type = $map->exists ? ($map->background_type ?: 'none') : 'none';
+                if (Schema::hasColumn('custom_maps', 'legend_x')) {
+                    $map->legend_x = -1;
+                    $map->legend_y = -1;
+                }
+                $map->options = [
+                    'interaction' => ['dragNodes' => false, 'dragView' => true, 'zoomView' => true],
+                    'manipulation' => ['enabled' => false],
+                    'physics' => ['enabled' => false],
+                    'nodes' => ['shapeProperties' => ['useBorderWithImage' => true, 'borderRadius' => 6]],
+                ];
+                $map->newnodeconfig = $map->newnodeconfig ?: ['borderWidth' => 2, 'shape' => 'box', 'size' => 24, 'label' => true];
+                $map->newedgeconfig = $map->newedgeconfig ?: ['smooth' => ['type' => 'continuous'], 'label' => true];
+                $map->save();
+
+                CustomMapBlueprintKit::syncLibreNmsBackground($map, $bannerTitle, $layout, $subtitle, $theme);
+
+                // Replace managed hierarchy nav nodes cleanly (never touching manual user nodes)
+                $prevManaged = array_map('intval', (array) ($manifests[$manifestKey]['managed_node_ids'] ?? []));
+                if ($prevManaged !== []) {
+                    CustomMapNode::query()->where('custom_map_id', $map->custom_map_id)->whereIn('custom_map_node_id', $prevManaged)->delete();
+                }
+
+                $createdIds = [];
+                foreach ($layout['nodes'] as $n) {
+                    $node = new CustomMapNode();
+                    $node->custom_map_id = $map->custom_map_id;
+                    $node->device_id = null;
+                    $node->linked_custom_map_id = (int) $n['linked_custom_map_id'];
+                    $node->label = $n['label'];
+                    if ($hasNodeImageId && $siteIconId !== null && $siteIconId > 0) {
+                        $node->style = 'circularImage';
+                        $node->node_image_id = $siteIconId;
+                        $node->size = 26;
+                        $node->colour_bg = $isDark ? '#1e293b' : '#ffffff';
+                        $node->colour_bdr = '#93c5fd';
+                    } else {
+                        $node->style = 'box';
+                        $node->size = 24;
+                        $node->colour_bg = $isDark ? '#1e293b' : '#eff6ff';
+                        $node->colour_bdr = '#2563eb';
+                    }
+                    $node->border_width = 2;
+                    $node->text_face = 'arial';
+                    $node->text_size = 13;
+                    $node->text_colour = $isDark ? '#f1f5f9' : '#1e293b';
+                    $node->x_pos = (int) $n['cx'];
+                    $node->y_pos = (int) $n['cy'];
+                    $node->save();
+                    $createdIds[] = (int) $node->custom_map_node_id;
+                }
+
+                $manifests[$manifestKey] = [
+                    'custom_map_id' => (int) $map->custom_map_id,
+                    'managed_node_ids' => $createdIds,
+                    'updated_at' => gmdate('c'),
+                ];
+
+                return (int) $map->custom_map_id;
+            });
+        };
+
+        $regionalMapIds = [];
+        $globalRegionNodes = [];
+        foreach ($byRegion as $regionGroup => $countries) {
+            ksort($countries);
+            $slug = preg_replace('/[^a-z0-9]+/', '-', strtolower($regionGroup)) ?: 'default';
+            $siteCnt = array_sum(array_map('count', $countries));
+            $regMapId = $upsertNavMap(
+                'hierarchy:region:'.$slug,
+                $regionGroup.' — Site Directory',
+                $regionGroup,
+                $regionGroup,
+                'SITE DIRECTORY',
+                $siteCnt.' linked site maps · Click any site to drill down',
+                $countries
+            );
+            $regionalMapIds[$regionGroup] = $regMapId;
+            $globalRegionNodes[] = ['label' => $regionGroup.' ('.$siteCnt.')', 'map_id' => $regMapId];
+        }
+
+        $globalMapId = $upsertNavMap(
+            'hierarchy:global',
+            'Global LAN Overview',
+            '00 - Global Overview',
+            'GLOBAL LAN OVERVIEW',
+            count($byRegion) > 1 ? 'REGIONAL DIRECTORY' : 'SITE DIRECTORY',
+            count($syncedSites).' sites across '.count($byRegion).' region(s) · Live LibreNMS status rollup',
+            count($byRegion) > 1 ? ['REGIONS' => $globalRegionNodes] : reset($byRegion)
+        );
+
+        $this->writeMapManifests($manifests);
+
+        return ['global_map_id' => $globalMapId, 'regional_map_ids' => $regionalMapIds];
+    }
+
+    /**
      * Non-destructive, idempotent sync of a site's LLDP/CDP topology into a native LibreNMS Custom Map.
      *
      * - Identifies maps by immutable `location_id -> custom_map_id` (site renames never duplicate maps).
@@ -1507,7 +1979,8 @@ final class SiteLldpTopologyService
      * - Marks temporarily missing managed devices instead of deleting them immediately (7-day retention).
      *
      * @param array<int, array<string, mixed>> $siteDevices
-     * @return array{map_id:?int, action:'created'|'updated'|'skipped', nodes:int, edges:int}
+     * @param array{theme?:string, lacp_mode?:string, template?:string, site_meta?:array<string, mixed>|null} $options
+     * @return array{map_id:?int, action:'created'|'updated'|'skipped', nodes:int, edges:int, menu_group?:string}
      */
     public function syncLibreNmsCustomMap(
         int $locationId,
@@ -1516,12 +1989,22 @@ final class SiteLldpTopologyService
         bool $preserveLayout = true,
         int $minLinks = 0,
         int $retentionDays = 7,
+        array $options = [],
     ): array {
         if (! class_exists(CustomMap::class) || ! Schema::hasTable('custom_maps')) {
             return ['map_id' => null, 'action' => 'skipped', 'nodes' => 0, 'edges' => 0];
         }
 
-        $graph = $this->buildForSite($siteDevices);
+        $theme = strtolower(trim((string) ($options['theme'] ?? 'light'))) === 'dark' ? 'dark' : 'light';
+        $isDark = $theme === 'dark';
+        $siteMeta = is_array($options['site_meta'] ?? null) ? $options['site_meta'] : null;
+        $subtitle = CustomMapBlueprintKit::formatSiteSubtitle($siteMeta);
+        $menuGroup = self::resolveMenuGroupForSite($siteMeta);
+
+        $graph = $this->buildForSite($siteDevices, null, [
+            'lacp_mode' => (string) ($options['lacp_mode'] ?? 'physical'),
+            'template' => (string) ($options['template'] ?? 'auto'),
+        ]);
         if ($graph['nodes'] === [] || count($graph['edges']) < $minLinks) {
             return ['map_id' => null, 'action' => 'skipped', 'nodes' => count($graph['nodes']), 'edges' => count($graph['edges'])];
         }
@@ -1530,8 +2013,8 @@ final class SiteLldpTopologyService
         $manifests = $this->readMapManifests();
         $locManifest = $manifests[(string) $locationId] ?? [];
 
-        return DB::transaction(function () use ($locationId, $locationName, $mapName, $graph, $preserveLayout, $retentionDays, $locManifest, &$manifests): array {
-            // 1. Identify map by immutable location_id -> custom_map_id first (survives site renames!)
+        return DB::transaction(function () use ($locationId, $locationName, $mapName, $menuGroup, $subtitle, $theme, $isDark, $graph, $preserveLayout, $retentionDays, $locManifest, &$manifests): array {
+            // 1. Identify map by immutable location_id -> custom_map_id first (survives site renames & regional menu moves!)
             $existing = null;
             if (! empty($locManifest['custom_map_id'])) {
                 $existing = CustomMap::query()->where('custom_map_id', (int) $locManifest['custom_map_id'])->first();
@@ -1539,7 +2022,7 @@ final class SiteLldpTopologyService
             if ($existing === null) {
                 $existing = CustomMap::query()
                     ->where('name', $mapName)
-                    ->where('menu_group', 'Ops Hub Sites')
+                    ->whereIn('menu_group', array_values(array_unique([$menuGroup, 'Ops Hub Sites'])))
                     ->first();
             }
 
@@ -1559,12 +2042,16 @@ final class SiteLldpTopologyService
             $hasEdgeArrowType = Schema::hasColumn('custom_map_edges', 'arrow_type');
             $hasEdgeArrowScale = Schema::hasColumn('custom_map_edges', 'arrow_scale');
 
-            // Seed standardized neutral enterprise SVG icon kit into LibreNMS `custom_map_node_images` once
+            // Seed standardized modern circular vector SVG icon kit into LibreNMS `custom_map_node_images` once
             $nodeImageIds = $hasNodeImageId ? CustomMapBlueprintKit::ensureLibreNmsNodeImages() : [];
+
+            $upEdgeTxtCol = $isDark ? '#e2e8f0' : '#334155';
+            $downEdgeTxtCol = $isDark ? '#f87171' : '#dc2626';
+            $portTagTxtCol = $isDark ? '#94a3b8' : '#475569';
 
             if ($existing === null || ! $preserveLayout) {
                 $map->name = $mapName;
-                $map->menu_group = 'Ops Hub Sites';
+                $map->menu_group = $menuGroup;
                 // Exact logical dimensions matching centered node bounding box (LibreNMS centers at w/2, h/2)
                 $map->width = $graph['width'].'px';
                 $map->height = $graph['height'].'px';
@@ -1588,26 +2075,29 @@ final class SiteLldpTopologyService
                 ];
                 $map->newnodeconfig = [
                     'borderWidth' => 2,
-                    'color' => ['background' => '#f0fdf4', 'border' => '#16a34a'],
-                    'font' => ['color' => '#14532d', 'size' => 13, 'face' => 'arial'],
+                    'color' => ['background' => $isDark ? '#1e293b' : '#ffffff', 'border' => '#93c5fd'],
+                    'font' => ['color' => $isDark ? '#f1f5f9' : '#14532d', 'size' => 13, 'face' => 'arial'],
                     'shape' => 'box',
-                    'size' => 25,
+                    'size' => 24,
                     'label' => true,
                 ];
                 $map->newedgeconfig = [
                     'arrows' => ['to' => $hasEdgeArrowType ? ['enabled' => true, 'type' => 'vee', 'scaleFactor' => 0.4] : ['enabled' => true]],
                     'smooth' => $hasEdgeWaypoints ? ['enabled' => false, 'type' => 'angled'] : ['type' => 'continuous'],
-                    'font' => ['color' => '#334155', 'size' => 11, 'face' => 'arial', 'align' => 'horizontal'],
+                    'font' => ['color' => $upEdgeTxtCol, 'size' => 11, 'face' => 'arial', 'align' => 'horizontal'],
                     'label' => true,
                 ];
                 $map->save();
                 // Generate / refresh the architectural SVG swimlane blueprint (never overwrites user-uploaded floor plans)
-                CustomMapBlueprintKit::syncLibreNmsBackground($map, $locationName, $graph);
-            } elseif ($map->menu_group === 'Ops Hub Sites') {
+                CustomMapBlueprintKit::syncLibreNmsBackground($map, $locationName, $graph, $subtitle, $theme);
+            } else {
                 $dirtyMap = false;
                 if ($map->name !== $mapName) {
-                    // Keep name synced if site was renamed, without creating a duplicate map
                     $map->name = $mapName;
+                    $dirtyMap = true;
+                }
+                if ($map->menu_group !== $menuGroup && ($map->menu_group === 'Ops Hub Sites' || str_starts_with((string) $map->menu_group, '0') || str_starts_with((string) $map->menu_group, 'Ops Hub'))) {
+                    $map->menu_group = $menuGroup;
                     $dirtyMap = true;
                 }
                 if ($hasLegendColours && (($map->legend_colours['-2'] ?? null) !== self::DEFAULT_LEGEND_COLOURS['-2'])) {
@@ -1624,6 +2114,9 @@ final class SiteLldpTopologyService
                 }
                 if ($dirtyMap) {
                     $map->save();
+                }
+                if ($map->width === $graph['width'].'px' && $map->height === $graph['height'].'px') {
+                    CustomMapBlueprintKit::syncLibreNmsBackground($map, $locationName, $graph, $subtitle, $theme);
                 }
             }
 
@@ -1695,8 +2188,8 @@ final class SiteLldpTopologyService
                         $cmNode->border_width = 2;
                         $cmNode->text_face = 'arial';
                         $cmNode->text_size = (int) $roleStyle['font_size'];
-                        $cmNode->text_colour = (string) $roleStyle['text'];
-                        $cmNode->colour_bg = '#ffffff';
+                        $cmNode->text_colour = $isDark ? '#f1f5f9' : (string) $roleStyle['text'];
+                        $cmNode->colour_bg = $isDark ? '#1e293b' : '#ffffff';
                         $cmNode->colour_bdr = CustomMapBlueprintKit::ringColorForRole($roleKey);
                     } else {
                         $cmStyle = (string) ($roleStyle['cm_style'] ?? 'box');
@@ -1773,6 +2266,8 @@ final class SiteLldpTopologyService
                     $n1,
                     $n2,
                     $e,
+                    $upEdgeTxtCol,
+                    $downEdgeTxtCol,
                     $hasEdgeShowBps,
                     $hasEdgeLabel,
                     $hasEdgeFixedWidth,
@@ -1789,7 +2284,7 @@ final class SiteLldpTopologyService
                     $cmEdge->style = $hasEdgeWaypoints ? 'angled' : (string) ($e['edge_style'] ?? 'continuous');
                     $cmEdge->text_face = 'arial';
                     $cmEdge->text_size = 10;
-                    $cmEdge->text_colour = $isDown ? '#dc2626' : '#334155';
+                    $cmEdge->text_colour = $isDown ? $downEdgeTxtCol : $upEdgeTxtCol;
                     $cmEdge->showpct = ! $isDown;
                     $cmEdge->mid_x = (int) ($useVia && isset($e['via_mx']) ? $e['via_mx'] : $e['mx']);
                     $cmEdge->mid_y = (int) ($useVia && isset($e['via_my']) ? $e['via_my'] : $e['my']);
@@ -1829,7 +2324,7 @@ final class SiteLldpTopologyService
                         $isDown = (($e['status'] ?? 'up') === 'down');
                         $spdLbl = trim((string) ($e['speed_label'] ?? ''));
                         $targetLabel = mb_substr($isDown ? ($spdLbl !== '' ? $spdLbl.' · DOWN' : 'DOWN') : $spdLbl, 0, 100);
-                        $targetColour = $isDown ? '#dc2626' : '#334155';
+                        $targetColour = $isDown ? $downEdgeTxtCol : $upEdgeTxtCol;
                         $targetShowPct = ! $isDown;
                         if ((bool) $cmEdge->showpct !== $targetShowPct || (string) $cmEdge->text_colour !== $targetColour || ($hasEdgeLabel && (string) ($cmEdge->label ?? '') !== $targetLabel)) {
                             $cmEdge->showpct = $targetShowPct;
@@ -1894,7 +2389,7 @@ final class SiteLldpTopologyService
                         $tagNode->border_width = 0;
                         $tagNode->text_face = 'arial';
                         $tagNode->text_size = 9;
-                        $tagNode->text_colour = '#475569';
+                        $tagNode->text_colour = $portTagTxtCol;
                         $tagNode->colour_bg = null;
                         $tagNode->colour_bdr = null;
                         if ($hasNodeImageId) {
@@ -2012,6 +2507,7 @@ final class SiteLldpTopologyService
                 'action' => $action,
                 'nodes' => count($activeManagedNodeIds),
                 'edges' => count($activeManagedEdgeIds),
+                'menu_group' => $menuGroup,
             ];
         });
     }
@@ -2127,6 +2623,9 @@ final class SiteLldpTopologyService
                     'hp.port_id as lag_port_id',
                     'hp.ifName as lag_name',
                     'hp.ifType as lag_type',
+                    'hp.ifSpeed as lag_speed',
+                    'hp.ifOperStatus as lag_oper',
+                    DB::raw('CASE WHEN hp.ifSpeed > 0 THEN GREATEST(COALESCE(hp.ifInOctets_rate,0), COALESCE(hp.ifOutOctets_rate,0)) * 8 / hp.ifSpeed * 100 ELSE 0 END as lag_util'),
                     'lp.port_id as member_port_id',
                     'lp.ifName as member_ifName',
                     'lp.ifDescr as member_ifDescr',
@@ -2151,6 +2650,9 @@ final class SiteLldpTopologyService
                         'device_id' => (int) $r->device_id,
                         'lag_port_id' => (int) $r->lag_port_id,
                         'lag_name' => $lagName,
+                        'lag_speed' => (float) ($r->lag_speed ?? 0),
+                        'lag_oper' => (string) ($r->lag_oper ?? 'up'),
+                        'lag_util' => round((float) ($r->lag_util ?? 0), 1),
                         'members' => [],
                     ];
                 }
@@ -2261,13 +2763,17 @@ final class SiteLldpTopologyService
             return 'external';
         }
 
-        // Firewalls / security appliances
+        // Firewalls / security appliances (including HA clusters)
         if (
             $type === 'firewall'
             || in_array($os, ['fortigate', 'panos', 'asa', 'ftd', 'pfsense', 'opnsense', 'sophos', 'checkpoint', 'sonicwall', 'firepower', 'watchguard'], true)
             || preg_match('/\b(fortigate|palo alto|pan-os|firepower|checkpoint|sonicwall|sophos|watchguard)\b/i', $meta) === 1
             || preg_match('/(?:^|[-_.\s])(fw|fgt|fg|asa|palo|pan)(?:$|[-_.\s\d])/i', $name) === 1
         ) {
+            if (preg_match('/(?:^|[-_.\s])(ha|cluster|pair)(?:$|[-_.\s\d])/i', $name.' '.$meta) === 1) {
+                return 'firewall_ha';
+            }
+
             return 'firewall';
         }
         // Wireless APs & controllers (including monitored cross-site APs & unmonitored LLDP APs!)
@@ -2346,6 +2852,22 @@ final class SiteLldpTopologyService
     }
 
     /**
+     * Detect whether a switch node belongs to the OT / Industrial / Production zone
+     * for side-by-side IT | OT swimlane partitioning.
+     *
+     * @param array<string, mixed> $node
+     */
+    private static function isOtNode(array $node): bool
+    {
+        if ((string) ($node['role'] ?? '') === 'industrial') {
+            return true;
+        }
+        $hint = strtolower(((string) ($node['label'] ?? '')).' '.((string) ($node['hostname'] ?? '')));
+
+        return preg_match('/(?:^|[-_.\s])(ot|plc|scada|mfg|prod|line|cell|shopfloor|factory)(?:$|[-_.\s\d])/i', $hint) === 1;
+    }
+
+    /**
      * Assign true topological tiers via BFS shortest-hop traversal from Firewall/Upstream/Core roots,
      * placing isolated (unlinked) devices neatly in a dedicated bottom row.
      *
@@ -2353,7 +2875,7 @@ final class SiteLldpTopologyService
      * @param array<string, array<string, bool>> $adj
      * @return array<int, array<int, string>>
      */
-    private static function assignTopologicalTiers(array $activeNodes, array $adj): array
+    private static function assignTopologicalTiers(array $activeNodes, array $adj, string $template = 'auto'): array
     {
         if ($activeNodes === []) {
             return [];
@@ -2372,30 +2894,68 @@ final class SiteLldpTopologyService
         $tierOf = [];
         $queue = [];
 
-        // Seed Tier 0: Firewalls, WAN Routers, and Monitored Upstream peers (Core/Dist/External)
-        // NEVER hoist downstream Wireless APs, Servers, Printers, or unmonitored leaf endpoints into Tier 0!
         $hasTier0 = false;
-        foreach ($connectedKeys as $k) {
-            $role = (string) ($activeNodes[$k]['role'] ?? 'access');
-            $isMonitoredUpstream = ! empty($activeNodes[$k]['external'])
-                && empty($activeNodes[$k]['unmonitored'])
-                && in_array($role, ['firewall', 'router', 'core', 'distribution', 'external'], true);
-            if ($isMonitoredUpstream || $role === 'firewall' || $role === 'router') {
-                $tierOf[$k] = 0;
-                $queue[] = $k;
+        if ($template === 'ot-purdue') {
+            // Purdue Model layering: Tier 0 = IT Network (non-OT core/router/upstream), Tier 1 = Industrial DMZ (Firewalls), Tier 2+ = OT / Production
+            $fwKeys = [];
+            $itUpstreamKeys = [];
+            foreach ($connectedKeys as $k) {
+                $role = (string) ($activeNodes[$k]['role'] ?? 'access');
+                if (in_array($role, ['firewall', 'firewall_ha'], true)) {
+                    $fwKeys[] = $k;
+                } elseif (! self::isOtNode($activeNodes[$k]) && in_array($role, ['core', 'router', 'distribution', 'external'], true)) {
+                    $itUpstreamKeys[] = $k;
+                }
+            }
+            if ($fwKeys !== [] && $itUpstreamKeys !== []) {
+                foreach ($itUpstreamKeys as $k) {
+                    $tierOf[$k] = 0;
+                }
+                foreach ($fwKeys as $k) {
+                    $tierOf[$k] = 1;
+                    $queue[] = $k;
+                }
+                foreach ($connectedKeys as $k) {
+                    if (! isset($tierOf[$k]) && (string) ($activeNodes[$k]['role'] ?? '') === 'core' && self::isOtNode($activeNodes[$k])) {
+                        $tierOf[$k] = 2;
+                        $queue[] = $k;
+                    }
+                }
+                $hasTier0 = true;
+            } elseif ($fwKeys !== []) {
+                foreach ($fwKeys as $k) {
+                    $tierOf[$k] = 0;
+                    $queue[] = $k;
+                }
                 $hasTier0 = true;
             }
         }
 
-        // Seed Core switches (Tier 1 if Firewall/External exists, else Tier 0)
-        $coreTier = $hasTier0 ? 1 : 0;
-        foreach ($connectedKeys as $k) {
-            if (isset($tierOf[$k])) {
-                continue;
+        if ($queue === []) {
+            // Seed Tier 0: Firewalls (single or HA), WAN Routers, and Monitored Upstream peers (Core/Dist/External)
+            // NEVER hoist downstream Wireless APs, Servers, Printers, or unmonitored leaf endpoints into Tier 0!
+            foreach ($connectedKeys as $k) {
+                $role = (string) ($activeNodes[$k]['role'] ?? 'access');
+                $isMonitoredUpstream = ! empty($activeNodes[$k]['external'])
+                    && empty($activeNodes[$k]['unmonitored'])
+                    && in_array($role, ['firewall', 'firewall_ha', 'router', 'core', 'distribution', 'external'], true);
+                if ($isMonitoredUpstream || in_array($role, ['firewall', 'firewall_ha', 'router'], true)) {
+                    $tierOf[$k] = 0;
+                    $queue[] = $k;
+                    $hasTier0 = true;
+                }
             }
-            if ((string) ($activeNodes[$k]['role'] ?? '') === 'core') {
-                $tierOf[$k] = $coreTier;
-                $queue[] = $k;
+
+            // Seed Core switches (Tier 1 if Firewall/External exists, else Tier 0)
+            $coreTier = $hasTier0 ? 1 : 0;
+            foreach ($connectedKeys as $k) {
+                if (isset($tierOf[$k])) {
+                    continue;
+                }
+                if ((string) ($activeNodes[$k]['role'] ?? '') === 'core') {
+                    $tierOf[$k] = $coreTier;
+                    $queue[] = $k;
+                }
             }
         }
 

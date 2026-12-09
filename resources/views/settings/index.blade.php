@@ -155,6 +155,29 @@
                             </select>
                         </div>
                         <div class="row">
+                            <div class="col-sm-4 form-group">
+                                <label>Map Theme</label>
+                                <select name="custom_map_theme" class="form-control input-sm">
+                                    <option value="light" {{ ($settings['custom_map_theme'] ?? 'light') === 'light' ? 'selected' : '' }}>Light</option>
+                                    <option value="dark" {{ ($settings['custom_map_theme'] ?? 'light') === 'dark' ? 'selected' : '' }}>Dark NOC</option>
+                                </select>
+                            </div>
+                            <div class="col-sm-4 form-group">
+                                <label>LACP Cables</label>
+                                <select name="custom_map_lacp_mode" class="form-control input-sm">
+                                    <option value="physical" {{ ($settings['custom_map_lacp_mode'] ?? 'physical') === 'physical' ? 'selected' : '' }}>Physical (Per-Link)</option>
+                                    <option value="logical" {{ ($settings['custom_map_lacp_mode'] ?? 'physical') === 'logical' ? 'selected' : '' }}>Logical (1 LAG)</option>
+                                </select>
+                            </div>
+                            <div class="col-sm-4 form-group">
+                                <label>Map Template</label>
+                                <select name="custom_map_template" class="form-control input-sm">
+                                    <option value="auto" {{ ($settings['custom_map_template'] ?? 'auto') === 'auto' ? 'selected' : '' }}>Auto (IT/OT Split)</option>
+                                    <option value="ot-purdue" {{ ($settings['custom_map_template'] ?? 'auto') === 'ot-purdue' ? 'selected' : '' }}>OT Purdue Model</option>
+                                </select>
+                            </div>
+                        </div>
+                        <div class="row">
                             <div class="col-sm-6 form-group">
                                 <label>Site Snapshot TTL (s)</label>
                                 <input type="number" name="site_snapshot_ttl" class="form-control input-sm" value="{{ (int) ($settings['site_snapshot_ttl'] ?? 180) }}">

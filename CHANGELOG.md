@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.19.0 (2026-12-09)
+
+- **Nautobot Header Subtitles, Light & Dark NOC Themes, Regional Folders & Nested 600-Site Hierarchy Maps (`CustomMapBlueprintKit`, `SiteLldpTopologyService`, `SyncCustomMapsCommand`, `SiteController`, `SettingsStore`):**
+  - **Real Nautobot Metadata Subtitles (`formatSiteSubtitle`):** Custom Map blueprint banners, Site 360° inline SVGs, and the Fullscreen Topology Viewer now automatically populate real `Region · Country · Site Type · Zone Infrastructure` subtitles from `NautobotSiteMetadataService` (with clean fallback when metadata is unassigned).
+  - **Light & Dark NOC Blueprint Themes (`--theme=light|dark` & `Settings -> Advanced -> Map Theme`):** Full dark-canvas NOC blueprint mode (`#0b1220` canvas, `#0f172a` frame, `#162a47` header, remapped dark swimlanes, slate `#1e293b` node medallions with crisp `#f1f5f9` labels, light edge/port tags, and theme-aware PNG/PDF auto-crop export) alongside the clean Light engineering theme.
+  - **Regional Menu Group Organization (`resolveMenuGroupForSite`):** Automatically organizes synced Custom Maps into sorted regional LibreNMS menu folders (`01 - EMEA`, `02 - Americas`, `03 - APAC`, `04 - LATAM`, `05 - MEA`, or `Ops Hub · <Region>`) so 600+ site deployments never flood a single flat menu.
+  - **Nested Global → Region → Site Linked Navigation Maps (`--build-hierarchy`):** Optional CLI flag generates a **Global LAN Overview** (`00 - Global Overview`) and per-region **Site Directory** maps grouped by country using native LibreNMS `linked_custom_map_id` and the `Site / Building` circular medallion icon — enabling one-click drill-down and automatic red status rollup when any child device goes offline.
+  - **Side-by-Side IT / OT Zone Columns & OT Purdue Model Template (`--template=auto|ot-purdue`):** Mixed IT + OT switch tiers automatically split into side-by-side **`OFFICE / IT LAN`** (left) and **`OT / INDUSTRIAL NETWORK`** (right) columns; explicit `ot-purdue` mode renders dedicated Purdue Model layers (`IT NETWORK` → `INDUSTRIAL DMZ` → `OT CORE / DISTRIBUTION` → `OT / PRODUCTION NETWORK` + `OT SECURITY TOPOLOGY` header).
+  - **Logical vs Physical LACP Representation (`--lacp-mode=physical|logical`):** Preserves per-fiber parallel physical cables by default (`physical`) and adds optional `logical` mode that condenses LACP bundles into 1 clean `Po1 · 20G · 34%` edge bound directly to the parent Port-channel/LAG `port_id` from `ports_stack` (with orange `1/2 UP` degraded and red `DOWN` indicators).
+  - **Firewall HA Auto-Detection (`firewall_ha`):** Automatically assigns the dual-chassis `Firewall HA` medallion icon to HA firewall clusters (`-ha`, `cluster`, `FortiGate ... HA`, etc.).
+
 ## v0.18.5 (2026-12-09)
 
 - **Modern Circular Vector Icon Kit (NetBox Topology Views / Affinity Blue Aesthetic) (`CustomMapBlueprintKit`, `SiteLldpTopologyService`, `sites/show.blade.php`):**

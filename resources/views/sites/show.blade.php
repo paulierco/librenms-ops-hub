@@ -363,10 +363,26 @@
                 No active LLDP/CDP neighbor links discovered in LibreNMS <code>links</code> table for <strong>{{ $site['location_name'] }}</strong> yet.
             </div>
         @else
-            <div class="oh-sub" style="overflow:auto;max-height:540px;margin-bottom:12px;text-align:center;border-radius:10px;padding:12px">
+            @php
+                $isDarkMap = ($mapTheme ?? 'light') === 'dark';
+                $svgSubtitle = (string) ($siteSubtitle ?? \LibreNMS\Plugins\OpsHub\Services\CustomMapBlueprintKit::formatSiteSubtitle($siteMeta ?? null));
+                $pillBg = $isDarkMap ? '#1e293b' : '#ffffff';
+                $pillDownBg = $isDarkMap ? '#450a0a' : '#fef2f2';
+                $pillTxt = $isDarkMap ? '#f1f5f9' : '#1e293b';
+                $pillDownTxt = $isDarkMap ? '#fca5a5' : '#dc2626';
+                $portBg = $isDarkMap ? '#0f172a' : '#ffffff';
+                $portStroke = $isDarkMap ? '#475569' : '#cbd5e1';
+                $portTxt = $isDarkMap ? '#cbd5e1' : '#334155';
+                $cardBg = $isDarkMap ? '#1e293b' : '#ffffff';
+                $cardDefaultStroke = $isDarkMap ? '#334155' : '#cbd5e1';
+                $cardTitleTxt = $isDarkMap ? '#f1f5f9' : '#0f172a';
+                $cardDownTxt = $isDarkMap ? '#f87171' : '#b91c1c';
+                $cardBadgeTxt = $isDarkMap ? '#94a3b8' : '#64748b';
+            @endphp
+            <div class="oh-sub" style="overflow:auto;max-height:540px;margin-bottom:12px;text-align:center;border-radius:10px;padding:12px;{{ $isDarkMap ? 'background:#0b1220' : '' }}">
                 <svg id="ohLldpSvg" viewBox="0 0 {{ $lgW }} {{ $lgH }}" style="width:100%;max-width:{{ $lgW }}px;height:auto;transition:transform .12s;transform-origin:top center">
-                    {{-- Architectural Blueprint Background (Header Banner, Numbered Tier Swimlanes & Utilization Legend) --}}
-                    {!! \LibreNMS\Plugins\OpsHub\Services\CustomMapBlueprintKit::renderBackgroundInnerSvg((string) ($site['location_name'] ?? 'Site'), $lldpGraph) !!}
+                    {{-- Architectural Blueprint Background (Header Banner, Nautobot Subtitle, Numbered Tier Swimlanes & Utilization Legend) --}}
+                    {!! \LibreNMS\Plugins\OpsHub\Services\CustomMapBlueprintKit::renderBackgroundInnerSvg((string) ($site['location_name'] ?? 'Site'), $lldpGraph, $svgSubtitle, $isDarkMap ? 'dark' : 'light') !!}
 
                     {{-- Aggregated LLDP/CDP Links (Smooth Cubic Bezier & Arched Peer Paths + Near-Device Port Tags) --}}
                     @foreach($lgEdges as $e)
@@ -380,7 +396,7 @@
                             $lx = (int) ($e['label_x'] ?? $e['mx']);
                             $ly = (int) ($e['label_y'] ?? $e['my']);
                             $spdLine = trim((string) ($e['label'] ?? ''));
-                            $lblW = max(54, min(132, mb_strlen($spdLine) * 6.6 + 18));
+                            $lblW = max(54, min(138, mb_strlen($spdLine) * 6.6 + 18));
                             $srcPort = trim((string) ($e['source_port_label'] ?? ''));
                             $dstPort = trim((string) ($e['target_port_label'] ?? ''));
                             $srcPos = is_array($e['source_port_pos'] ?? null) ? $e['source_port_pos'] : null;
@@ -395,23 +411,23 @@
                                       stroke="{{ $eCol }}" stroke-width="{{ $e['link_count'] > 1 ? 3.5 : 2.2 }}" {!! $dash !!} />
                             @endif
                             @if($spdLine !== '')
-                                <rect x="{{ $lx - (int) ($lblW / 2) }}" y="{{ $ly - 10 }}" width="{{ $lblW }}" height="20" rx="10" fill="{{ $isDownEdge ? '#fef2f2' : '#ffffff' }}" stroke="{{ $eCol }}" stroke-width="{{ $isDownEdge ? '1.5' : '1.2' }}" />
-                                <text x="{{ $lx }}" y="{{ $ly + 3.5 }}" text-anchor="middle" fill="{{ $isDownEdge ? '#dc2626' : '#1e293b' }}" font-size="9.5" font-weight="{{ $isDownEdge ? '700' : '600' }}">{{ $spdLine }}</text>
+                                <rect x="{{ $lx - (int) ($lblW / 2) }}" y="{{ $ly - 10 }}" width="{{ $lblW }}" height="20" rx="10" fill="{{ $isDownEdge ? $pillDownBg : $pillBg }}" stroke="{{ $eCol }}" stroke-width="{{ $isDownEdge ? '1.5' : '1.2' }}" />
+                                <text x="{{ $lx }}" y="{{ $ly + 3.5 }}" text-anchor="middle" fill="{{ $isDownEdge ? $pillDownTxt : $pillTxt }}" font-size="9.5" font-weight="{{ $isDownEdge ? '700' : '600' }}">{{ $spdLine }}</text>
                             @endif
                             @if($srcPort !== '' && $srcPos !== null)
                                 @php $spW = max(34, min(92, mb_strlen($srcPort) * 5.6 + 10)); @endphp
-                                <rect x="{{ (int) $srcPos['x'] - (int) ($spW / 2) }}" y="{{ (int) $srcPos['y'] - 8 }}" width="{{ $spW }}" height="16" rx="4" fill="#ffffff" stroke="#cbd5e1" stroke-width="1" />
-                                <text x="{{ (int) $srcPos['x'] }}" y="{{ (int) $srcPos['y'] + 3 }}" text-anchor="middle" fill="#334155" font-size="8.5" font-weight="700">{{ $srcPort }}</text>
+                                <rect x="{{ (int) $srcPos['x'] - (int) ($spW / 2) }}" y="{{ (int) $srcPos['y'] - 8 }}" width="{{ $spW }}" height="16" rx="4" fill="{{ $portBg }}" stroke="{{ $portStroke }}" stroke-width="1" />
+                                <text x="{{ (int) $srcPos['x'] }}" y="{{ (int) $srcPos['y'] + 3 }}" text-anchor="middle" fill="{{ $portTxt }}" font-size="8.5" font-weight="700">{{ $srcPort }}</text>
                             @endif
                             @if($dstPort !== '' && $dstPos !== null)
                                 @php $dpW = max(34, min(92, mb_strlen($dstPort) * 5.6 + 10)); @endphp
-                                <rect x="{{ (int) $dstPos['x'] - (int) ($dpW / 2) }}" y="{{ (int) $dstPos['y'] - 8 }}" width="{{ $dpW }}" height="16" rx="4" fill="#ffffff" stroke="#cbd5e1" stroke-width="1" />
-                                <text x="{{ (int) $dstPos['x'] }}" y="{{ (int) $dstPos['y'] + 3 }}" text-anchor="middle" fill="#334155" font-size="8.5" font-weight="700">{{ $dstPort }}</text>
+                                <rect x="{{ (int) $dstPos['x'] - (int) ($dpW / 2) }}" y="{{ (int) $dstPos['y'] - 8 }}" width="{{ $dpW }}" height="16" rx="4" fill="{{ $portBg }}" stroke="{{ $portStroke }}" stroke-width="1" />
+                                <text x="{{ (int) $dstPos['x'] }}" y="{{ (int) $dstPos['y'] + 3 }}" text-anchor="middle" fill="{{ $portTxt }}" font-size="8.5" font-weight="700">{{ $dstPort }}</text>
                             @endif
                         </g>
                     @endforeach
 
-                    {{-- Device Nodes with Standardized Neutral Enterprise Rack Icons --}}
+                    {{-- Device Nodes with Modern Circular Medallion Icons (Light & Dark Theme Aware) --}}
                     @foreach($lgNodes as $n)
                         @php
                             $role = (string) ($n['role'] ?? 'access');
@@ -424,20 +440,20 @@
                                 'external' => '#64748b',
                                 default => '#16a34a',
                             };
-                            $strokeCol = $n['status'] === 'critical' ? '#dc2626' : ($n['status'] === 'degraded' ? '#f59e0b' : '#cbd5e1');
+                            $strokeCol = $n['status'] === 'critical' ? '#dc2626' : ($n['status'] === 'degraded' ? '#f59e0b' : $cardDefaultStroke);
                         @endphp
                         <g style="cursor:{{ !empty($n['device_id']) ? 'pointer' : 'default' }}"
                            @if(!empty($n['device_id'])) onclick="window.openOpsHubDeviceActions({{ (int) $n['device_id'] }})" @endif>
                             <title>{{ $n['hostname'] }} ({{ $rs['badge'] }}){{ $n['external'] ? ' · Upstream / External' : '' }}</title>
                             <rect x="{{ $n['x'] }}" y="{{ $n['y'] }}" width="{{ $n['w'] }}" height="{{ $n['h'] }}" rx="10"
-                                  fill="#ffffff" stroke="{{ $strokeCol }}" stroke-width="{{ $n['status'] === 'critical' ? 2.5 : 1.5 }}"
+                                  fill="{{ $cardBg }}" stroke="{{ $strokeCol }}" stroke-width="{{ $n['status'] === 'critical' ? 2.5 : 1.5 }}"
                                   @if(!empty($n['external'])) stroke-dasharray="5,3" @endif />
                             <svg x="{{ (int) $n['x'] + 8 }}" y="{{ (int) $n['cy'] - 19 }}" width="38" height="38" viewBox="0 0 64 64">
                                 {!! \LibreNMS\Plugins\OpsHub\Services\CustomMapBlueprintKit::iconInnerForRole($role) !!}
                             </svg>
-                            <circle cx="{{ $n['x'] + $n['w'] - 11 }}" cy="{{ $n['y'] + 11 }}" r="4" fill="{{ $stDot }}" stroke="#ffffff" stroke-width="1.2" />
-                            <text x="{{ $n['x'] + 54 }}" y="{{ $n['y'] + 24 }}" text-anchor="start" fill="{{ $n['status'] === 'critical' ? '#b91c1c' : '#0f172a' }}" font-size="11.5" font-weight="700">{{ $n['label'] }}</text>
-                            <text x="{{ $n['x'] + 54 }}" y="{{ $n['y'] + 40 }}" text-anchor="start" fill="#64748b" font-size="9.5" font-weight="600">{{ $rs['badge'] }}</text>
+                            <circle cx="{{ $n['x'] + $n['w'] - 11 }}" cy="{{ $n['y'] + 11 }}" r="4" fill="{{ $stDot }}" stroke="{{ $cardBg }}" stroke-width="1.2" />
+                            <text x="{{ $n['x'] + 54 }}" y="{{ $n['y'] + 24 }}" text-anchor="start" fill="{{ $n['status'] === 'critical' ? $cardDownTxt : $cardTitleTxt }}" font-size="11.5" font-weight="700">{{ $n['label'] }}</text>
+                            <text x="{{ $n['x'] + 54 }}" y="{{ $n['y'] + 40 }}" text-anchor="start" fill="{{ $cardBadgeTxt }}" font-size="9.5" font-weight="600">{{ $rs['badge'] }}</text>
                         </g>
                     @endforeach
                 </svg>
@@ -816,6 +832,8 @@
         setTimeout(() => { try { w.focus(); w.print(); } catch (e) {} }, 250);
     }
 
+    const ohMapBgFill = @json(($mapTheme ?? 'light') === 'dark' ? '#0b1220' : '#ffffff');
+
     function ohExportSvgElement(svgEl, format, viewLabel) {
         const clone = svgEl.cloneNode(true);
         const vb = (svgEl.getAttribute('viewBox') || '0 0 1200 700').split(/\s+/).map(Number);
@@ -828,7 +846,7 @@
         const bg = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
         bg.setAttribute('width', '100%');
         bg.setAttribute('height', '100%');
-        bg.setAttribute('fill', '#ffffff');
+        bg.setAttribute('fill', ohMapBgFill);
         clone.insertBefore(bg, clone.firstChild);
         const svgStr = new XMLSerializer().serializeToString(clone);
 
@@ -847,7 +865,7 @@
             c.height = vh * scale;
             const ctx = c.getContext('2d');
             ctx.scale(scale, scale);
-            ctx.fillStyle = '#ffffff';
+            ctx.fillStyle = ohMapBgFill;
             ctx.fillRect(0, 0, vw, vh);
             ctx.drawImage(img, 0, 0, vw, vh);
             URL.revokeObjectURL(url);
@@ -862,18 +880,19 @@
         const tmp = document.createElement('canvas');
         tmp.width = w; tmp.height = h;
         const tctx = tmp.getContext('2d', { willReadFrequently: true });
-        tctx.fillStyle = '#ffffff';
+        tctx.fillStyle = ohMapBgFill;
         tctx.fillRect(0, 0, w, h);
         tctx.drawImage(srcCanvas, 0, 0);
         let minX = w, minY = h, maxX = -1, maxY = -1;
         try {
             const data = tctx.getImageData(0, 0, w, h).data;
+            const bgR = data[0], bgG = data[1], bgB = data[2];
             const step = Math.max(1, Math.floor(Math.min(w, h) / 700));
             for (let y = 0; y < h; y += step) {
                 const row = y * w * 4;
                 for (let x = 0; x < w; x += step) {
                     const i = row + x * 4;
-                    if (data[i] < 250 || data[i + 1] < 250 || data[i + 2] < 250) {
+                    if (Math.abs(data[i] - bgR) > 6 || Math.abs(data[i + 1] - bgG) > 6 || Math.abs(data[i + 2] - bgB) > 6) {
                         if (x < minX) minX = x;
                         if (y < minY) minY = y;
                         if (x > maxX) maxX = x;
@@ -891,7 +910,7 @@
         out.width = sw + pad * 2;
         out.height = sh + pad * 2;
         const octx = out.getContext('2d');
-        octx.fillStyle = '#ffffff';
+        octx.fillStyle = ohMapBgFill;
         octx.fillRect(0, 0, out.width, out.height);
         octx.drawImage(tmp, sx, sy, sw, sh, pad, pad, sw, sh);
         return out;

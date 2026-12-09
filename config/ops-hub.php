@@ -41,6 +41,11 @@ return [
     'schedule_interval_minutes' => (int) env('OPS_HUB_SCHEDULE_INTERVAL', 5),
     'auto_sync_custom_maps' => (bool) env('OPS_HUB_AUTO_SYNC_CUSTOM_MAPS', false),
 
+    // Custom Map blueprint defaults (theme: light|dark, lacp_mode: physical|logical, template: auto|ot-purdue)
+    'custom_map_theme' => (string) env('OPS_HUB_MAP_THEME', 'light'),
+    'custom_map_lacp_mode' => (string) env('OPS_HUB_MAP_LACP_MODE', 'physical'),
+    'custom_map_template' => (string) env('OPS_HUB_MAP_TEMPLATE', 'auto'),
+
     // Optional external endpoints monitored on the Integration Health Dashboard
     'mcp_gateway_url' => (string) env('OPS_HUB_MCP_GATEWAY_URL', ''),
     'local_llm_url' => (string) env('OPS_HUB_LOCAL_LLM_URL', ''),

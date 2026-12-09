@@ -208,36 +208,108 @@ SVG,
     }
 
     /**
+     * Format a crisp site subtitle from Nautobot / derived site metadata
+     * (e.g. "EMEA · Romania · Manufacturing · IT/OT").
+     *
+     * @param array<string, mixed>|null $siteMeta
+     */
+    public static function formatSiteSubtitle(?array $siteMeta): string
+    {
+        if (! is_array($siteMeta) || $siteMeta === []) {
+            return 'LibreNMS Ops Hub · Auto-Synced LLDP/CDP Topology';
+        }
+
+        $region = trim((string) ($siteMeta['region'] ?? ''));
+        $country = trim((string) ($siteMeta['country'] ?? ''));
+        $siteType = trim((string) ($siteMeta['site_type'] ?? ''));
+        $zone = trim((string) ($siteMeta['network_zone'] ?? ''));
+
+        $parts = [];
+        if ($region !== '' && strcasecmp($region, 'Unassigned') !== 0) {
+            $parts[] = $region;
+        }
+        if ($country !== '' && strcasecmp($country, 'Unassigned') !== 0) {
+            $parts[] = $country;
+        }
+        if ($siteType !== '' && strcasecmp($siteType, 'Site') !== 0) {
+            $parts[] = $siteType;
+        }
+        if ($zone !== '' && ! in_array($zone, $parts, true)) {
+            $parts[] = $zone.' Infrastructure';
+        }
+
+        return $parts !== []
+            ? implode(' · ', $parts)
+            : 'LibreNMS Ops Hub · Auto-Synced LLDP/CDP Topology';
+    }
+
+    /**
      * Render inner SVG elements of the architectural swimlane blueprint (for direct embedding in `<svg>`).
+     * Supports both `light` (engineering/documentation) and `dark` (dedicated NOC wallboards) themes.
      *
      * @param array<string, mixed> $graph
      */
-    public static function renderBackgroundInnerSvg(string $siteName, array $graph, string $subtitle = ''): string
-    {
+    public static function renderBackgroundInnerSvg(
+        string $siteName,
+        array $graph,
+        string $subtitle = '',
+        string $theme = 'light',
+    ): string {
+        $isDark = strtolower(trim($theme)) === 'dark';
         $w = max(900, (int) ($graph['width'] ?? 1280));
         $h = max(600, (int) ($graph['height'] ?? 760));
         $swimlanes = is_array($graph['swimlanes'] ?? null) ? $graph['swimlanes'] : [];
 
-        $titleText = strtoupper(mb_substr(trim($siteName) !== '' ? trim($siteName) : 'SITE', 0, 48)).' / SITE NETWORK';
+        $headerSuffix = trim((string) ($graph['header_suffix'] ?? 'SITE NETWORK'));
+        $headerRight = (string) ($graph['header_right'] ?? 'LOGICAL TOPOLOGY');
+        $titleBase = strtoupper(mb_substr(trim($siteName) !== '' ? trim($siteName) : 'SITE', 0, 48));
+        $titleText = ($headerSuffix !== '' && strcasecmp($headerSuffix, $titleBase) !== 0)
+            ? ($titleBase.' / '.strtoupper($headerSuffix))
+            : $titleBase;
         $subText = trim($subtitle) !== '' ? trim($subtitle) : 'LibreNMS Ops Hub · Auto-Synced LLDP/CDP Topology';
         $esc = static fn (string $s): string => htmlspecialchars($s, ENT_QUOTES | ENT_XML1, 'UTF-8');
 
+        $canvasBg = $isDark ? '#0b1220' : '#f8fafc';
+        $frameBg = $isDark ? '#0f172a' : '#ffffff';
+        $frameBdr = $isDark ? '#1e293b' : '#e2e8f0';
+        $headerBg = $isDark ? '#162a47' : '#13263d';
+        $dividerCol = $isDark ? '#1e293b' : '#e2e8f0';
+
+        // Map light pastel swimlane colors cleanly to high-contrast dark NOC equivalents
+        $darkLanePalette = [
+            '#f1f5f9' => ['#132033', '#273c57', '#cbd5e1'], // WAN & Security
+            '#eff6ff' => ['#12233d', '#1e3a5f', '#93c5fd'], // Core / Office IT LAN
+            '#ecfeff' => ['#0f2936', '#155e75', '#67e8f9'], // Distribution
+            '#f0fdf4' => ['#0f2920', '#166534', '#86efac'], // Access / Production
+            '#fff7ed' => ['#2b1d12', '#9a3412', '#fdba74'], // OT / Industrial / DMZ
+            '#fefce8' => ['#272210', '#854d0e', '#fde047'], // Wireless Access
+            '#faf5ff' => ['#201633', '#581c87', '#d8b4fe'], // Servers & Endpoints
+            '#f8fafc' => ['#141d2e', '#334155', '#94a3b8'], // Standalone
+        ];
+
         $out = [];
-        $out[] = sprintf('<rect x="0" y="0" width="%d" height="%d" fill="#f8fafc"/>', $w, $h);
-        $out[] = sprintf('<rect x="10" y="10" width="%d" height="%d" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.5"/>', $w - 20, $h - 20);
-        $out[] = sprintf('<path d="M 22 10 H %d Q %d 10 %d 22 V 74 H 10 V 22 Q 10 10 22 10 Z" fill="#13263d"/>', $w - 22, $w - 10, $w - 10);
+        $out[] = sprintf('<rect x="0" y="0" width="%d" height="%d" fill="%s"/>', $w, $h, $canvasBg);
+        $out[] = sprintf('<rect x="10" y="10" width="%d" height="%d" rx="12" fill="%s" stroke="%s" stroke-width="1.5"/>', $w - 20, $h - 20, $frameBg, $frameBdr);
+        $out[] = sprintf('<path d="M 22 10 H %d Q %d 10 %d 22 V 74 H 10 V 22 Q 10 10 22 10 Z" fill="%s"/>', $w - 22, $w - 10, $w - 10, $headerBg);
         $out[] = sprintf('<text x="32" y="40" fill="#ffffff" font-family="Arial,Helvetica,sans-serif" font-size="18" font-weight="700">%s</text>', $esc($titleText));
         $out[] = sprintf('<text x="32" y="60" fill="#94a3b8" font-family="Arial,Helvetica,sans-serif" font-size="11.5" font-weight="500">%s</text>', $esc($subText));
-        $out[] = sprintf('<text x="%d" y="48" text-anchor="end" fill="#cbd5e1" font-family="Arial,Helvetica,sans-serif" font-size="12" font-weight="700" letter-spacing="1">LOGICAL TOPOLOGY</text>', $w - 32);
+        $out[] = sprintf('<text x="%d" y="48" text-anchor="end" fill="#cbd5e1" font-family="Arial,Helvetica,sans-serif" font-size="12" font-weight="700" letter-spacing="1">%s</text>', $w - 32, $esc($headerRight));
 
         foreach ($swimlanes as $lane) {
             $lx = (int) ($lane['x'] ?? 28);
             $ly = (int) ($lane['y'] ?? 90);
-            $lw = max(200, (int) ($lane['w'] ?? ($w - 56)));
+            $lw = max(180, (int) ($lane['w'] ?? ($w - 56)));
             $lh = max(90, (int) ($lane['h'] ?? 120));
-            $fill = (string) ($lane['fill'] ?? '#f1f5f9');
-            $stroke = (string) ($lane['stroke'] ?? '#cbd5e1');
-            $labelCol = (string) ($lane['label_color'] ?? '#475569');
+            $rawFill = strtolower((string) ($lane['fill'] ?? '#f1f5f9'));
+            if ($isDark && isset($darkLanePalette[$rawFill])) {
+                [$fill, $stroke, $labelCol] = $darkLanePalette[$rawFill];
+            } elseif ($isDark) {
+                [$fill, $stroke, $labelCol] = ['#132033', '#273c57', '#cbd5e1'];
+            } else {
+                $fill = (string) ($lane['fill'] ?? '#f1f5f9');
+                $stroke = (string) ($lane['stroke'] ?? '#cbd5e1');
+                $labelCol = (string) ($lane['label_color'] ?? '#475569');
+            }
             $label = (string) ($lane['label'] ?? 'NETWORK TIER');
 
             $out[] = sprintf(
@@ -259,15 +331,18 @@ SVG,
         }
 
         $legY = $h - 32;
-        $out[] = sprintf('<line x1="28" y1="%d" x2="%d" y2="%d" stroke="#e2e8f0" stroke-width="1"/>', $h - 52, $w - 28, $h - 52);
+        $out[] = sprintf('<line x1="28" y1="%d" x2="%d" y2="%d" stroke="%s" stroke-width="1"/>', $h - 52, $w - 28, $h - 52, $dividerCol);
+        $legTxt = $isDark ? '#cbd5e1' : '#475569';
+        $downTxt = $isDark ? '#f87171' : '#b91c1c';
+        $unkTxt = $isDark ? '#94a3b8' : '#64748b';
         $legendItems = [
-            ['#16a34a', '0–49% Normal', '#475569'],
-            ['#eab308', '50–74%', '#475569'],
-            ['#f97316', '75–89%', '#475569'],
-            ['#e11d48', '90–99%', '#475569'],
-            ['#9333ea', '100%+', '#475569'],
-            ['#dc2626', 'Link Down', '#b91c1c'],
-            ['#94a3b8', 'Unknown', '#64748b'],
+            ['#16a34a', '0–49% Normal', $legTxt],
+            ['#eab308', '50–74%', $legTxt],
+            ['#f97316', '75–89%', $legTxt],
+            ['#e11d48', '90–99%', $legTxt],
+            ['#9333ea', '100%+', $legTxt],
+            ['#dc2626', 'Link Down', $downTxt],
+            ['#94a3b8', 'Unknown', $unkTxt],
         ];
         $cursorX = 34;
         foreach ($legendItems as [$col, $lbl, $txtCol]) {
@@ -275,7 +350,7 @@ SVG,
             $out[] = sprintf('<text x="%d" y="%d" fill="%s" font-family="Arial,Helvetica,sans-serif" font-size="11" font-weight="600">%s</text>', $cursorX + 26, $legY + 2, $txtCol, $esc($lbl));
             $cursorX += 26 + (int) round(mb_strlen($lbl) * 6.6) + 20;
         }
-        $out[] = sprintf('<text x="%d" y="%d" text-anchor="end" fill="#94a3b8" font-family="Arial,Helvetica,sans-serif" font-size="10.5" font-weight="600">LIBRENMS OPS HUB</text>', $w - 32, $legY + 2);
+        $out[] = sprintf('<text x="%d" y="%d" text-anchor="end" fill="%s" font-family="Arial,Helvetica,sans-serif" font-size="10.5" font-weight="600">LIBRENMS OPS HUB</text>', $w - 32, $legY + 2, $isDark ? '#64748b' : '#94a3b8');
 
         return implode("\n", $out);
     }
@@ -286,8 +361,12 @@ SVG,
      *
      * @param array<string, mixed> $graph Output of SiteLldpTopologyService::layoutGraph()
      */
-    public static function renderBackgroundSvg(string $siteName, array $graph, string $subtitle = ''): string
-    {
+    public static function renderBackgroundSvg(
+        string $siteName,
+        array $graph,
+        string $subtitle = '',
+        string $theme = 'light',
+    ): string {
         $w = max(900, (int) ($graph['width'] ?? 1280));
         $h = max(600, (int) ($graph['height'] ?? 760));
 
@@ -297,7 +376,7 @@ SVG,
             $h,
             $w,
             $h,
-            "\n".self::renderBackgroundInnerSvg($siteName, $graph, $subtitle)."\n"
+            "\n".self::renderBackgroundInnerSvg($siteName, $graph, $subtitle, $theme)."\n"
         );
     }
 
@@ -361,8 +440,13 @@ SVG,
      *
      * @param array<string, mixed> $graph
      */
-    public static function syncLibreNmsBackground(CustomMap $map, string $siteName, array $graph, string $subtitle = ''): bool
-    {
+    public static function syncLibreNmsBackground(
+        CustomMap $map,
+        string $siteName,
+        array $graph,
+        string $subtitle = '',
+        string $theme = 'light',
+    ): bool {
         if (! class_exists(CustomMapBackground::class) || ! Schema::hasTable('custom_map_backgrounds')) {
             return false;
         }
@@ -376,7 +460,7 @@ SVG,
         }
 
         try {
-            $svg = self::renderBackgroundSvg($siteName, $graph, $subtitle);
+            $svg = self::renderBackgroundSvg($siteName, $graph, $subtitle, $theme);
             $newVer = md5($svg);
             $oldVer = (string) ($bgData['version'] ?? '');
 

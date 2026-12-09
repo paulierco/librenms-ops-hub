@@ -12,11 +12,13 @@ use Illuminate\View\View;
 use LibreNMS\Plugins\OpsHub\Services\AccessGuard;
 use LibreNMS\Plugins\OpsHub\Services\Adapters\PluginDiscovery;
 use LibreNMS\Plugins\OpsHub\Services\AiInvestigationBridgeService;
+use LibreNMS\Plugins\OpsHub\Services\CustomMapBlueprintKit;
 use LibreNMS\Plugins\OpsHub\Services\LanOperationsService;
 use LibreNMS\Plugins\OpsHub\Services\NautobotSiteMetadataService;
 use LibreNMS\Plugins\OpsHub\Services\PerformanceMonitorService;
 use LibreNMS\Plugins\OpsHub\Services\ProactiveLanHealthService;
 use LibreNMS\Plugins\OpsHub\Services\RedundancyResilienceService;
+use LibreNMS\Plugins\OpsHub\Services\SettingsStore;
 use LibreNMS\Plugins\OpsHub\Services\SiteAggregatorService;
 use LibreNMS\Plugins\OpsHub\Services\SiteLldpTopologyService;
 
@@ -82,14 +84,29 @@ final class SiteController extends Controller
         $scope = AccessGuard::scopeFor($user);
         $allowedLocs = $scope->locationIds;
         $allowedDeviceIds = $scope->deviceIds;
+        $settings = SettingsStore::all();
+        $mapTheme = in_array($request->query('theme'), ['light', 'dark'], true)
+            ? (string) $request->query('theme')
+            : ((($settings['custom_map_theme'] ?? 'light') === 'dark') ? 'dark' : 'light');
+        $mapLacpMode = in_array($request->query('lacp_mode'), ['physical', 'logical'], true)
+            ? (string) $request->query('lacp_mode')
+            : ((($settings['custom_map_lacp_mode'] ?? 'physical') === 'logical') ? 'logical' : 'physical');
+        $mapTemplate = in_array($request->query('template'), ['auto', 'ot-purdue'], true)
+            ? (string) $request->query('template')
+            : ((($settings['custom_map_template'] ?? 'auto') === 'ot-purdue') ? 'ot-purdue' : 'auto');
+
         $topoStart = microtime(true);
-        $lldpGraph = $lldpService->buildForSite($site['devices'] ?? [], $allowedDeviceIds);
+        $lldpGraph = $lldpService->buildForSite($site['devices'] ?? [], $allowedDeviceIds, [
+            'lacp_mode' => $mapLacpMode,
+            'template' => $mapTemplate,
+        ]);
         PerformanceMonitorService::record(
             'topology_load',
             (int) round((microtime(true) - $topoStart) * 1000),
             'site #'.$locationId
         );
         $siteMeta = $metadataService->metadataForSite((string) $site['location_name']);
+        $siteSubtitle = CustomMapBlueprintKit::formatSiteSubtitle($siteMeta);
 
         // Compare curated Logical Custom Map vs Live Discovered LLDP/CDP Topology (4.3 compliance drift check)
         $primaryMapId = ! empty($site['custom_maps'][0]['id']) ? (int) $site['custom_maps'][0]['id'] : 0;
@@ -115,6 +132,10 @@ final class SiteController extends Controller
             'canManageIncidents' => AccessGuard::can($user, AccessGuard::PERM_INCIDENTS_MANAGE),
             'site' => $site,
             'siteMeta' => $siteMeta,
+            'siteSubtitle' => $siteSubtitle,
+            'mapTheme' => $mapTheme,
+            'mapLacpMode' => $mapLacpMode,
+            'mapTemplate' => $mapTemplate,
             'lldpGraph' => $lldpGraph,
             'topologyDrift' => $topologyDrift,
             'siteLanHealth' => $siteLanHealth,
@@ -130,6 +151,7 @@ final class SiteController extends Controller
         int $locationId,
         SiteAggregatorService $sitesService,
         SiteLldpTopologyService $lldpService,
+        NautobotSiteMetadataService $metadataService,
     ): View {
         $user = $request->user();
         $site = $sitesService->getSiteOverview($locationId, $user, false);
@@ -137,8 +159,18 @@ final class SiteController extends Controller
             abort(404, 'Site not found or access denied.');
         }
 
+        $settings = SettingsStore::all();
+        $mapTheme = (($settings['custom_map_theme'] ?? 'light') === 'dark') ? 'dark' : 'light';
+        $mapLacpMode = (($settings['custom_map_lacp_mode'] ?? 'physical') === 'logical') ? 'logical' : 'physical';
+        $mapTemplate = (($settings['custom_map_template'] ?? 'auto') === 'ot-purdue') ? 'ot-purdue' : 'auto';
+
         $scope = AccessGuard::scopeFor($user);
-        $lldpGraph = $lldpService->buildForSite($site['devices'] ?? [], $scope->deviceIds);
+        $lldpGraph = $lldpService->buildForSite($site['devices'] ?? [], $scope->deviceIds, [
+            'lacp_mode' => $mapLacpMode,
+            'template' => $mapTemplate,
+        ]);
+        $siteMeta = $metadataService->metadataForSite((string) $site['location_name']);
+        $siteSubtitle = CustomMapBlueprintKit::formatSiteSubtitle($siteMeta);
         $customMaps = is_array($site['custom_maps'] ?? null) ? $site['custom_maps'] : [];
         $requestedMapId = (int) $request->query('map', 0);
         $selectedMap = $customMaps[0] ?? null;
@@ -153,6 +185,9 @@ final class SiteController extends Controller
 
         return view('ops-hub::sites.topology_fullscreen', [
             'site' => $site,
+            'siteMeta' => $siteMeta,
+            'siteSubtitle' => $siteSubtitle,
+            'mapTheme' => $mapTheme,
             'customMaps' => $customMaps,
             'selectedMap' => $selectedMap,
             'lldpGraph' => $lldpGraph,
@@ -165,6 +200,7 @@ final class SiteController extends Controller
         int $locationId,
         SiteAggregatorService $sitesService,
         SiteLldpTopologyService $lldpService,
+        NautobotSiteMetadataService $metadataService,
     ): RedirectResponse {
         if (! AccessGuard::can($request->user(), AccessGuard::PERM_TOPOLOGY_MANAGE)) {
             abort(403, 'Permission ops_hub.topology.manage required.');
@@ -175,12 +211,32 @@ final class SiteController extends Controller
             abort(404);
         }
 
+        $settings = SettingsStore::all();
+        $theme = in_array($request->input('theme'), ['light', 'dark'], true)
+            ? (string) $request->input('theme')
+            : ((($settings['custom_map_theme'] ?? 'light') === 'dark') ? 'dark' : 'light');
+        $lacpMode = in_array($request->input('lacp_mode'), ['physical', 'logical'], true)
+            ? (string) $request->input('lacp_mode')
+            : ((($settings['custom_map_lacp_mode'] ?? 'physical') === 'logical') ? 'logical' : 'physical');
+        $template = in_array($request->input('template'), ['auto', 'ot-purdue'], true)
+            ? (string) $request->input('template')
+            : ((($settings['custom_map_template'] ?? 'auto') === 'ot-purdue') ? 'ot-purdue' : 'auto');
+        $siteMeta = $metadataService->metadataForSite((string) $site['location_name']);
+
         $resetLayout = $request->boolean('reset_layout', false);
         $res = $lldpService->syncLibreNmsCustomMap(
             $locationId,
             (string) $site['location_name'],
             $site['devices'] ?? [],
-            ! $resetLayout
+            ! $resetLayout,
+            0,
+            7,
+            [
+                'theme' => $theme,
+                'lacp_mode' => $lacpMode,
+                'template' => $template,
+                'site_meta' => $siteMeta,
+            ]
         );
         if ($res['map_id'] === null) {
             return redirect()->route('ops_hub.sites.show', ['locationId' => $locationId])

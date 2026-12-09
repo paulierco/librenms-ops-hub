@@ -61,6 +61,12 @@ final class SettingsController extends Controller
             'schedule_enabled' => $request->boolean('schedule_enabled', true),
             'schedule_interval_minutes' => $intervalMin,
             'auto_sync_custom_maps' => $request->boolean('auto_sync_custom_maps', false),
+            'custom_map_theme' => in_array($request->input('custom_map_theme'), ['light', 'dark'], true)
+                ? (string) $request->input('custom_map_theme') : 'light',
+            'custom_map_lacp_mode' => in_array($request->input('custom_map_lacp_mode'), ['physical', 'logical'], true)
+                ? (string) $request->input('custom_map_lacp_mode') : 'physical',
+            'custom_map_template' => in_array($request->input('custom_map_template'), ['auto', 'ot-purdue'], true)
+                ? (string) $request->input('custom_map_template') : 'auto',
             'mcp_gateway_url' => trim((string) $request->input('mcp_gateway_url', '')),
             'local_llm_url' => trim((string) $request->input('local_llm_url', '')),
             'oxidized_url' => trim((string) $request->input('oxidized_url', '')),
