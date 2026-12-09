@@ -87,14 +87,10 @@
         @endforeach
     </div>
 
-    {{-- Tucked-away Technical Details (Exports & Heartbeats) --}}
+    {{-- Tucked-away Technical Details (Background Jobs) --}}
     <details style="margin-top:14px;padding-top:10px;border-top:1px solid var(--oh-border)">
-        <summary class="oh-muted" style="cursor:pointer;font-size:12px;font-weight:600">API Exports &amp; Background Job Status</summary>
-        <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
-            <a href="{{ route('ops_hub.api.health') }}" target="_blank" class="btn btn-default btn-xs"><i class="fa fa-code"></i> Health JSON</a>
-            <a href="{{ route('ops_hub.api.metrics') }}" target="_blank" class="btn btn-default btn-xs"><i class="fa fa-line-chart"></i> Prometheus Metrics</a>
-            <span class="oh-muted" style="font-size:11.5px;align-self:center">Storage: <strong>{{ $storageDriver }}</strong></span>
-        </div>
+        <summary class="oh-muted" style="cursor:pointer;font-size:12px;font-weight:600">Background Job Status</summary>
+        <div class="oh-muted" style="margin-top:8px;margin-bottom:8px;font-size:11.5px">Storage: <strong>{{ $storageDriver }}</strong></div>
         @if(!empty($health['jobs']))
             <table class="table table-condensed" style="margin:0;font-size:12px">
                 <thead><tr class="oh-muted"><th>Job</th><th>Status</th><th>Last Run (UTC)</th><th>Message</th></tr></thead>

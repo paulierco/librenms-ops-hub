@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.17.3 (2026-12-09)
+
+- **Integration Health UI Cleanup (`resources/views/health/index.blade.php`):**
+  - Removed the **Health JSON** and **Prometheus Metrics** browser links from the Integration Health details drawer (which pointed to Sanctum token-authenticated API endpoints and returned `Unauthenticated` when opened directly in a browser), simplifying the drawer to **Background Job Status**.
+
 ## v0.17.2 (2026-12-09)
 
 - **Port Numbers Directly on Custom Maps & Site 360° Topology Diagrams (`SiteLldpTopologyService`, `sites/show.blade.php`):**
