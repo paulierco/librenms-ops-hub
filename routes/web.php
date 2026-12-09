@@ -32,6 +32,9 @@ Route::middleware(['web', 'auth'])->prefix('/plugin/ops-hub')->name('ops_hub.')-
     Route::get('/sites/{locationId}', [SiteController::class, 'show'])
         ->whereNumber('locationId')
         ->name('sites.show');
+    Route::get('/sites/{locationId}/topology/fullscreen', [SiteController::class, 'fullscreenTopology'])
+        ->whereNumber('locationId')
+        ->name('sites.topology.fullscreen');
     Route::post('/sites/{locationId}/custom-map', [SiteController::class, 'linkCustomMap'])
         ->whereNumber('locationId')
         ->name('sites.custom_map.link');

@@ -230,7 +230,7 @@
                     </form>
                 @endif
                 <a href="{{ $customMaps[0]['edit_url'] }}" target="_blank" class="btn btn-xs btn-default" id="ohEditCustomMapBtn"><i class="fa fa-pencil"></i> Edit</a>
-                <a href="{{ $customMaps[0]['view_url'] }}" target="_blank" class="btn btn-xs btn-primary" id="ohViewCustomMapBtn"><i class="fa fa-external-link"></i> Fullscreen</a>
+                <a href="{{ route('ops_hub.sites.topology.fullscreen', ['locationId' => $site['location_id'], 'map' => $customMaps[0]['id']]) }}" target="_blank" class="btn btn-xs btn-primary" id="ohViewCustomMapBtn"><i class="fa fa-expand"></i> Fullscreen</a>
             @else
                 <a href="/maps/custom" target="_blank" class="btn btn-xs btn-default"><i class="fa fa-map-o"></i> Open Custom Maps &nearr;</a>
             @endif
@@ -246,6 +246,7 @@
                         <button type="button" class="btn btn-xs {{ $idx === 0 ? 'btn-info' : 'btn-default' }} oh-cm-switch"
                                 data-embed="{{ $cm['embed_url'] ?? ($cm['view_url'].'?bare=yes') }}"
                                 data-view="{{ $cm['view_url'] }}"
+                                data-fullscreen="{{ route('ops_hub.sites.topology.fullscreen', ['locationId' => $site['location_id'], 'map' => $cm['id']]) }}"
                                 data-edit="{{ $cm['edit_url'] }}">
                             {{ $cm['name'] }} <span style="opacity:.7">({{ $cm['source'] }})</span>
                         </button>
@@ -836,33 +837,63 @@
         }
 
         const scale = 2;
-        const hdrH = 48;
         const blob = new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' });
         const url = URL.createObjectURL(blob);
         const img = new Image();
         img.onload = function() {
             const c = document.createElement('canvas');
             c.width = vw * scale;
-            c.height = (vh + hdrH) * scale;
+            c.height = vh * scale;
             const ctx = c.getContext('2d');
             ctx.scale(scale, scale);
             ctx.fillStyle = '#ffffff';
-            ctx.fillRect(0, 0, vw, vh + hdrH);
-            ctx.fillStyle = '#0f172a';
-            ctx.font = '700 16px system-ui, -apple-system, Arial, sans-serif';
-            ctx.fillText(ohExportSiteName + ' — Network Topology', 20, 29);
-            ctx.fillStyle = '#64748b';
-            ctx.font = '500 11px system-ui, -apple-system, Arial, sans-serif';
-            ctx.textAlign = 'right';
-            ctx.fillText(viewLabel + ' · ' + new Date().toISOString().replace('T', ' ').slice(0, 19) + ' UTC', vw - 20, 29);
-            ctx.strokeStyle = '#e2e8f0';
-            ctx.beginPath(); ctx.moveTo(16, hdrH - 4); ctx.lineTo(vw - 16, hdrH - 4); ctx.stroke();
-            ctx.drawImage(img, 0, hdrH, vw, vh);
+            ctx.fillRect(0, 0, vw, vh);
+            ctx.drawImage(img, 0, 0, vw, vh);
             URL.revokeObjectURL(url);
             ohTriggerDownload(c.toDataURL('image/png'), ohExportSlug + '-topology.png');
         };
         img.onerror = function() { URL.revokeObjectURL(url); };
         img.src = url;
+    }
+
+    function ohCropCanvasWhitespace(srcCanvas, pad) {
+        const w = srcCanvas.width, h = srcCanvas.height;
+        const tmp = document.createElement('canvas');
+        tmp.width = w; tmp.height = h;
+        const tctx = tmp.getContext('2d', { willReadFrequently: true });
+        tctx.fillStyle = '#ffffff';
+        tctx.fillRect(0, 0, w, h);
+        tctx.drawImage(srcCanvas, 0, 0);
+        let minX = w, minY = h, maxX = -1, maxY = -1;
+        try {
+            const data = tctx.getImageData(0, 0, w, h).data;
+            const step = Math.max(1, Math.floor(Math.min(w, h) / 700));
+            for (let y = 0; y < h; y += step) {
+                const row = y * w * 4;
+                for (let x = 0; x < w; x += step) {
+                    const i = row + x * 4;
+                    if (data[i] < 250 || data[i + 1] < 250 || data[i + 2] < 250) {
+                        if (x < minX) minX = x;
+                        if (y < minY) minY = y;
+                        if (x > maxX) maxX = x;
+                        if (y > maxY) maxY = y;
+                    }
+                }
+            }
+        } catch (e) {
+            return tmp;
+        }
+        if (maxX <= minX || maxY <= minY) return tmp;
+        const sx = Math.max(0, minX - 8), sy = Math.max(0, minY - 8);
+        const sw = Math.min(w - sx, (maxX - minX) + 16), sh = Math.min(h - sy, (maxY - minY) + 16);
+        const out = document.createElement('canvas');
+        out.width = sw + pad * 2;
+        out.height = sh + pad * 2;
+        const octx = out.getContext('2d');
+        octx.fillStyle = '#ffffff';
+        octx.fillRect(0, 0, out.width, out.height);
+        octx.drawImage(tmp, sx, sy, sw, sh, pad, pad, sw, sh);
+        return out;
     }
 
     window.ohExportTopology = function(format) {
@@ -872,24 +903,7 @@
                 try {
                     const srcCanvas = frame.contentDocument && frame.contentDocument.querySelector('canvas');
                     if (srcCanvas && srcCanvas.width > 0 && srcCanvas.height > 0) {
-                        const pad = 16;
-                        const hdrH = 46;
-                        const out = document.createElement('canvas');
-                        out.width = srcCanvas.width + pad * 2;
-                        out.height = srcCanvas.height + hdrH + pad * 2;
-                        const ctx = out.getContext('2d');
-                        ctx.fillStyle = '#ffffff';
-                        ctx.fillRect(0, 0, out.width, out.height);
-                        ctx.fillStyle = '#0f172a';
-                        ctx.font = '700 16px system-ui, -apple-system, Arial, sans-serif';
-                        ctx.fillText(ohExportSiteName + ' — Custom Map Topology', pad, 30);
-                        ctx.fillStyle = '#64748b';
-                        ctx.font = '500 11px system-ui, -apple-system, Arial, sans-serif';
-                        ctx.textAlign = 'right';
-                        ctx.fillText(new Date().toISOString().replace('T', ' ').slice(0, 19) + ' UTC', out.width - pad, 30);
-                        ctx.strokeStyle = '#e2e8f0';
-                        ctx.beginPath(); ctx.moveTo(pad, hdrH - 2); ctx.lineTo(out.width - pad, hdrH - 2); ctx.stroke();
-                        ctx.drawImage(srcCanvas, pad, hdrH + pad);
+                        const out = ohCropCanvasWhitespace(srcCanvas, 18);
                         const dataUrl = out.toDataURL('image/png');
                         if (format === 'pdf') {
                             ohOpenPdfPrintPopup('<img src="' + dataUrl + '" alt="Network Topology">', 'LibreNMS Custom Map');
@@ -936,7 +950,7 @@
         const viewBtn = document.getElementById('ohViewCustomMapBtn');
         if (frame) frame.src = this.dataset.embed || (this.dataset.view + '?bare=yes');
         if (editBtn) editBtn.href = this.dataset.edit;
-        if (viewBtn) viewBtn.href = this.dataset.view;
+        if (viewBtn) viewBtn.href = this.dataset.fullscreen || this.dataset.view;
     }));
 
     // Async Domain Tabs with Rich Structured Renderers (zero raw JSON dumps!)

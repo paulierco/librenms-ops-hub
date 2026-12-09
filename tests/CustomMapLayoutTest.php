@@ -335,4 +335,64 @@ final class CustomMapLayoutTest extends TestCase
         $this->assertStringContainsString('03 OT / INDUSTRIAL NETWORK', $bgSvg);
         $this->assertStringContainsString('0–49% Normal', $bgSvg);
     }
+
+    public function testParallelLacpMembersShowIndependentDownStatusAndFilterUnmonitoredLeafEndpoints(): void
+    {
+        $devices = [
+            1 => ['device_id' => 1, 'hostname' => 'fw-01', 'sysName' => 'fortigate1', 'status' => 1, 'type' => 'firewall', 'os' => 'fortigate'],
+            2 => ['device_id' => 2, 'hostname' => 'sw-access-01', 'sysName' => 'sw-access-01', 'status' => 1, 'type' => 'network', 'os' => 'aos6'],
+        ];
+        // Add 8 standalone unlinked devices to verify compact wrapped standalone row spacing
+        for ($i = 10; $i <= 17; $i++) {
+            $devices[$i] = ['device_id' => $i, 'hostname' => 'srv-'.$i, 'sysName' => 'srv-'.$i, 'status' => 1, 'type' => 'server', 'os' => 'linux'];
+        }
+
+        $links = [
+            // 2-member LACP where member 1 is UP and member 2 is DOWN (must render 2 separate cables with distinct status & port_id!)
+            ['local_device_id' => 1, 'local_port_id' => 101, 'remote_device_id' => 2, 'remote_hostname' => 'sw-access-01', 'local_ifName' => 'port1', 'remote_port' => '1/1/49', 'ifSpeed' => 1e9, 'util_pct' => 12, 'ifOperStatus' => 'up'],
+            ['local_device_id' => 1, 'local_port_id' => 102, 'remote_device_id' => 2, 'remote_hostname' => 'sw-access-01', 'local_ifName' => 'port2', 'remote_port' => '1/1/50', 'ifSpeed' => 1e9, 'util_pct' => 0, 'ifOperStatus' => 'down'],
+        ];
+        // Add 12 noisy unmonitored leaf endpoints (Pod1..Pod12) connected to sw-access-01
+        for ($p = 1; $p <= 12; $p++) {
+            $links[] = [
+                'local_device_id' => 2,
+                'local_port_id' => 200 + $p,
+                'remote_device_id' => 0,
+                'remote_hostname' => 'Pod'.$p,
+                'remote_port' => 'eth0',
+                'remote_platform' => 'VoIP Phone',
+                'local_ifName' => '1/1/'.$p,
+                'ifSpeed' => 100e6,
+                'ifOperStatus' => 'up',
+            ];
+        }
+
+        $graph = SiteLldpTopologyService::layoutGraph($devices, $links);
+
+        // Noisy unmonitored Pod1..Pod12 leaf endpoints must NOT flood diagram nodes (still preserved in adjacencies!)
+        $nodeLabels = array_column($graph['nodes'], 'label');
+        $this->assertNotContains('Pod1', $nodeLabels);
+        $this->assertNotContains('Pod12', $nodeLabels);
+        $this->assertGreaterThanOrEqual(14, count($graph['adjacencies']));
+
+        // 2-member LACP renders as 2 independent physical edges with distinct port_id, parallel mx, and independent UP/DOWN status
+        $this->assertCount(2, $graph['edges']);
+        $statuses = array_column($graph['edges'], 'status');
+        sort($statuses);
+        $this->assertSame(['down', 'up'], $statuses);
+        $this->assertNotSame($graph['edges'][0]['mx'], $graph['edges'][1]['mx']);
+        $this->assertNotSame($graph['edges'][0]['source_port_pos']['x'], $graph['edges'][1]['source_port_pos']['x']);
+
+        // Wrapped standalone rows use compact vertical gap (nodeH + 92 = 146px instead of nodeH + 215 = 269px)
+        $standaloneYs = [];
+        foreach ($graph['nodes'] as $n) {
+            if (str_starts_with($n['label'], 'srv-')) {
+                $standaloneYs[] = $n['y'];
+            }
+        }
+        $uniqueYs = array_values(array_unique($standaloneYs));
+        sort($uniqueYs);
+        $this->assertCount(2, $uniqueYs);
+        $this->assertSame(146, $uniqueYs[1] - $uniqueYs[0]);
+    }
 }

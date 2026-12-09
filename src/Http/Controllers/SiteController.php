@@ -125,6 +125,41 @@ final class SiteController extends Controller
         ]);
     }
 
+    public function fullscreenTopology(
+        Request $request,
+        int $locationId,
+        SiteAggregatorService $sitesService,
+        SiteLldpTopologyService $lldpService,
+    ): View {
+        $user = $request->user();
+        $site = $sitesService->getSiteOverview($locationId, $user, false);
+        if ($site === null) {
+            abort(404, 'Site not found or access denied.');
+        }
+
+        $scope = AccessGuard::scopeFor($user);
+        $lldpGraph = $lldpService->buildForSite($site['devices'] ?? [], $scope->deviceIds);
+        $customMaps = is_array($site['custom_maps'] ?? null) ? $site['custom_maps'] : [];
+        $requestedMapId = (int) $request->query('map', 0);
+        $selectedMap = $customMaps[0] ?? null;
+        if ($requestedMapId > 0) {
+            foreach ($customMaps as $cm) {
+                if ((int) ($cm['id'] ?? 0) === $requestedMapId) {
+                    $selectedMap = $cm;
+                    break;
+                }
+            }
+        }
+
+        return view('ops-hub::sites.topology_fullscreen', [
+            'site' => $site,
+            'customMaps' => $customMaps,
+            'selectedMap' => $selectedMap,
+            'lldpGraph' => $lldpGraph,
+            'isAdmin' => AccessGuard::can($user, AccessGuard::PERM_TOPOLOGY_MANAGE),
+        ]);
+    }
+
     public function generateCustomMap(
         Request $request,
         int $locationId,

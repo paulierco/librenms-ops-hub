@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.18.1 (2026-12-09)
+
+- **Per-Member Parallel LACP Physical Cables (`SiteLldpTopologyService`):**
+  - Renders 2–4 member LACP/LAG bundles as **separate parallel physical cables** (each bound to its own real LibreNMS `port_id`) with clean parallel VIA tracks (`±28px` vertical, stacked U-bridges for peer links, staggered bus elbows for diagonal links) and independent near-device port labels — so a single failed fiber turns red immediately instead of hiding behind a healthy aggregate.
+- **Ops Hub Fullscreen Topology Viewer with PNG & PDF Export (`SiteController`, `routes/web.php`, `sites/topology_fullscreen.blade.php`):**
+  - Clicking **Fullscreen** now opens a dedicated full-viewport Ops Hub viewer with a slim top bar containing **PNG**, **PDF**, map switcher, **Re-Layout**, **Edit in LibreNMS**, and **Back to Site 360°**.
+  - **Auto-cropped PNG/PDF exports:** Automatically trims empty wide canvas side margins around the architectural blueprint and eliminates the redundant duplicate top title bar.
+- **Unmonitored Leaf Endpoint Filtering & Compact Standalone Swimlane:**
+  - Stops hoisting unmonitored LLDP leaf endpoints (IP phones, workstations, Pods) into Tier 0 `WAN & SECURITY` as fake WAN clouds and filters non-infrastructure unmonitored leaf endpoints out of the visual diagram (while keeping every neighbor in the searchable `Discovered LLDP/CDP Adjacencies` table).
+  - Tightens wrapped rows inside the `STANDALONE / UNLINKED` swimlane (`92px` vertical gap instead of `215px`).
+
 ## v0.18.0 (2026-12-09)
 
 - **Enterprise Custom Maps Blueprint Design Kit, Standardized Icons, Near-Device Port Labels & PNG/PDF Export (`CustomMapBlueprintKit`, `SiteLldpTopologyService`, `SyncCustomMapsCommand`, `sites/show.blade.php`):**

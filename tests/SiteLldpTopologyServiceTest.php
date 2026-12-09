@@ -29,7 +29,8 @@ final class SiteLldpTopologyServiceTest extends TestCase
         $graph = SiteLldpTopologyService::layoutGraph($devices, $links);
 
         self::assertCount(3, $graph['nodes']);
-        self::assertCount(2, $graph['edges']); // fw<->core aggregated to 1, core<->acc = 1
+        // 2x10G LACP expands into 2 independent physical edges (with reverse duplicate deduplicated!) + 1 core->acc edge = 3
+        self::assertCount(3, $graph['edges']);
 
         $byLabel = [];
         foreach ($graph['nodes'] as $n) {
@@ -39,8 +40,14 @@ final class SiteLldpTopologyServiceTest extends TestCase
         self::assertLessThan($byLabel['arad-core-01']['y'], $byLabel['arad-fw-01']['y']);
         self::assertLessThan($byLabel['arad-acc-01']['y'], $byLabel['arad-core-01']['y']);
 
-        $fwCoreEdge = $graph['edges'][0];
-        self::assertSame(2, $fwCoreEdge['link_count']);
-        self::assertStringContainsString('2x 10G', $fwCoreEdge['label']);
+        $fwCoreEdges = array_values(array_filter(
+            $graph['edges'],
+            static fn (array $e): bool => $e['source'] === 'd:1' && $e['target'] === 'd:2'
+        ));
+        self::assertCount(2, $fwCoreEdges);
+        self::assertSame(2, $fwCoreEdges[0]['lag_member_count']);
+        self::assertNotSame($fwCoreEdges[0]['port_id'], $fwCoreEdges[1]['port_id']);
+        self::assertNotSame($fwCoreEdges[0]['mx'], $fwCoreEdges[1]['mx']);
+        self::assertStringContainsString('10G', $fwCoreEdges[0]['label']);
     }
 }

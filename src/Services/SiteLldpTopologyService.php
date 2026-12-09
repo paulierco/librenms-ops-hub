@@ -242,10 +242,12 @@ final class SiteLldpTopologyService
                         'device_id' => null,
                         'label' => $dstLabel,
                         'hostname' => $dstHost,
+                        'remote_platform' => (string) ($l['remote_platform'] ?? ''),
                         'status' => 'external',
                         'alerts' => 0,
                         'type' => 'external',
                         'external' => true,
+                        'unmonitored' => true,
                         'degree' => 0,
                     ];
                 }
@@ -288,6 +290,7 @@ final class SiteLldpTopologyService
                     'link_count' => 0,
                     'seen_ports' => [],
                     'port_pairs' => [],
+                    'members' => [],
                     'max_util' => 0.0,
                     'total_speed_bps' => 0.0,
                     'errors' => 0,
@@ -305,9 +308,15 @@ final class SiteLldpTopologyService
                     if (($srcMatch && ($pDst === '' || $pp['dst'] === '')) || ($dstMatch && ($pSrc === '' || $pp['src'] === ''))) {
                         if ($pp['src'] === '' && $pSrc !== '') {
                             $edgeBuckets[$bucketKey]['port_pairs'][$ppIdx]['src'] = $pSrc;
+                            if (isset($edgeBuckets[$bucketKey]['members'][$ppIdx])) {
+                                $edgeBuckets[$bucketKey]['members'][$ppIdx]['src'] = $pSrc;
+                            }
                         }
                         if ($pp['dst'] === '' && $pDst !== '') {
                             $edgeBuckets[$bucketKey]['port_pairs'][$ppIdx]['dst'] = $pDst;
+                            if (isset($edgeBuckets[$bucketKey]['members'][$ppIdx])) {
+                                $edgeBuckets[$bucketKey]['members'][$ppIdx]['dst'] = $pDst;
+                            }
                         }
                         $edgeBuckets[$bucketKey]['seen_ports'][$portSig] = true;
                         $mergedExisting = true;
@@ -319,6 +328,17 @@ final class SiteLldpTopologyService
             if (! $mergedExisting && ! isset($edgeBuckets[$bucketKey]['seen_ports'][$portSig])) {
                 $edgeBuckets[$bucketKey]['seen_ports'][$portSig] = true;
                 $edgeBuckets[$bucketKey]['port_pairs'][] = ['src' => $pSrc, 'dst' => $pDst];
+                $pairText = $nodes[$srcKey]['label'].':'.$localPort.' <-> '.$dstLabel.':'.$remotePort;
+                $edgeBuckets[$bucketKey]['members'][] = [
+                    'port_id' => ! empty($l['local_port_id']) ? (int) $l['local_port_id'] : null,
+                    'src' => $pSrc,
+                    'dst' => $pDst,
+                    'speed_bps' => $speedBps,
+                    'util_pct' => $utilPct,
+                    'errors' => $errors,
+                    'status' => $linkStatus,
+                    'pair_text' => $pairText,
+                ];
                 $edgeBuckets[$bucketKey]['link_count']++;
                 $edgeBuckets[$bucketKey]['total_speed_bps'] += $speedBps;
                 $edgeBuckets[$bucketKey]['max_util'] = max($edgeBuckets[$bucketKey]['max_util'], $utilPct);
@@ -328,7 +348,7 @@ final class SiteLldpTopologyService
                 } elseif ($linkStatus === 'degraded' && $edgeBuckets[$bucketKey]['status'] === 'up') {
                     $edgeBuckets[$bucketKey]['status'] = 'degraded';
                 }
-                $edgeBuckets[$bucketKey]['pairs'][] = $nodes[$srcKey]['label'].':'.$localPort.' <-> '.$dstLabel.':'.$remotePort;
+                $edgeBuckets[$bucketKey]['pairs'][] = $pairText;
             }
 
             $adjacencies[] = [
@@ -347,16 +367,71 @@ final class SiteLldpTopologyService
             ];
         }
 
-        // Compute node degrees & undirected adjacency
+        // Compute preliminary degrees so we can filter out noisy unmonitored leaf endpoints (e.g. Pod1..Pod14, phones, PCs)
+        // from the visual diagram while keeping all monitored peers, bridging switches, and full adjacency table rows.
+        $prelimDegree = [];
+        foreach ($edgeBuckets as $eb) {
+            $prelimDegree[$eb['source']] = ($prelimDegree[$eb['source']] ?? 0) + 1;
+            $prelimDegree[$eb['target']] = ($prelimDegree[$eb['target']] ?? 0) + 1;
+        }
+        foreach ($nodes as $k => $n) {
+            if (empty($n['unmonitored'])) {
+                continue;
+            }
+            $deg = $prelimDegree[$k] ?? 0;
+            $hint = strtolower(((string) ($n['hostname'] ?? '')).' '.((string) ($n['remote_platform'] ?? '')));
+            $isInfra = preg_match('/(?:^|[-_.\s])(sw|switch|core|dist|fw|fgt|firewall|rtr|router|gw|wan|isp|ap|wap|wlc|cisco|alcatel|omniswitch|aruba|mikrotik|forti|unifi|juniper|nexus|catalyst)(?:$|[-_.\s\d])/i', $hint) === 1;
+            if ($deg < 2 && ! $isInfra) {
+                unset($nodes[$k]);
+            }
+        }
+
+        // Compute node degrees, undirected adjacency & expand 2–4 member LACP trunks into parallel physical edges
         $edges = [];
         $adj = [];
-        foreach ($edgeBuckets as $eb) {
+        foreach ($edgeBuckets as $bKey => $eb) {
             $u = $eb['source'];
             $v = $eb['target'];
+            if (! isset($nodes[$u], $nodes[$v])) {
+                continue;
+            }
             $nodes[$u]['degree']++;
             $nodes[$v]['degree']++;
             $adj[$u][$v] = true;
             $adj[$v][$u] = true;
+
+            $members = is_array($eb['members'] ?? null) ? $eb['members'] : [];
+            $memberCnt = count($members);
+            if ($memberCnt >= 2 && $memberCnt <= 4) {
+                // Separate parallel physical member cables (each bound to its own port_id for independent up/down & traffic %)
+                usort($members, static fn (array $a, array $b): int => strnatcasecmp($a['src'].'|'.$a['dst'], $b['src'].'|'.$b['dst']));
+                foreach ($members as $mIdx => $m) {
+                    $mSpd = self::formatSpeed((float) $m['speed_bps']);
+                    $mUtilTxt = ((float) $m['util_pct']) > 0 ? (' · '.round((float) $m['util_pct'], 0).'%') : '';
+                    $mWidth = ((float) $m['speed_bps']) >= 10_000_000_000 ? 3.0 : (((float) $m['speed_bps']) >= 1_000_000_000 ? 2.2 : 1.5);
+                    $edges[] = [
+                        'source' => $u,
+                        'target' => $v,
+                        'source_ports' => $m['src'] !== '' ? [$m['src']] : [],
+                        'target_ports' => $m['dst'] !== '' ? [$m['dst']] : [],
+                        'port_id' => $m['port_id'],
+                        'link_count' => 1,
+                        'lag_member_index' => $mIdx,
+                        'lag_member_count' => $memberCnt,
+                        'lag_group_key' => $bKey,
+                        'speed_bps' => (float) $m['speed_bps'],
+                        'speed_label' => $mSpd,
+                        'util_pct' => round((float) $m['util_pct'], 1),
+                        'edge_width' => $mWidth,
+                        'label' => trim($mSpd.$mUtilTxt),
+                        'tooltip' => $m['pair_text'].' (LAG member '.($mIdx + 1).'/'.$memberCnt.')',
+                        'status' => $m['status'],
+                        'errors' => (int) $m['errors'],
+                    ];
+                }
+                continue;
+            }
+
             $perLinkSpd = self::formatSpeed($eb['total_speed_bps'] / max(1, $eb['link_count']));
             $cntPrefix = $eb['link_count'] > 1 ? ($eb['link_count'].'x ') : '';
             $speedLabel = trim($cntPrefix.$perLinkSpd);
@@ -373,6 +448,9 @@ final class SiteLldpTopologyService
                 'target_ports' => $dstPorts,
                 'port_id' => $eb['port_id'],
                 'link_count' => $eb['link_count'],
+                'lag_member_index' => 0,
+                'lag_member_count' => 1,
+                'lag_group_key' => $bKey,
                 'speed_bps' => $eb['total_speed_bps'],
                 'speed_label' => $speedLabel,
                 'util_pct' => round($eb['max_util'], 1),
@@ -422,18 +500,42 @@ final class SiteLldpTopologyService
             }
         }
 
-        // 4. Generous architectural canvas with header (74px), tier swimlanes, routing corridors, and legend footer (52px)
+        // 4. Generous architectural canvas with header (74px), tier swimlanes, compact standalone rows, and legend footer (52px)
         $nodeW = 190;
         $nodeH = 54;
         $gapX = 96;
         $rowGapY = 215;
+        $isolatedRowGapY = 92;
         $padX = 120;
         $topMargin = 166;
         $botMargin = 108;
 
+        $rowIsIsolated = [];
+        foreach ($rows as $rIdx => $rowKeys) {
+            $allIso = true;
+            foreach ($rowKeys as $rk) {
+                if ((int) ($activeNodes[$rk]['degree'] ?? 0) > 0) {
+                    $allIso = false;
+                    break;
+                }
+            }
+            $rowIsIsolated[$rIdx] = $allIso;
+        }
+
+        // Compute per-row Y offsets (compact spacing between wrapped standalone/unlinked rows with no cables)
+        $rowRelY = [];
+        $curY = 0;
+        foreach ($rows as $rIdx => $_) {
+            $rowRelY[$rIdx] = $curY;
+            if ($rIdx + 1 < count($rows)) {
+                $gap = (! empty($rowIsIsolated[$rIdx]) && ! empty($rowIsIsolated[$rIdx + 1])) ? $isolatedRowGapY : $rowGapY;
+                $curY += $nodeH + $gap;
+            }
+        }
+        $contentH = count($rows) > 0 ? ($rowRelY[count($rows) - 1] + $nodeH) : $nodeH;
+
         $maxCols = max(1, ...array_map('count', $rows ?: [[]]));
         $contentW = ($maxCols * $nodeW) + (($maxCols - 1) * $gapX);
-        $contentH = (count($rows) * $nodeH) + (max(0, count($rows) - 1) * $rowGapY);
         $svgW = max(1280, $contentW + ($padX * 2));
         $svgH = max(720, $contentH + $topMargin + $botMargin);
         $usableTop = 88;
@@ -446,7 +548,7 @@ final class SiteLldpTopologyService
             $rowCount = count($rowKeys);
             $rowW = ($rowCount * $nodeW) + (($rowCount - 1) * $gapX);
             $startX = (int) round(($svgW - $rowW) / 2);
-            $y = $startY + $rIdx * ($nodeH + $rowGapY);
+            $y = $startY + ($rowRelY[$rIdx] ?? 0);
             $tIdx = $rowTierIdx[$rIdx] ?? $rIdx;
 
             if (! isset($tierBounds[$tIdx])) {
@@ -651,20 +753,24 @@ final class SiteLldpTopologyService
                 ? $portLabel."\n".$spdTxt
                 : ($portLabel !== '' ? $portLabel : $spdTxt);
 
+            $lagIdx = (int) ($e['lag_member_index'] ?? 0);
+            $lagCnt = max(1, (int) ($e['lag_member_count'] ?? 1));
+            $lagOffset = $lagIdx - (($lagCnt - 1) / 2.0);
+
             if ($rowDelta === 0) {
-                // Same-row peer link (e.g. Core-1 <-> Core-2 or non-adjacent horizontal link): arch neatly above boxes
-                $archLift = $colSpan <= 1 ? 66 : (70 + ($colSpan * 28));
+                // Same-row peer link (e.g. Core-1 <-> Core-2): parallel stacked U-bridges for multi-member LACP
+                $baseLift = $colSpan <= 1 ? 58 : (66 + ($colSpan * 28));
+                $archLift = $baseLift + ($lagIdx * 24);
                 $bridgeY = max(26, (int) ($s['cy'] - $archLift));
                 $e['mx'] = (int) round(($s['cx'] + $t['cx']) / 2);
                 $e['my'] = $bridgeY;
                 $e['edge_style'] = 'curvedCW';
-                // PR #19973 VIA orthogonal U-bridge waypoints (node1 -> [x1, bridgeY] -> mid <- [x2, bridgeY] <- node2)
                 $e['waypoints'] = [
                     'from' => [[(int) $s['cx'], $bridgeY]],
                     'to' => [[(int) $t['cx'], $bridgeY]],
                 ];
-                $e['source_port_pos'] = ['x' => (int) ($s['cx'] + 32), 'y' => (int) ($bridgeY - 12)];
-                $e['target_port_pos'] = ['x' => (int) ($t['cx'] - 32), 'y' => (int) ($bridgeY - 12)];
+                $e['source_port_pos'] = ['x' => (int) ($s['cx'] + 32), 'y' => (int) ($bridgeY - 10)];
+                $e['target_port_pos'] = ['x' => (int) ($t['cx'] - 32), 'y' => (int) ($bridgeY - 10)];
                 $topY1 = $s['y'];
                 $topY2 = $t['y'];
                 $ctrlY = max(18, (int) ($topY1 - ($archLift * 1.15)));
@@ -703,7 +809,7 @@ final class SiteLldpTopologyService
                 $e['label_x'] = (int) round(($s['cx'] + (2 * $e['mx']) + $t['cx']) / 4);
                 $e['label_y'] = $midY;
             } else {
-                // Adjacent tier link: staggered orthogonal bus-elbow VIA waypoints + near-device endpoint port positions
+                // Adjacent tier link: staggered orthogonal bus-elbow VIA waypoints + parallel LACP cables + near-device port positions
                 $e['mx'] = (int) round(($s['cx'] + $t['cx']) / 2);
                 $y1Edge = $s['y'] + $s['h'];
                 $y2Edge = $t['y'];
@@ -718,7 +824,6 @@ final class SiteLldpTopologyService
                 if (abs($s['cx'] - $t['cx']) >= 12) {
                     $laneCount = $busCountByEdgeIdx[$idx] ?? 1;
                     $laneIdx = $busLaneByEdgeIdx[$idx] ?? 0;
-                    // Leave breathing room below source icon+label (y1Edge+38) and above target icon+port tag (y2Edge-34)
                     $topClear = $y1Edge + 38;
                     $botClear = $mixedGap ? ($defaultMidY + 8) : ($y2Edge - 36);
                     $bandCenter = (int) round(($topClear + $botClear) / 2);
@@ -730,34 +835,55 @@ final class SiteLldpTopologyService
                         $busY = (int) round($bandCenter + (($laneIdx - (($laneCount - 1) / 2)) * $step));
                         $busY = max($topClear, min($botClear, $busY));
                     }
+                    $lagDx = $lagCnt > 1 ? (int) round($lagOffset * 20) : 0;
                     $e['my'] = $busY;
                     $e['waypoints'] = [
-                        'from' => [[(int) $s['cx'], $busY]],
-                        'to' => [[(int) $t['cx'], $busY]],
+                        'from' => [[(int) ($s['cx'] + $lagDx), $busY]],
+                        'to' => [[(int) ($t['cx'] + $lagDx), $busY]],
                     ];
                     $dir = $t['cx'] >= $s['cx'] ? 1 : -1;
                     $srcOffX = min(38, max(24, (int) floor(abs($e['mx'] - $s['cx']) * 0.42)));
-                    $e['source_port_pos'] = ['x' => (int) ($s['cx'] + ($dir * $srcOffX)), 'y' => (int) ($busY - 11)];
+                    $e['source_port_pos'] = ['x' => (int) ($s['cx'] + $lagDx + ($dir * $srcOffX)), 'y' => (int) ($busY - 11)];
                     if ($inCount > 1) {
                         $dstOffX = (int) round(($inSlot - (($inCount - 1) / 2)) * 46);
                         $e['target_port_pos'] = ['x' => (int) ($t['cx'] + $dstOffX), 'y' => (int) ($t['y'] - 16)];
                     } else {
-                        // Place target port cleanly beside the vertical arrival leg right above the lower device
-                        $e['target_port_pos'] = ['x' => (int) ($t['cx'] - ($dir * 26)), 'y' => (int) ($t['y'] - 16)];
+                        $e['target_port_pos'] = ['x' => (int) ($t['cx'] + $lagDx - ($dir * 26)), 'y' => (int) ($t['y'] - 16)];
                     }
+                    $e['svg_path'] = sprintf('M %d %d C %d %d, %d %d, %d %d', $s['cx'] + $lagDx, $y1Edge, $s['cx'] + $lagDx, $busY, $t['cx'] + $lagDx, $busY, $t['cx'] + $lagDx, $y2Edge);
+                    $e['label_x'] = $e['mx'];
+                    $e['label_y'] = $busY;
+                } elseif ($lagCnt > 1) {
+                    // Parallel physical vertical LACP cables (offset symmetrically left/right with independent port labels!)
+                    $dx = (int) round($lagOffset * ($lagCnt === 2 ? 56 : ($lagCnt === 3 ? 44 : 36)));
+                    $xTrack = (int) ($s['cx'] + $dx);
+                    $busY = $mixedGap ? ($y2Edge - 48) : $defaultMidY;
+                    $yTopStep = (int) ($y1Edge + 40);
+                    $yBotStep = (int) ($y2Edge - 36);
+                    $e['mx'] = $xTrack;
+                    $e['my'] = $busY;
+                    $e['waypoints'] = [
+                        'from' => [[$xTrack, $yTopStep]],
+                        'to' => [[$xTrack, $yBotStep]],
+                    ];
+                    $sideSign = $dx < 0 ? -1 : 1;
+                    $srcPortY = $mixedGap ? ($defaultMidY + 24) : ($yTopStep + 10);
+                    $e['source_port_pos'] = ['x' => (int) ($xTrack + ($sideSign * 30)), 'y' => (int) $srcPortY];
+                    $e['target_port_pos'] = ['x' => (int) ($xTrack + ($sideSign * 30)), 'y' => (int) ($t['y'] - 16)];
+                    $e['svg_path'] = sprintf('M %d %d C %d %d, %d %d, %d %d', $s['cx'], $y1Edge, $xTrack, $yTopStep, $xTrack, $yBotStep, $t['cx'], $y2Edge);
+                    $e['label_x'] = $xTrack;
+                    $e['label_y'] = $busY;
                 } else {
                     $busY = $mixedGap ? ($y2Edge - 48) : $defaultMidY;
                     $e['my'] = $busY;
                     $e['waypoints'] = null;
-                    // In mixed gaps, place straight-down source port right below the horizontal bus band so it never collides with top fan-out ports
-                    $srcPortY = $mixedGap ? ($defaultMidY + 24) : ($y1Edge + 34);
+                    $srcPortY = $mixedGap ? ($defaultMidY + 24) : ($y1Edge + 44);
                     $e['source_port_pos'] = ['x' => (int) ($s['cx'] + 30), 'y' => (int) $srcPortY];
                     $e['target_port_pos'] = ['x' => (int) ($t['cx'] + 30), 'y' => (int) ($t['y'] - 16)];
+                    $e['svg_path'] = sprintf('M %d %d C %d %d, %d %d, %d %d', $s['cx'], $y1Edge, $s['cx'], $busY, $t['cx'], $busY, $t['cx'], $y2Edge);
+                    $e['label_x'] = $e['mx'];
+                    $e['label_y'] = $busY;
                 }
-
-                $e['svg_path'] = sprintf('M %d %d C %d %d, %d %d, %d %d', $s['cx'], $y1Edge, $s['cx'], $busY, $t['cx'], $busY, $t['cx'], $y2Edge);
-                $e['label_x'] = $e['mx'];
-                $e['label_y'] = $busY;
             }
 
             $finalEdges[] = $e;
@@ -1489,6 +1615,7 @@ final class SiteLldpTopologyService
                     'lk.remote_device_id',
                     'lk.remote_hostname',
                     'lk.remote_port',
+                    'lk.remote_platform',
                     'lk.protocol',
                     'p.ifName as local_ifName',
                     'p.ifDescr as local_ifDescr',
@@ -1592,7 +1719,7 @@ final class SiteLldpTopologyService
             $type === 'router'
             || in_array($os, ['routeros', 'vyos', 'iosxr', 'edgeos', 'openwrt', 'frr', 'junos-router'], true)
             || preg_match('/\b(rb\d{3,4}|ccr\d+|isr\d+|asr\d+|mx\d+|er-?\d+)\b/i', $hw) === 1
-            || preg_match('/(?:^|[-_.\s])(wan|rtr|router|gw|border|edge|rb\d{3,4})(?:$|[-_.\s\d])/i', $name) === 1
+            || preg_match('/(?:^|[-_.\s])(wan|rtr|router|gw|border|rb\d{3,4})(?:$|[-_.\s\d])/i', $name) === 1
         ) {
             return 'router';
         }
@@ -1647,11 +1774,12 @@ final class SiteLldpTopologyService
         $tierOf = [];
         $queue = [];
 
-        // Seed Tier 0: External upstream peers, Firewalls & WAN Routers
+        // Seed Tier 0: Monitored external upstream peers, Firewalls & WAN Routers (never unmonitored leaf endpoints!)
         $hasTier0 = false;
         foreach ($connectedKeys as $k) {
             $role = (string) ($activeNodes[$k]['role'] ?? 'access');
-            if ($role === 'external' || $role === 'firewall' || $role === 'router') {
+            $isMonitoredUpstream = $role === 'external' && empty($activeNodes[$k]['unmonitored']);
+            if ($isMonitoredUpstream || $role === 'firewall' || $role === 'router') {
                 $tierOf[$k] = 0;
                 $queue[] = $k;
                 $hasTier0 = true;
