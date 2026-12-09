@@ -13,21 +13,23 @@
         </span>
     </div>
 
-    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px">
-        @foreach([
-            'region' => 'By region',
-            'country' => 'By country',
-            'site_type' => 'By site type',
-            'business_unit' => 'By business unit',
-            'criticality' => 'By criticality',
-            'network_zone' => 'IT / OT',
-            'status' => 'By status',
-            'all' => 'Flat grid',
-        ] as $gk => $gl)
-            <a href="{{ route('ops_hub.sites.index', ['group' => $gk]) }}"
-               class="btn btn-xs {{ $groupBy === $gk ? 'btn-primary' : 'btn-default' }}">{{ $gl }}</a>
-        @endforeach
-    </div>
+    @if(count($sites) > 30)
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px">
+            @foreach([
+                'region' => 'By region',
+                'country' => 'By country',
+                'site_type' => 'By site type',
+                'business_unit' => 'By business unit',
+                'criticality' => 'By criticality',
+                'network_zone' => 'IT / OT',
+                'status' => 'By status',
+                'all' => 'Flat grid',
+            ] as $gk => $gl)
+                <a href="{{ route('ops_hub.sites.index', ['group' => $gk]) }}"
+                   class="btn btn-xs {{ $groupBy === $gk ? 'btn-primary' : 'btn-default' }}">{{ $gl }}</a>
+            @endforeach
+        </div>
+    @endif
 
     @foreach($heatmapGroups as $gName => $gSites)
         @php
@@ -112,14 +114,12 @@
 {{-- 600-Site Searchable Directory with Metadata Columns --}}
 <div class="oh-card">
     <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px">
-        <h4 style="margin:0;font-weight:700">Site Operations Directory ({{ number_format(count($sites)) }})</h4>
+        <h4 style="margin:0;font-weight:700">Sites ({{ number_format(count($sites)) }})</h4>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-            <input type="text" id="ohSiteSearch" class="form-control input-sm" placeholder="Search 600+ sites, regions, types..." style="width:240px">
+            <input type="text" id="ohSiteSearch" class="form-control input-sm" placeholder="Search sites..." style="width:210px">
             <div class="btn-group btn-group-xs" id="ohSiteStatusFilter">
                 <button type="button" class="btn btn-primary" data-st="all">All</button>
-                <button type="button" class="btn btn-default" data-st="affected">Affected</button>
-                <button type="button" class="btn btn-default" data-st="critical">Critical</button>
-                <button type="button" class="btn btn-default" data-st="degraded">Degraded</button>
+                <button type="button" class="btn btn-default" data-st="affected">Needs Attention</button>
                 <button type="button" class="btn btn-default" data-st="healthy">Healthy</button>
             </div>
         </div>

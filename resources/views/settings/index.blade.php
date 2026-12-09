@@ -126,62 +126,68 @@
 
             <form method="POST" action="{{ route('ops_hub.settings.save') }}">
                 @csrf
-                <div class="form-group">
-                    <label>Authoritative Compliance Source</label>
-                    <select name="sot_compliance" class="form-control input-sm">
-                        <option value="nautobot" {{ ($settings['sot_compliance'] ?? '') === 'nautobot' ? 'selected' : '' }}>Nautobot Golden Config</option>
-                        <option value="semaphore" {{ ($settings['sot_compliance'] ?? '') === 'semaphore' ? 'selected' : '' }}>Semaphore Compliance</option>
-                        <option value="oxidized" {{ ($settings['sot_compliance'] ?? '') === 'oxidized' ? 'selected' : '' }}>Oxidized Baseline</option>
-                    </select>
-                </div>
-                <div class="form-group">
-                    <label>Authoritative Firmware Lifecycle Source</label>
-                    <select name="sot_firmware" class="form-control input-sm">
-                        <option value="nautobot" {{ ($settings['sot_firmware'] ?? '') === 'nautobot' ? 'selected' : '' }}>Nautobot Device Lifecycle Mgmt</option>
-                        <option value="semaphore" {{ ($settings['sot_firmware'] ?? '') === 'semaphore' ? 'selected' : '' }}>Semaphore Firmware Matrix</option>
-                    </select>
-                </div>
-                <div class="row">
-                    <div class="col-sm-6 form-group">
-                        <label>Site Snapshot TTL (s)</label>
-                        <input type="number" name="site_snapshot_ttl" class="form-control input-sm" value="{{ (int) ($settings['site_snapshot_ttl'] ?? 180) }}">
-                    </div>
-                    <div class="col-sm-6 form-group">
-                        <label>Refresh Interval (min)</label>
-                        <input type="number" name="schedule_interval_minutes" class="form-control input-sm" value="{{ (int) ($settings['schedule_interval_minutes'] ?? 5) }}">
-                    </div>
-                </div>
-                <div class="row">
-                    <div class="col-sm-6 form-group">
-                        <label>Cred Rotation Policy (days)</label>
-                        <input type="number" name="credential_rotation_days" class="form-control input-sm" value="{{ (int) ($settings['credential_rotation_days'] ?? 90) }}">
-                    </div>
-                    <div class="col-sm-6 form-group">
-                        <label>Probe Timeout (s)</label>
-                        <input type="number" name="probe_timeout_seconds" class="form-control input-sm" value="{{ (int) ($settings['probe_timeout_seconds'] ?? 3) }}">
-                    </div>
-                </div>
-                <div class="form-group">
-                    <label>Local LLM Health URL (optional override)</label>
-                    <input type="url" name="local_llm_url" class="form-control input-sm" value="{{ $settings['local_llm_url'] ?? '' }}" placeholder="http://127.0.0.1:11434/api/tags">
-                </div>
-                <div class="form-group">
-                    <label>MCP Gateway URL (optional override)</label>
-                    <input type="url" name="mcp_gateway_url" class="form-control input-sm" value="{{ $settings['mcp_gateway_url'] ?? '' }}" placeholder="http://127.0.0.1:8220/health">
-                </div>
-                <div class="form-group">
-                    <label>Oxidized API URL (optional)</label>
-                    <input type="url" name="oxidized_url" class="form-control input-sm" value="{{ $settings['oxidized_url'] ?? '' }}" placeholder="http://127.0.0.1:8888/nodes.json">
+                <div class="checkbox" style="margin-top:0">
+                    <label><input type="checkbox" name="schedule_enabled" value="1" {{ !empty($settings['schedule_enabled']) ? 'checked' : '' }}> Enable background snapshot refresh</label>
                 </div>
                 <div class="checkbox">
-                    <label><input type="checkbox" name="schedule_enabled" value="1" {{ !empty($settings['schedule_enabled']) ? 'checked' : '' }}> Enable background snapshot scheduler</label>
-                </div>
-                <div class="checkbox">
-                    <label><input type="checkbox" name="auto_sync_custom_maps" value="1" {{ !empty($settings['auto_sync_custom_maps']) ? 'checked' : '' }}> Auto-build &amp; sync LibreNMS Custom Maps daily (03:15) from LLDP/CDP (preserves manual node positions)</label>
+                    <label><input type="checkbox" name="auto_sync_custom_maps" value="1" {{ !empty($settings['auto_sync_custom_maps']) ? 'checked' : '' }}> Auto-sync LibreNMS Custom Maps daily (03:15)</label>
                 </div>
                 <div class="checkbox">
                     <label><input type="checkbox" name="probe_verify_ssl" value="1" {{ !empty($settings['probe_verify_ssl']) ? 'checked' : '' }}> Verify TLS certificates on probes</label>
                 </div>
+
+                <details style="margin:12px 0;padding:10px 12px;border-radius:8px;background:var(--oh-sub);border:1px solid var(--oh-border)">
+                    <summary style="cursor:pointer;font-size:12.5px;font-weight:600">Advanced settings</summary>
+                    <div style="margin-top:12px">
+                        <div class="form-group">
+                            <label>Authoritative Compliance Source</label>
+                            <select name="sot_compliance" class="form-control input-sm">
+                                <option value="nautobot" {{ ($settings['sot_compliance'] ?? '') === 'nautobot' ? 'selected' : '' }}>Nautobot Golden Config</option>
+                                <option value="semaphore" {{ ($settings['sot_compliance'] ?? '') === 'semaphore' ? 'selected' : '' }}>Semaphore Compliance</option>
+                                <option value="oxidized" {{ ($settings['sot_compliance'] ?? '') === 'oxidized' ? 'selected' : '' }}>Oxidized Baseline</option>
+                            </select>
+                        </div>
+                        <div class="form-group">
+                            <label>Authoritative Firmware Lifecycle Source</label>
+                            <select name="sot_firmware" class="form-control input-sm">
+                                <option value="nautobot" {{ ($settings['sot_firmware'] ?? '') === 'nautobot' ? 'selected' : '' }}>Nautobot Device Lifecycle Mgmt</option>
+                                <option value="semaphore" {{ ($settings['sot_firmware'] ?? '') === 'semaphore' ? 'selected' : '' }}>Semaphore Firmware Matrix</option>
+                            </select>
+                        </div>
+                        <div class="row">
+                            <div class="col-sm-6 form-group">
+                                <label>Site Snapshot TTL (s)</label>
+                                <input type="number" name="site_snapshot_ttl" class="form-control input-sm" value="{{ (int) ($settings['site_snapshot_ttl'] ?? 180) }}">
+                            </div>
+                            <div class="col-sm-6 form-group">
+                                <label>Refresh Interval (min)</label>
+                                <input type="number" name="schedule_interval_minutes" class="form-control input-sm" value="{{ (int) ($settings['schedule_interval_minutes'] ?? 5) }}">
+                            </div>
+                        </div>
+                        <div class="row">
+                            <div class="col-sm-6 form-group">
+                                <label>Cred Rotation Policy (days)</label>
+                                <input type="number" name="credential_rotation_days" class="form-control input-sm" value="{{ (int) ($settings['credential_rotation_days'] ?? 90) }}">
+                            </div>
+                            <div class="col-sm-6 form-group">
+                                <label>Probe Timeout (s)</label>
+                                <input type="number" name="probe_timeout_seconds" class="form-control input-sm" value="{{ (int) ($settings['probe_timeout_seconds'] ?? 3) }}">
+                            </div>
+                        </div>
+                        <div class="form-group">
+                            <label>Local LLM Health URL (optional override)</label>
+                            <input type="url" name="local_llm_url" class="form-control input-sm" value="{{ $settings['local_llm_url'] ?? '' }}" placeholder="http://127.0.0.1:11434/api/tags">
+                        </div>
+                        <div class="form-group">
+                            <label>MCP Gateway URL (optional override)</label>
+                            <input type="url" name="mcp_gateway_url" class="form-control input-sm" value="{{ $settings['mcp_gateway_url'] ?? '' }}" placeholder="http://127.0.0.1:8220/health">
+                        </div>
+                        <div class="form-group" style="margin-bottom:0">
+                            <label>Oxidized API URL (optional)</label>
+                            <input type="url" name="oxidized_url" class="form-control input-sm" value="{{ $settings['oxidized_url'] ?? '' }}" placeholder="http://127.0.0.1:8888/nodes.json">
+                        </div>
+                    </div>
+                </details>
 
                 <div style="display:flex;gap:8px;margin-top:12px">
                     <button type="submit" class="btn btn-primary btn-sm">Save Settings</button>

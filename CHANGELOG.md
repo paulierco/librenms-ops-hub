@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.16.1 (2026-12-09)
+
+- **Consistent Option A Visual Polish Across All Tabs:**
+  - **Sites (`/sites`):** Auto-hides multi-region grouping buttons below 30 sites and simplifies status filters (`All` / `Needs Attention` / `Healthy`).
+  - **Integration Health (`/health`):** Polished 4 left-accent KPI cards + compact 2-column integration card grid, with API exports and job heartbeats tucked into a clean collapsible drawer.
+  - **Settings & Tools (`/settings`):** Keeps the 3 primary toggles visible and tucks rarely-touched advanced TTL/URL override fields into a collapsed `Advanced settings` drawer.
+  - **Site Detail (`/sites/{id}`):** Matches Command Center's subtle colored left-accent KPI strip.
+
 ## v0.16.0 (2026-12-09)
 
 - **Refined Classic Command Center UI (Option A):**

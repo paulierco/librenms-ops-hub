@@ -59,17 +59,17 @@
         </div>
     </div>
 
-    {{-- Compact 3-KPI Summary Strip --}}
-    <div style="display:grid;grid-template-columns:repeat(3, 1fr);gap:10px;margin-bottom:14px">
-        <div class="oh-sub" style="padding:10px 14px">
+    {{-- Compact 3-KPI Summary Strip (Option A Left-Accents) --}}
+    <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(180px, 1fr));gap:10px;margin-bottom:14px">
+        <div class="oh-sub" style="padding:10px 14px;border-left:4px solid {{ $ringColor }}">
             <div class="oh-muted" style="font-size:11.5px">Site health</div>
             <div style="font-size:22px;font-weight:700;color:{{ $ringColor }}">{{ $hasScore ? $score.'/100' : 'N/A' }}</div>
         </div>
-        <div class="oh-sub" style="padding:10px 14px">
+        <div class="oh-sub" style="padding:10px 14px;border-left:4px solid #3b82f6">
             <div class="oh-muted" style="font-size:11.5px">Devices online</div>
             <div style="font-size:22px;font-weight:700">{{ (int) $site['devices_online'] }}/{{ (int) $site['devices_monitored'] }}</div>
         </div>
-        <div class="oh-sub" style="padding:10px 14px">
+        <div class="oh-sub" style="padding:10px 14px;border-left:4px solid {{ ((int) ($site['alerts_active'] ?? 0)) > 0 ? '#ef4444' : '#10b981' }}">
             <div class="oh-muted" style="font-size:11.5px">Active alerts / LAN findings</div>
             <div style="font-size:22px;font-weight:700;color:{{ ((int) ($site['alerts_active'] ?? 0)) > 0 ? '#ef4444' : '#10b981' }}">
                 {{ (int) ($site['alerts_active'] ?? 0) }}
