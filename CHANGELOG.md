@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.16.4 (2026-12-09)
+
+- **Restored Clean Vertical-Bar Global Site Health Heatmap (`sites/index.blade.php`):**
+  - Restored the compact vertical status-bar tiles (`.oh-heat-tile`) grouped cleanly with the 3-button toggle (`Group by region/prefix`, `Group by status`, `Flat grid`) so both 18-site and 600-site fleets render crisply in one glance.
+  - Restored the clean `Site Operations Directory` columns (`Site / Location`, `Status`, `Health`, `Primary Issue`, `Monitored Devices`, `Disabled / Ignored`, `Active Alerts`, `Since`) with 25-per-page pagination for 200–600+ site scale.
+
 ## v0.16.3 (2026-12-09)
 
 - **Fix On-Demand Stale Snapshot Auto-Refresh (`SiteAggregatorService::listSites`):** Fixed the freshness check to read `freshness['age_seconds']` and `freshness['state']` (matching `SnapshotStore::applyFreshnessPolicy()`), so stale snapshots (>10m old) reliably auto-refresh live on demand instead of staying grey `Unknown`.
