@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.16.2 (2026-12-09)
+
+- **100% Dynamic LibreNMS Plugin Discovery (Zero Static Hardcoding):**
+  - Removed the static `KNOWN_PLUGINS` catalog from `PluginDiscovery` — Ops Hub now dynamically discovers every installed LibreNMS plugin (v1 or v2) directly from LibreNMS's `plugins` table, Composer `installed.json` metadata (version & description), and Laravel's live registered GET routes (entry URL & settings URL).
+  - Updated `IntegrationHealthService::probePlugin()` to probe any dynamically discovered plugin's configured endpoint URL (`url`, `base_url`, `api_url`, `endpoint`, `proxy_internal_url`, or `vantages`) automatically with zero hardcoded plugin switch statements.
+
 ## v0.16.1 (2026-12-09)
 
 - **Consistent Option A Visual Polish Across All Tabs:**

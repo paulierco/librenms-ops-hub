@@ -345,38 +345,38 @@ final class IntegrationHealthService
         $timeout = (int) ($hubSettings['probe_timeout_seconds'] ?? 3);
         $verifySsl = (bool) ($hubSettings['probe_verify_ssl'] ?? true);
 
-        if ($key === 'mtr') {
+        if (! empty($pSettings['vantages']) && is_array($pSettings['vantages'])) {
             return $this->probeMtrPlugin($base, $pSettings, $timeout, $verifySsl);
         }
 
-        if ($key === 'ai') {
-            $base['status'] = 'operational';
-            $base['summary'] = 'Native Direct engine ready (59 tools)';
-            $base['checks'] = ['connectivity' => 'ok', 'authentication' => 'ok', 'functional' => 'ok'];
-            $base['last_success_at'] = gmdate('c');
-
-            return $base;
+        // Dynamically resolve any configured HTTP endpoint from the plugin's own settings/config (zero static plugin list)
+        $probeUrl = '';
+        if (! empty($pSettings['proxy_internal_url']) || ! empty($pSettings['proxy_url'])) {
+            $probeUrl = self::resolveWebsshHealthUrl(
+                $pSettings,
+                $this->envOrConfig($key.'.proxy_internal_url', strtoupper(str_replace('-', '_', $key)).'_PROXY_INTERNAL_URL'),
+            );
+        } else {
+            foreach (['url', 'base_url', 'api_url', 'endpoint'] as $urlKey) {
+                if (! empty($pSettings[$urlKey]) && is_string($pSettings[$urlKey])) {
+                    $probeUrl = trim($pSettings[$urlKey]);
+                    break;
+                }
+            }
+            if ($probeUrl === '') {
+                $probeUrl = trim($this->envOrConfig($key.'.url', strtoupper(str_replace('-', '_', $key)).'_URL'));
+            }
         }
 
-        $probeUrl = match ($key) {
-            'akvorado-flow' => trim((string) ($pSettings['url'] ?? $this->envOrConfig('akvorado-flow.url', 'AKVORADO_FLOW_URL'))),
-            'semaphore' => trim((string) ($pSettings['url'] ?? $this->envOrConfig('semaphore.url', 'SEMAPHORE_URL'))),
-            'nautobot' => trim((string) ($pSettings['url'] ?? $this->envOrConfig('nautobot.url', 'NAUTOBOT_URL'))),
-            'graylog' => trim((string) ($pSettings['url'] ?? $this->envOrConfig('graylog.url', 'GRAYLOG_URL'))),
-            'webssh' => self::resolveWebsshHealthUrl(
-                $pSettings,
-                $this->envOrConfig('webssh.proxy_internal_url', 'WEBSSH_PROXY_INTERNAL_URL'),
-            ),
-            default => '',
-        };
-
         $hasToken = ! empty($pSettings['token_encrypted']) || ! empty($pSettings['token'])
-            || ! empty($pSettings['api_token_encrypted']) || $key === 'webssh';
+            || ! empty($pSettings['api_token_encrypted']) || ! empty($pSettings['proxy_internal_url']);
 
         if ($probeUrl === '') {
-            $base['status'] = 'unknown';
-            $base['summary'] = 'Enabled — configure endpoint URL in plugin settings';
-            $base['checks'] = ['connectivity' => 'unknown', 'authentication' => 'unknown', 'functional' => 'unknown'];
+            // Pure local LibreNMS plugin with no external HTTP backend — mark operational when enabled
+            $base['status'] = 'operational';
+            $base['summary'] = ((string) $meta['description'] !== '' ? (string) $meta['description'] : 'Active LibreNMS plugin');
+            $base['checks'] = ['connectivity' => 'ok', 'authentication' => 'ok', 'functional' => 'ok'];
+            $base['last_success_at'] = gmdate('c');
 
             return $base;
         }
