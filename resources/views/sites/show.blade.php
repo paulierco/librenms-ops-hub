@@ -207,6 +207,12 @@
             <button type="button" class="btn btn-xs btn-default" data-mode="dependencies">Device dependencies</button>
         </div>
         <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+            <button type="button" class="btn btn-xs btn-default" id="ohExportPngBtn" onclick="ohExportTopology('png')" title="Download current topology view as high-resolution PNG">
+                <i class="fa fa-picture-o"></i> PNG
+            </button>
+            <button type="button" class="btn btn-xs btn-default" id="ohExportPdfBtn" onclick="ohExportTopology('pdf')" title="Export current topology view and port table as printable PDF">
+                <i class="fa fa-file-pdf-o"></i> PDF
+            </button>
             @if(count($customMaps) > 0)
                 @if($isAdmin)
                     <form method="POST" action="{{ route('ops_hub.sites.custom_map.generate', ['locationId' => $site['location_id']]) }}" style="margin:0">
@@ -281,7 +287,7 @@
         $svgW = 880; $svgH = 300;
     @endphp
     <div id="ohTopo-logical" class="oh-sub" style="text-align:center;overflow-x:auto;{{ count($customMaps) === 0 ? '' : 'display:none' }}">
-        <svg viewBox="0 0 {{ $svgW }} {{ $svgH }}" style="max-width:100%;height:auto;max-height:300px">
+        <svg id="ohLogicalSvg" viewBox="0 0 {{ $svgW }} {{ $svgH }}" style="max-width:100%;height:auto;max-height:300px">
             <rect x="340" y="14" width="200" height="44" rx="10" fill="#2c3545" stroke="{{ $wanC['stroke'] }}" stroke-width="2" />
             <text x="440" y="41" text-anchor="middle" fill="#f8fafc" font-size="15" font-weight="600">WAN / Firewall</text>
             <line x1="440" y1="58" x2="440" y2="88" stroke="#64748b" stroke-width="2" />
@@ -358,20 +364,25 @@
         @else
             <div class="oh-sub" style="overflow:auto;max-height:540px;margin-bottom:12px;text-align:center;border-radius:10px;padding:12px">
                 <svg id="ohLldpSvg" viewBox="0 0 {{ $lgW }} {{ $lgH }}" style="width:100%;max-width:{{ $lgW }}px;height:auto;transition:transform .12s;transform-origin:top center">
-                    {{-- Aggregated LLDP/CDP Links (Smooth Cubic Bezier & Arched Peer Paths) --}}
+                    {{-- Architectural Blueprint Background (Header Banner, Numbered Tier Swimlanes & Utilization Legend) --}}
+                    {!! \LibreNMS\Plugins\OpsHub\Services\CustomMapBlueprintKit::renderBackgroundInnerSvg((string) ($site['location_name'] ?? 'Site'), $lldpGraph) !!}
+
+                    {{-- Aggregated LLDP/CDP Links (Smooth Cubic Bezier & Arched Peer Paths + Near-Device Port Tags) --}}
                     @foreach($lgEdges as $e)
                         @php
-                            $eCol = $e['status'] === 'down' ? '#dc2626' : ($e['status'] === 'degraded' ? '#f59e0b' : '#3b82f6');
+                            $uPct = (float) ($e['util_pct'] ?? 0);
+                            $eCol = $e['status'] === 'down'
+                                ? '#dc2626'
+                                : ($uPct >= 100 ? '#9333ea' : ($uPct >= 90 ? '#dc2626' : ($uPct >= 75 || $e['status'] === 'degraded' ? '#f97316' : ($uPct >= 50 ? '#eab308' : '#16a34a'))));
                             $dash = $e['status'] === 'down' ? 'stroke-dasharray="6,4"' : '';
                             $lx = (int) ($e['label_x'] ?? $e['mx']);
                             $ly = (int) ($e['label_y'] ?? $e['my']);
-                            $portLine = trim((string) ($e['port_label'] ?? ''));
                             $spdLine = trim((string) ($e['label'] ?? ''));
-                            $twoLines = $portLine !== '' && $spdLine !== '';
-                            $primaryLine = $portLine !== '' ? $portLine : $spdLine;
-                            $maxChars = max(mb_strlen($portLine), mb_strlen($spdLine));
-                            $lblW = max(62, min(176, $maxChars * 6 + 18));
-                            $lblH = $twoLines ? 30 : 20;
+                            $lblW = max(54, min(124, mb_strlen($spdLine) * 6.5 + 16));
+                            $srcPort = trim((string) ($e['source_port_label'] ?? ''));
+                            $dstPort = trim((string) ($e['target_port_label'] ?? ''));
+                            $srcPos = is_array($e['source_port_pos'] ?? null) ? $e['source_port_pos'] : null;
+                            $dstPos = is_array($e['target_port_pos'] ?? null) ? $e['target_port_pos'] : null;
                         @endphp
                         <g>
                             <title>{{ $e['tooltip'] }}</title>
@@ -381,41 +392,50 @@
                                 <line x1="{{ $e['x1'] }}" y1="{{ $e['y1'] }}" x2="{{ $e['x2'] }}" y2="{{ $e['y2'] }}"
                                       stroke="{{ $eCol }}" stroke-width="{{ $e['link_count'] > 1 ? 3.5 : 2.2 }}" {!! $dash !!} />
                             @endif
-                            @if($primaryLine !== '')
-                                <rect x="{{ $lx - (int) ($lblW / 2) }}" y="{{ $ly - (int) ($lblH / 2) }}" width="{{ $lblW }}" height="{{ $lblH }}" rx="8" fill="#ffffff" stroke="{{ $eCol }}" stroke-width="1.2" />
-                                @if($twoLines)
-                                    <text x="{{ $lx }}" y="{{ $ly - 2.5 }}" text-anchor="middle" fill="#0f172a" font-size="9.5" font-weight="700">{{ $portLine }}</text>
-                                    <text x="{{ $lx }}" y="{{ $ly + 10 }}" text-anchor="middle" fill="#64748b" font-size="9" font-weight="600">{{ $spdLine }}</text>
-                                @else
-                                    <text x="{{ $lx }}" y="{{ $ly + 3.5 }}" text-anchor="middle" fill="#1e293b" font-size="10" font-weight="600">{{ $primaryLine }}</text>
-                                @endif
+                            @if($spdLine !== '')
+                                <rect x="{{ $lx - (int) ($lblW / 2) }}" y="{{ $ly - 10 }}" width="{{ $lblW }}" height="20" rx="10" fill="#ffffff" stroke="{{ $eCol }}" stroke-width="1.2" />
+                                <text x="{{ $lx }}" y="{{ $ly + 3.5 }}" text-anchor="middle" fill="#1e293b" font-size="9.5" font-weight="600">{{ $spdLine }}</text>
+                            @endif
+                            @if($srcPort !== '' && $srcPos !== null)
+                                @php $spW = max(34, min(92, mb_strlen($srcPort) * 5.6 + 10)); @endphp
+                                <rect x="{{ (int) $srcPos['x'] - (int) ($spW / 2) }}" y="{{ (int) $srcPos['y'] - 8 }}" width="{{ $spW }}" height="16" rx="4" fill="#ffffff" stroke="#cbd5e1" stroke-width="1" />
+                                <text x="{{ (int) $srcPos['x'] }}" y="{{ (int) $srcPos['y'] + 3 }}" text-anchor="middle" fill="#334155" font-size="8.5" font-weight="700">{{ $srcPort }}</text>
+                            @endif
+                            @if($dstPort !== '' && $dstPos !== null)
+                                @php $dpW = max(34, min(92, mb_strlen($dstPort) * 5.6 + 10)); @endphp
+                                <rect x="{{ (int) $dstPos['x'] - (int) ($dpW / 2) }}" y="{{ (int) $dstPos['y'] - 8 }}" width="{{ $dpW }}" height="16" rx="4" fill="#ffffff" stroke="#cbd5e1" stroke-width="1" />
+                                <text x="{{ (int) $dstPos['x'] }}" y="{{ (int) $dstPos['y'] + 3 }}" text-anchor="middle" fill="#334155" font-size="8.5" font-weight="700">{{ $dstPort }}</text>
                             @endif
                         </g>
                     @endforeach
 
-                    {{-- Switch / Upstream Nodes (Role-Distinct High-Contrast Cards) --}}
+                    {{-- Device Nodes with Standardized Neutral Enterprise Rack Icons --}}
                     @foreach($lgNodes as $n)
                         @php
+                            $role = (string) ($n['role'] ?? 'access');
                             $rs = is_array($n['role_style'] ?? null)
                                 ? $n['role_style']
-                                : \LibreNMS\Plugins\OpsHub\Services\SiteLldpTopologyService::nodeStyleForRole((string) ($n['role'] ?? 'access'));
+                                : \LibreNMS\Plugins\OpsHub\Services\SiteLldpTopologyService::nodeStyleForRole($role);
                             $stDot = match($n['status']) {
                                 'critical' => '#dc2626',
                                 'degraded' => '#f59e0b',
                                 'external' => '#64748b',
                                 default => '#16a34a',
                             };
-                            $strokeCol = $n['status'] === 'critical' ? '#dc2626' : ($n['status'] === 'degraded' ? '#f59e0b' : $rs['border']);
+                            $strokeCol = $n['status'] === 'critical' ? '#dc2626' : ($n['status'] === 'degraded' ? '#f59e0b' : '#cbd5e1');
                         @endphp
                         <g style="cursor:{{ !empty($n['device_id']) ? 'pointer' : 'default' }}"
                            @if(!empty($n['device_id'])) onclick="window.openOpsHubDeviceActions({{ (int) $n['device_id'] }})" @endif>
                             <title>{{ $n['hostname'] }} ({{ $rs['badge'] }}){{ $n['external'] ? ' · Upstream / External' : '' }}</title>
                             <rect x="{{ $n['x'] }}" y="{{ $n['y'] }}" width="{{ $n['w'] }}" height="{{ $n['h'] }}" rx="10"
-                                  fill="{{ $rs['bg'] }}" stroke="{{ $strokeCol }}" stroke-width="{{ (int) $rs['border_width'] }}"
+                                  fill="#ffffff" stroke="{{ $strokeCol }}" stroke-width="{{ $n['status'] === 'critical' ? 2.5 : 1.5 }}"
                                   @if(!empty($n['external'])) stroke-dasharray="5,3" @endif />
-                            <circle cx="{{ $n['x'] + 16 }}" cy="{{ $n['cy'] }}" r="4.5" fill="{{ $stDot }}" />
-                            <text x="{{ $n['x'] + 28 }}" y="{{ $n['y'] + 22 }}" text-anchor="start" fill="{{ $rs['text'] }}" font-size="12.5" font-weight="700">{{ $n['label'] }}</text>
-                            <text x="{{ $n['x'] + 28 }}" y="{{ $n['y'] + 38 }}" text-anchor="start" fill="#64748b" font-size="10" font-weight="600">{{ $rs['badge'] }}</text>
+                            <svg x="{{ (int) $n['x'] + 6 }}" y="{{ (int) $n['cy'] - 16 }}" width="48" height="32" viewBox="0 0 96 64">
+                                {!! \LibreNMS\Plugins\OpsHub\Services\CustomMapBlueprintKit::iconInnerForRole($role) !!}
+                            </svg>
+                            <circle cx="{{ $n['x'] + $n['w'] - 11 }}" cy="{{ $n['y'] + 11 }}" r="4" fill="{{ $stDot }}" stroke="#ffffff" stroke-width="1.2" />
+                            <text x="{{ $n['x'] + 58 }}" y="{{ $n['y'] + 24 }}" text-anchor="start" fill="{{ $n['status'] === 'critical' ? '#b91c1c' : '#0f172a' }}" font-size="11.5" font-weight="700">{{ $n['label'] }}</text>
+                            <text x="{{ $n['x'] + 58 }}" y="{{ $n['y'] + 40 }}" text-anchor="start" fill="#64748b" font-size="9.5" font-weight="600">{{ $rs['badge'] }}</text>
                         </g>
                     @endforeach
                 </svg>
@@ -721,9 +741,11 @@
 <script>
 (function() {
     // Topology Mode Switcher
+    let activeTopoMode = '{{ count($customMaps) > 0 ? 'custom' : 'logical' }}';
     const modeBtns = document.querySelectorAll('#ohTopoModes button[data-mode]');
     modeBtns.forEach(btn => btn.addEventListener('click', function() {
         const mode = this.dataset.mode;
+        activeTopoMode = mode;
         modeBtns.forEach(b => { b.classList.remove('btn-primary'); b.classList.add('btn-default'); });
         this.classList.remove('btn-default'); this.classList.add('btn-primary');
         ['custom', 'logical', 'discovered', 'dependencies'].forEach(m => {
@@ -731,6 +753,165 @@
             if (el) el.style.display = (m === mode) ? '' : 'none';
         });
     }));
+
+    // Topology Export (High-Resolution PNG & Printable Landscape PDF for Custom Map and SVG views)
+    const ohExportSiteName = @json((string) ($site['location_name'] ?? 'Site'));
+    const ohExportSlug = ohExportSiteName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'site';
+
+    function ohTriggerDownload(dataUrl, filename) {
+        const a = document.createElement('a');
+        a.href = dataUrl;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+    }
+
+    function ohBuildAdjacencyPrintHtml() {
+        const tbl = document.getElementById('ohLldpTable');
+        if (!tbl) return '';
+        const rows = Array.from(tbl.querySelectorAll('tbody tr'));
+        if (!rows.length) return '';
+        let html = '<div class="adj-section"><h3>Discovered Links &amp; Ports (' + rows.length + ')</h3><table><thead><tr><th>Local Device : Port</th><th>Remote Neighbor : Port</th><th>Proto</th><th>Speed / Util</th><th>Status</th></tr></thead><tbody>';
+        rows.forEach(tr => {
+            const cells = Array.from(tr.querySelectorAll('td')).map(td => '<td>' + td.textContent.replace(/</g, '&lt;').replace(/>/g, '&gt;').trim() + '</td>');
+            html += '<tr>' + cells.join('') + '</tr>';
+        });
+        return html + '</tbody></table></div>';
+    }
+
+    function ohOpenPdfPrintPopup(diagramHtml, subtitle) {
+        const w = window.open('', '_blank', 'width=1280,height=860');
+        if (!w) {
+            alert('Please allow popups for this LibreNMS site to export PDF.');
+            return;
+        }
+        const safeSite = ohExportSiteName.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        const safeSub = String(subtitle || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        const stamp = new Date().toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
+        const adjHtml = ohBuildAdjacencyPrintHtml();
+        w.document.open();
+        w.document.write(`<!doctype html><html><head><meta charset="utf-8"><base href="${window.location.origin}/"><title>${safeSite} — Network Topology</title><style>
+            @page { size: landscape; margin: 10mm; }
+            body { font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; color: #0f172a; margin: 0; padding: 14px; background: #fff; }
+            .hdr { display: flex; justify-content: space-between; align-items: baseline; border-bottom: 2px solid #e2e8f0; padding-bottom: 8px; margin-bottom: 12px; }
+            .hdr h1 { font-size: 18px; margin: 0; }
+            .hdr .meta { font-size: 11px; color: #64748b; }
+            .canvas-box { text-align: center; border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px; background: #fff; }
+            .canvas-box img, .canvas-box svg { max-width: 100%; max-height: 76vh; height: auto; }
+            .adj-section { margin-top: 16px; page-break-before: auto; }
+            .adj-section h3 { font-size: 13px; margin: 0 0 6px; color: #1e293b; }
+            table { width: 100%; border-collapse: collapse; font-size: 10.5px; }
+            th, td { text-align: left; padding: 4px 7px; border-bottom: 1px solid #e2e8f0; }
+            th { background: #f8fafc; color: #475569; font-weight: 600; }
+            @media print { body { padding: 0; } }
+        </style></head><body>
+            <div class="hdr"><h1>${safeSite} — Network Topology</h1><div class="meta">${safeSub} · Exported ${stamp}</div></div>
+            <div class="canvas-box">${diagramHtml}</div>
+            ${adjHtml}
+        </body></html>`);
+        w.document.close();
+        setTimeout(() => { try { w.focus(); w.print(); } catch (e) {} }, 250);
+    }
+
+    function ohExportSvgElement(svgEl, format, viewLabel) {
+        const clone = svgEl.cloneNode(true);
+        const vb = (svgEl.getAttribute('viewBox') || '0 0 1200 700').split(/\s+/).map(Number);
+        const vw = vb[2] || 1200;
+        const vh = vb[3] || 700;
+        clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+        clone.setAttribute('width', String(vw));
+        clone.setAttribute('height', String(vh));
+        clone.style.transform = '';
+        const bg = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+        bg.setAttribute('width', '100%');
+        bg.setAttribute('height', '100%');
+        bg.setAttribute('fill', '#ffffff');
+        clone.insertBefore(bg, clone.firstChild);
+        const svgStr = new XMLSerializer().serializeToString(clone);
+
+        if (format === 'pdf') {
+            ohOpenPdfPrintPopup(svgStr, viewLabel);
+            return;
+        }
+
+        const scale = 2;
+        const hdrH = 48;
+        const blob = new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const img = new Image();
+        img.onload = function() {
+            const c = document.createElement('canvas');
+            c.width = vw * scale;
+            c.height = (vh + hdrH) * scale;
+            const ctx = c.getContext('2d');
+            ctx.scale(scale, scale);
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, vw, vh + hdrH);
+            ctx.fillStyle = '#0f172a';
+            ctx.font = '700 16px system-ui, -apple-system, Arial, sans-serif';
+            ctx.fillText(ohExportSiteName + ' — Network Topology', 20, 29);
+            ctx.fillStyle = '#64748b';
+            ctx.font = '500 11px system-ui, -apple-system, Arial, sans-serif';
+            ctx.textAlign = 'right';
+            ctx.fillText(viewLabel + ' · ' + new Date().toISOString().replace('T', ' ').slice(0, 19) + ' UTC', vw - 20, 29);
+            ctx.strokeStyle = '#e2e8f0';
+            ctx.beginPath(); ctx.moveTo(16, hdrH - 4); ctx.lineTo(vw - 16, hdrH - 4); ctx.stroke();
+            ctx.drawImage(img, 0, hdrH, vw, vh);
+            URL.revokeObjectURL(url);
+            ohTriggerDownload(c.toDataURL('image/png'), ohExportSlug + '-topology.png');
+        };
+        img.onerror = function() { URL.revokeObjectURL(url); };
+        img.src = url;
+    }
+
+    window.ohExportTopology = function(format) {
+        if (activeTopoMode === 'custom') {
+            const frame = document.getElementById('ohCustomMapFrame');
+            if (frame) {
+                try {
+                    const srcCanvas = frame.contentDocument && frame.contentDocument.querySelector('canvas');
+                    if (srcCanvas && srcCanvas.width > 0 && srcCanvas.height > 0) {
+                        const pad = 16;
+                        const hdrH = 46;
+                        const out = document.createElement('canvas');
+                        out.width = srcCanvas.width + pad * 2;
+                        out.height = srcCanvas.height + hdrH + pad * 2;
+                        const ctx = out.getContext('2d');
+                        ctx.fillStyle = '#ffffff';
+                        ctx.fillRect(0, 0, out.width, out.height);
+                        ctx.fillStyle = '#0f172a';
+                        ctx.font = '700 16px system-ui, -apple-system, Arial, sans-serif';
+                        ctx.fillText(ohExportSiteName + ' — Custom Map Topology', pad, 30);
+                        ctx.fillStyle = '#64748b';
+                        ctx.font = '500 11px system-ui, -apple-system, Arial, sans-serif';
+                        ctx.textAlign = 'right';
+                        ctx.fillText(new Date().toISOString().replace('T', ' ').slice(0, 19) + ' UTC', out.width - pad, 30);
+                        ctx.strokeStyle = '#e2e8f0';
+                        ctx.beginPath(); ctx.moveTo(pad, hdrH - 2); ctx.lineTo(out.width - pad, hdrH - 2); ctx.stroke();
+                        ctx.drawImage(srcCanvas, pad, hdrH + pad);
+                        const dataUrl = out.toDataURL('image/png');
+                        if (format === 'pdf') {
+                            ohOpenPdfPrintPopup('<img src="' + dataUrl + '" alt="Network Topology">', 'LibreNMS Custom Map');
+                        } else {
+                            ohTriggerDownload(dataUrl, ohExportSlug + '-custom-map.png');
+                        }
+                        return;
+                    }
+                } catch (err) {
+                    // Fall back cleanly to inline SVG export if iframe canvas is unavailable or cross-origin
+                }
+            }
+        }
+        const svgTarget = activeTopoMode === 'logical'
+            ? (document.getElementById('ohLogicalSvg') || document.getElementById('ohLldpSvg'))
+            : (document.getElementById('ohLldpSvg') || document.getElementById('ohLogicalSvg'));
+        if (svgTarget) {
+            ohExportSvgElement(svgTarget, format, activeTopoMode === 'logical' ? 'Logical View' : 'Discovered LLDP/CDP');
+        } else {
+            alert('No topology diagram available to export for this site yet.');
+        }
+    };
 
     // LLDP Zoom & Neighbor Table Filter
     let lldpScale = 1.0;

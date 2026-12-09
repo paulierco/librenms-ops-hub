@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace LibreNMS\Plugins\OpsHub\Tests;
 
+use LibreNMS\Plugins\OpsHub\Services\CustomMapBlueprintKit;
 use LibreNMS\Plugins\OpsHub\Services\SiteLldpTopologyService;
 use PHPUnit\Framework\TestCase;
 
@@ -91,13 +92,15 @@ final class CustomMapLayoutTest extends TestCase
             $this->assertContains($e['edge_style'], $validLibreNmsStyles);
         }
 
-        // Canvas centering invariant: node bounding box midpoint matches canvas (width/2, height/2)
+        // Canvas centering invariant: horizontally centered at width/2, vertically framed between header (74px) and footer (52px)
         $minX = min(array_column($graph['nodes'], 'x'));
         $maxX = max(array_map(static fn (array $n): int => $n['x'] + $n['w'], $graph['nodes']));
         $minY = min(array_column($graph['nodes'], 'y'));
         $maxY = max(array_map(static fn (array $n): int => $n['y'] + $n['h'], $graph['nodes']));
         $this->assertEqualsWithDelta($graph['width'] / 2, ($minX + $maxX) / 2, 2.0);
-        $this->assertEqualsWithDelta($graph['height'] / 2, ($minY + $maxY) / 2, 2.0);
+        $this->assertGreaterThanOrEqual(86, $minY);
+        $this->assertLessThanOrEqual($graph['height'] - 64, $maxY);
+        $this->assertNotEmpty($graph['swimlanes']);
     }
 
     public function testSugiyamaBarycenterEliminatesAlphabeticalEdgeCrossings(): void
@@ -231,5 +234,105 @@ final class CustomMapLayoutTest extends TestCase
         $this->assertSame(1, $uplinkEdge['link_count']);
         $this->assertSame('↑ Gi1/0/24 · ↓ 1/1/49', $uplinkEdge['port_label']);
         $this->assertSame("↑ Gi1/0/24 · ↓ 1/1/49\n1G", $uplinkEdge['custom_map_label']);
+    }
+
+    public function testDeviceTypeIconsAndNearDeviceEndpointPortPositions(): void
+    {
+        // Real-world mixed site mirroring RouterOS + OmniSwitch + UniFi APs + macOS + JetDirect
+        $devices = [
+            1 => ['device_id' => 1, 'hostname' => 'core-tm2.tm', 'sysName' => 'rb5009upr', 'status' => 1, 'type' => 'network', 'os' => 'routeros', 'hardware' => 'RB5009UPr+S+'],
+            2 => ['device_id' => 2, 'hostname' => 'ap1-tm2.tm', 'sysName' => 'dormitor-mare2', 'status' => 1, 'type' => 'wireless', 'os' => 'unifi', 'hardware' => 'U6-IW'],
+            3 => ['device_id' => 3, 'hostname' => 'ap2-tm2.tm', 'sysName' => 'dormitor-mic2', 'status' => 1, 'type' => 'wireless', 'os' => 'unifi', 'hardware' => 'U6-IW'],
+            4 => ['device_id' => 4, 'hostname' => 'subteran-moga.tm', 'sysName' => 'subteran', 'status' => 1, 'type' => 'network', 'os' => 'aos6', 'hardware' => 'OS6450-P10'],
+            5 => ['device_id' => 5, 'hostname' => 'ap3-tm2.tm', 'sysName' => 'living', 'status' => 1, 'type' => 'wireless', 'os' => 'unifi', 'hardware' => 'UAP-AC-LR'],
+            6 => ['device_id' => 6, 'hostname' => 'srv-mac.tm', 'sysName' => 'macmini', 'status' => 1, 'type' => 'server', 'os' => 'macosx', 'hardware' => ''],
+            7 => ['device_id' => 7, 'hostname' => 'prt-01.tm', 'sysName' => 'laserjet', 'status' => 1, 'type' => 'printer', 'os' => 'jetdirect', 'hardware' => 'ColorLaserJet'],
+        ];
+        $links = [
+            ['local_device_id' => 1, 'local_port_id' => 11, 'remote_device_id' => 2, 'remote_hostname' => 'ap1-tm2.tm', 'local_ifName' => 'ether4', 'remote_port' => 'eth0', 'ifSpeed' => 100e6, 'ifOperStatus' => 'up'],
+            ['local_device_id' => 1, 'local_port_id' => 12, 'remote_device_id' => 3, 'remote_hostname' => 'ap2-tm2.tm', 'local_ifName' => 'ether2', 'remote_port' => 'eth0', 'ifSpeed' => 1e9, 'ifOperStatus' => 'up'],
+            ['local_device_id' => 1, 'local_port_id' => 13, 'remote_device_id' => 4, 'remote_hostname' => 'subteran-moga.tm', 'local_ifName' => 'ether7', 'remote_port' => '1/1/10', 'ifSpeed' => 1e9, 'ifOperStatus' => 'up'],
+            ['local_device_id' => 1, 'local_port_id' => 14, 'remote_device_id' => 5, 'remote_hostname' => 'ap3-tm2.tm', 'local_ifName' => 'ether1', 'remote_port' => 'eth0', 'ifSpeed' => 1e9, 'ifOperStatus' => 'up'],
+        ];
+
+        $graph = SiteLldpTopologyService::layoutGraph($devices, $links);
+        $byLabel = [];
+        foreach ($graph['nodes'] as $n) {
+            $byLabel[$n['label']] = $n;
+        }
+
+        // Device-type roles & native LibreNMS Custom Map icons
+        $this->assertSame('router', $byLabel['rb5009upr']['role']);
+        $this->assertSame('image', $byLabel['rb5009upr']['role_style']['cm_style']);
+        $this->assertSame('router.svg', $byLabel['rb5009upr']['role_style']['cm_image']);
+
+        $this->assertSame('access', $byLabel['subteran']['role']);
+        $this->assertSame('image', $byLabel['subteran']['role_style']['cm_style']);
+        $this->assertSame('switch-l2.svg', $byLabel['subteran']['role_style']['cm_image']);
+
+        $this->assertSame('wireless', $byLabel['living']['role']);
+        $this->assertSame('icon', $byLabel['living']['role_style']['cm_style']);
+        $this->assertSame('f1eb', $byLabel['living']['role_style']['cm_icon']);
+
+        $this->assertSame('server', $byLabel['macmini']['role']);
+        $this->assertSame('f233', $byLabel['macmini']['role_style']['cm_icon']);
+
+        $this->assertSame('printer', $byLabel['laserjet']['role']);
+        $this->assertSame('f02f', $byLabel['laserjet']['role_style']['cm_icon']);
+
+        // Every edge has near-device source_port_pos and target_port_pos, with distinct source port positions on fan-out
+        $srcPositions = [];
+        foreach ($graph['edges'] as $e) {
+            $this->assertIsArray($e['source_port_pos']);
+            $this->assertIsArray($e['target_port_pos']);
+            $srcPositions[] = $e['source_port_pos']['x'].':'.$e['source_port_pos']['y'];
+            // Target port sits directly above the target node (closer to target than midpoint)
+            $tNode = null;
+            foreach ($graph['nodes'] as $n) {
+                if ($n['id'] === $e['target']) {
+                    $tNode = $n;
+                    break;
+                }
+            }
+            $this->assertNotNull($tNode);
+            $this->assertLessThan(35, abs($e['target_port_pos']['y'] - $tNode['y']));
+        }
+        $this->assertCount(4, array_unique($srcPositions), 'All 4 fan-out source port tags must occupy distinct positions');
+    }
+
+    public function testEnterpriseBlueprintBackgroundAndStandardizedIconKit(): void
+    {
+        $roles = ['firewall', 'router', 'core', 'distribution', 'access', 'industrial', 'stack', 'wireless', 'server', 'storage', 'printer', 'power', 'external'];
+        foreach ($roles as $role) {
+            $svg = CustomMapBlueprintKit::iconSvgForRole($role);
+            $this->assertStringStartsWith('<svg xmlns="http://www.w3.org/2000/svg" width="96" height="64"', $svg);
+            $this->assertStringEndsWith('</svg>', $svg);
+        }
+
+        // Industrial switch & switch-stack detection
+        $this->assertSame('industrial', SiteLldpTopologyService::classifyRole(['label' => 'sw-line-01', 'hostname' => 'sw-line-01', 'hardware' => 'OS6465-P12', 'type' => 'network']));
+        $this->assertSame('stack', SiteLldpTopologyService::classifyRole(['label' => 'sw-stack-01', 'hostname' => 'sw-stack-01', 'type' => 'network']));
+
+        // Full blueprint background SVG contains header, numbered swimlanes, and utilization legend
+        $devices = [
+            1 => ['device_id' => 1, 'hostname' => 'fw-01', 'sysName' => 'fw-01', 'status' => 1, 'type' => 'firewall', 'os' => 'fortigate'],
+            2 => ['device_id' => 2, 'hostname' => 'sw-core-01', 'sysName' => 'sw-core-01', 'status' => 1, 'type' => 'network'],
+            3 => ['device_id' => 3, 'hostname' => 'sw-ind-01', 'sysName' => 'sw-ind-01', 'status' => 1, 'type' => 'network', 'hardware' => 'OS6465-P12'],
+        ];
+        $links = [
+            ['local_device_id' => 1, 'local_port_id' => 1, 'remote_device_id' => 2, 'remote_hostname' => 'sw-core-01', 'local_ifName' => 'port1', 'remote_port' => '1/1/1', 'ifSpeed' => 10e9, 'ifOperStatus' => 'up'],
+            ['local_device_id' => 2, 'local_port_id' => 2, 'remote_device_id' => 3, 'remote_hostname' => 'sw-ind-01', 'local_ifName' => '1/1/2', 'remote_port' => '1/1/10', 'ifSpeed' => 1e9, 'ifOperStatus' => 'up'],
+        ];
+        $graph = SiteLldpTopologyService::layoutGraph($devices, $links);
+        $this->assertCount(3, $graph['swimlanes']);
+        $this->assertSame('01 WAN & SECURITY', $graph['swimlanes'][0]['label']);
+        $this->assertSame('02 CORE NETWORK', $graph['swimlanes'][1]['label']);
+        $this->assertSame('03 OT / INDUSTRIAL NETWORK', $graph['swimlanes'][2]['label']);
+
+        $bgSvg = CustomMapBlueprintKit::renderBackgroundSvg('Plant-Alpha', $graph);
+        $this->assertStringContainsString('PLANT-ALPHA / SITE NETWORK', $bgSvg);
+        $this->assertStringContainsString('01 WAN &amp; SECURITY', $bgSvg);
+        $this->assertStringContainsString('03 OT / INDUSTRIAL NETWORK', $bgSvg);
+        $this->assertStringContainsString('0–49% Normal', $bgSvg);
     }
 }

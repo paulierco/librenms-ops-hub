@@ -70,7 +70,7 @@ final class SyncCustomMapsCommand extends Command
                     ->where('location_id', $locId)
                     ->where('disabled', 0)
                     ->where('ignore', 0)
-                    ->get(['device_id', 'hostname', 'sysName', 'status', 'disabled', 'ignore', 'type'])
+                    ->get(['device_id', 'hostname', 'sysName', 'status', 'disabled', 'ignore', 'type', 'os', 'hardware'])
                     ->map(static fn ($r): array => (array) $r)
                     ->all();
 

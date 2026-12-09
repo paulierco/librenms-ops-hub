@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.18.0 (2026-12-09)
+
+- **Enterprise Custom Maps Blueprint Design Kit, Standardized Icons, Near-Device Port Labels & PNG/PDF Export (`CustomMapBlueprintKit`, `SiteLldpTopologyService`, `SyncCustomMapsCommand`, `sites/show.blade.php`):**
+  - **Auto-generated architectural swimlane blueprint backgrounds (`custom_map_backgrounds`):** Automatically renders a crisp vector SVG background locked 1:1 to vis-network world coordinates `(0, 0, width, height)` with a dark navy site header (`<SITE> / SITE NETWORK`), numbered tier swimlane panels (`01 WAN & SECURITY`, `02 CORE NETWORK`, `03 ACCESS & SWITCHING`, `04 OT / INDUSTRIAL NETWORK`, `05 WIRELESS ACCESS`, `06 SERVERS & ENDPOINTS`), and a standardized bottom bandwidth legend — while strictly preserving any manually uploaded custom floor plans.
+  - **Standardized neutral enterprise SVG icon kit (`custom_map_node_images`):** Idempotently seeds 13 corporate flat SVG equipment icons (`Firewall`, `Router`, `Core Switch`, `Distribution Switch`, `Access Switch`, `Industrial Switch`, `Switch Stack`, `Access Point`, `Server`, `Storage / NAS`, `Printer`, `UPS / Power`, `WAN / Cloud`) directly into LibreNMS's database icon library (zero filesystem writes, survives `./daily.sh`, round-trips cleanly in the editor) and classifies devices from LibreNMS `type`, `os`, `hardware`, and hostname.
+  - **Standardized NOC bandwidth utilization palette:** `0–49%` Green, `50–74%` Yellow, `75–89%` Orange, `90–99%` Red, `100%+` Purple, `-1` Slate, `-2` Dark Red.
+  - **Port numbers placed close to each device + zero-crossing bus lanes:** Moves source/target port numbers (`ether4`, `eth0`, `1/1/49`) out of cable midpoints to tracked `style = 'text'` nodes beside each device on Custom Maps (never touching manual user nodes) and compact pills on the inline SVG, with widest-span-first bus lanes so outer links never cross inner drops.
+  - **1-Click PNG & PDF Topology Export:** Adds **PNG** and **PDF** export buttons to the Site 360° Topology toolbar supporting both live LibreNMS Custom Map canvases and inline Logical / Discovered LLDP SVG views (including printable landscape PDF with the Discovered Links & Ports summary table).
+
 ## v0.17.3 (2026-12-09)
 
 - **Integration Health UI Cleanup (`resources/views/health/index.blade.php`):**
