@@ -179,29 +179,74 @@
             </tbody>
         </table>
     </div>
+
+    <div id="ohSitePager" style="display:none;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-top:12px;padding-top:10px;border-top:1px solid var(--oh-border)">
+        <span id="ohSitePagerInfo" class="oh-muted" style="font-size:12px"></span>
+        <div style="display:flex;gap:6px;align-items:center">
+            <button type="button" id="ohSitePrev" class="btn btn-xs btn-default">&larr; Prev</button>
+            <button type="button" id="ohSiteNext" class="btn btn-xs btn-default">Next &rarr;</button>
+        </div>
+    </div>
 </div>
 
 <script>
 (function() {
     const input = document.getElementById('ohSiteSearch');
     const btns = document.querySelectorAll('#ohSiteStatusFilter button');
+    const pager = document.getElementById('ohSitePager');
+    const pagerInfo = document.getElementById('ohSitePagerInfo');
+    const prevBtn = document.getElementById('ohSitePrev');
+    const nextBtn = document.getElementById('ohSiteNext');
+    const pageSize = 25;
     let stFilter = 'all';
-    function apply() {
+    let page = 1;
+
+    function apply(resetPage) {
+        if (resetPage) page = 1;
         const q = (input ? input.value : '').trim().toLowerCase();
-        document.querySelectorAll('#ohSiteTable tbody tr[data-st]').forEach(tr => {
+        const rows = Array.from(document.querySelectorAll('#ohSiteTable tbody tr[data-st]'));
+        const matched = [];
+        rows.forEach(tr => {
             const st = tr.dataset.st;
             const okSt = stFilter === 'all' || (stFilter === 'affected' ? st !== 'healthy' : st === stFilter);
             const okQ = !q || (tr.dataset.name || '').includes(q);
-            tr.style.display = (okSt && okQ) ? '' : 'none';
+            if (okSt && okQ) {
+                matched.push(tr);
+            } else {
+                tr.style.display = 'none';
+            }
         });
+
+        const total = matched.length;
+        const totalPages = Math.max(1, Math.ceil(total / pageSize));
+        if (page > totalPages) page = totalPages;
+        const start = (page - 1) * pageSize;
+        const end = start + pageSize;
+
+        matched.forEach((tr, idx) => {
+            tr.style.display = (idx >= start && idx < end) ? '' : 'none';
+        });
+
+        if (pager) {
+            pager.style.display = total > pageSize ? 'flex' : 'none';
+            if (pagerInfo) {
+                pagerInfo.textContent = 'Showing ' + (total === 0 ? 0 : start + 1) + '–' + Math.min(end, total) + ' of ' + total + ' sites (Page ' + page + ' of ' + totalPages + ')';
+            }
+            if (prevBtn) prevBtn.disabled = page <= 1;
+            if (nextBtn) nextBtn.disabled = page >= totalPages;
+        }
     }
-    input && input.addEventListener('input', apply);
+
+    input && input.addEventListener('input', () => apply(true));
+    prevBtn && prevBtn.addEventListener('click', () => { if (page > 1) { page--; apply(false); } });
+    nextBtn && nextBtn.addEventListener('click', () => { page++; apply(false); });
     btns.forEach(b => b.addEventListener('click', function() {
         stFilter = this.dataset.st;
         btns.forEach(x => { x.classList.remove('btn-primary'); x.classList.add('btn-default'); });
         this.classList.remove('btn-default'); this.classList.add('btn-primary');
-        apply();
+        apply(true);
     }));
+    apply(false);
 })();
 </script>
 @endsection

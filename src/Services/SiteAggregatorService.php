@@ -44,8 +44,10 @@ final class SiteAggregatorService
             if ($cached !== [] && array_key_exists('core_total', $cached[0])) {
                 $anyStale = false;
                 foreach ($cached as $row) {
-                    $age = (int) ($row['snapshot_age_seconds'] ?? 0);
-                    if ($age > 600 || ($row['snapshot_freshness'] ?? '') === 'unknown') {
+                    $f = is_array($row['freshness'] ?? null) ? $row['freshness'] : [];
+                    $fState = (string) ($f['state'] ?? '');
+                    $age = isset($f['age_seconds']) && is_numeric($f['age_seconds']) ? (int) $f['age_seconds'] : null;
+                    if ($age === null || $age > 600 || in_array($fState, ['stale', 'unknown'], true)) {
                         $anyStale = true;
                         break;
                     }

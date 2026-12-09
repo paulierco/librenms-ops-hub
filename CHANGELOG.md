@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.16.3 (2026-12-09)
+
+- **Fix On-Demand Stale Snapshot Auto-Refresh (`SiteAggregatorService::listSites`):** Fixed the freshness check to read `freshness['age_seconds']` and `freshness['state']` (matching `SnapshotStore::applyFreshnessPolicy()`), so stale snapshots (>10m old) reliably auto-refresh live on demand instead of staying grey `Unknown`.
+- **600-Site Pagination on Sites Table (`sites/index.blade.php`):** Added clean 25-per-page client-side pagination with instant search/filter across all 200–600+ sites (automatically hidden when `<= 25` sites).
+
 ## v0.16.2 (2026-12-09)
 
 - **100% Dynamic LibreNMS Plugin Discovery (Zero Static Hardcoding):**
