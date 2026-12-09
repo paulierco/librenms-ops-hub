@@ -250,18 +250,19 @@ SVG,
         $legY = $h - 32;
         $out[] = sprintf('<line x1="28" y1="%d" x2="%d" y2="%d" stroke="#e2e8f0" stroke-width="1"/>', $h - 52, $w - 28, $h - 52);
         $legendItems = [
-            ['#16a34a', '0–49% Normal'],
-            ['#eab308', '50–74% Moderate'],
-            ['#f97316', '75–89% High'],
-            ['#dc2626', '90–99% Critical'],
-            ['#9333ea', '100%+ Saturated'],
-            ['#94a3b8', 'Down / Unknown'],
+            ['#16a34a', '0–49% Normal', '#475569'],
+            ['#eab308', '50–74%', '#475569'],
+            ['#f97316', '75–89%', '#475569'],
+            ['#e11d48', '90–99%', '#475569'],
+            ['#9333ea', '100%+', '#475569'],
+            ['#dc2626', 'Link Down', '#b91c1c'],
+            ['#94a3b8', 'Unknown', '#64748b'],
         ];
         $cursorX = 34;
-        foreach ($legendItems as [$col, $lbl]) {
-            $out[] = sprintf('<rect x="%d" y="%d" width="22" height="6" rx="3" fill="%s"/>', $cursorX, $legY - 5, $col);
-            $out[] = sprintf('<text x="%d" y="%d" fill="#475569" font-family="Arial,Helvetica,sans-serif" font-size="11" font-weight="600">%s</text>', $cursorX + 28, $legY + 2, $esc($lbl));
-            $cursorX += 28 + (mb_strlen($lbl) * 7) + 26;
+        foreach ($legendItems as [$col, $lbl, $txtCol]) {
+            $out[] = sprintf('<rect x="%d" y="%d" width="20" height="6" rx="3" fill="%s"/>', $cursorX, $legY - 5, $col);
+            $out[] = sprintf('<text x="%d" y="%d" fill="%s" font-family="Arial,Helvetica,sans-serif" font-size="11" font-weight="600">%s</text>', $cursorX + 26, $legY + 2, $txtCol, $esc($lbl));
+            $cursorX += 26 + (int) round(mb_strlen($lbl) * 6.6) + 20;
         }
         $out[] = sprintf('<text x="%d" y="%d" text-anchor="end" fill="#94a3b8" font-family="Arial,Helvetica,sans-serif" font-size="10.5" font-weight="600">LIBRENMS OPS HUB</text>', $w - 32, $legY + 2);
 

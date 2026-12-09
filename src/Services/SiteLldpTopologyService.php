@@ -24,17 +24,18 @@ final class SiteLldpTopologyService
 {
     /**
      * Standardized NOC link utilization color palette for native LibreNMS Custom Maps
-     * (0–49% Normal, 50–74% Moderate, 75–89% High, 90–99% Critical, 100%+ Saturated).
+     * (-2 Link/Device Down in bright red, -1 Unknown Speed in slate grey,
+     *  0–49% Normal, 50–74% Moderate, 75–89% High, 90–99% Critical, 100%+ Saturated).
      *
      * @var array<string, string>
      */
     public const DEFAULT_LEGEND_COLOURS = [
-        '-2' => '#b91c1c',
+        '-2' => '#dc2626',
         '-1' => '#94a3b8',
         '0' => '#16a34a',
         '50' => '#eab308',
         '75' => '#f97316',
-        '90' => '#dc2626',
+        '90' => '#e11d48',
         '100' => '#9333ea',
     ];
 
@@ -136,6 +137,10 @@ final class SiteLldpTopologyService
         }
 
         $rawLinks = $this->querySiteLinks($deviceIds);
+        $lacpBundles = $this->queryLacpMemberGroups($deviceIds);
+        if ($lacpBundles !== []) {
+            $rawLinks = self::augmentDownLacpMembers($rawLinks, $lacpBundles, $deviceMap);
+        }
         $deps = $this->querySiteDependencies($deviceIds);
 
         return array_merge(self::layoutGraph($deviceMap, $rawLinks, $authorizedDeviceIds), ['dependencies' => $deps]);
@@ -268,7 +273,8 @@ final class SiteLldpTopologyService
             $speedBps = (float) ($l['ifSpeed'] ?? 0);
             $utilPct = (float) ($l['util_pct'] ?? 0);
             $errors = (int) ($l['err_discards'] ?? 0);
-            $operUp = strtolower((string) ($l['ifOperStatus'] ?? 'up')) === 'up';
+            $operUp = strtolower((string) ($l['ifOperStatus'] ?? 'up')) === 'up'
+                && (empty($l['remote_ifOperStatus']) || strtolower((string) $l['remote_ifOperStatus']) === 'up');
 
             $linkStatus = ! $operUp ? 'down' : ($errors > 0 || $utilPct >= 80.0 ? 'degraded' : 'up');
             $pairA = strcmp($srcKey, $dstKey) <= 0 ? $srcKey : $dstKey;
@@ -407,7 +413,10 @@ final class SiteLldpTopologyService
                 usort($members, static fn (array $a, array $b): int => strnatcasecmp($a['src'].'|'.$a['dst'], $b['src'].'|'.$b['dst']));
                 foreach ($members as $mIdx => $m) {
                     $mSpd = self::formatSpeed((float) $m['speed_bps']);
-                    $mUtilTxt = ((float) $m['util_pct']) > 0 ? (' · '.round((float) $m['util_pct'], 0).'%') : '';
+                    $mIsDown = $m['status'] === 'down';
+                    $mUtilTxt = $mIsDown
+                        ? ($mSpd !== '' ? ' · DOWN' : 'DOWN')
+                        : (((float) $m['util_pct']) > 0 ? (' · '.round((float) $m['util_pct'], 0).'%') : '');
                     $mWidth = ((float) $m['speed_bps']) >= 10_000_000_000 ? 3.0 : (((float) $m['speed_bps']) >= 1_000_000_000 ? 2.2 : 1.5);
                     $edges[] = [
                         'source' => $u,
@@ -424,7 +433,7 @@ final class SiteLldpTopologyService
                         'util_pct' => round((float) $m['util_pct'], 1),
                         'edge_width' => $mWidth,
                         'label' => trim($mSpd.$mUtilTxt),
-                        'tooltip' => $m['pair_text'].' (LAG member '.($mIdx + 1).'/'.$memberCnt.')',
+                        'tooltip' => $m['pair_text'].' (LAG member '.($mIdx + 1).'/'.$memberCnt.($mIsDown ? ' · DOWN' : '').')',
                         'status' => $m['status'],
                         'errors' => (int) $m['errors'],
                     ];
@@ -435,7 +444,10 @@ final class SiteLldpTopologyService
             $perLinkSpd = self::formatSpeed($eb['total_speed_bps'] / max(1, $eb['link_count']));
             $cntPrefix = $eb['link_count'] > 1 ? ($eb['link_count'].'x ') : '';
             $speedLabel = trim($cntPrefix.$perLinkSpd);
-            $utilTxt = $eb['max_util'] > 0 ? (' · '.round($eb['max_util'], 0).'%') : '';
+            $isDown = $eb['status'] === 'down';
+            $utilTxt = $isDown
+                ? ($speedLabel !== '' ? ' · DOWN' : 'DOWN')
+                : ($eb['max_util'] > 0 ? (' · '.round($eb['max_util'], 0).'%') : '');
             $edgeWidth = ($eb['total_speed_bps'] >= 10_000_000_000 || $eb['link_count'] > 1)
                 ? 3.5
                 : ($eb['total_speed_bps'] >= 1_000_000_000 ? 2.5 : 1.5);
@@ -854,10 +866,12 @@ final class SiteLldpTopologyService
                     $e['label_x'] = $e['mx'];
                     $e['label_y'] = $busY;
                 } elseif ($lagCnt > 1) {
-                    // Parallel physical vertical LACP cables (offset symmetrically left/right with independent port labels!)
-                    $dx = (int) round($lagOffset * ($lagCnt === 2 ? 56 : ($lagCnt === 3 ? 44 : 36)));
+                    // Parallel physical vertical LACP cables (offset symmetrically left/right with zero midpoint pill overlap!)
+                    $stepX = $lagCnt === 2 ? 104 : ($lagCnt === 3 ? 68 : 54);
+                    $dx = (int) round($lagOffset * $stepX);
                     $xTrack = (int) ($s['cx'] + $dx);
-                    $busY = $mixedGap ? ($y2Edge - 48) : $defaultMidY;
+                    $baseBusY = $mixedGap ? ($y2Edge - 48) : $defaultMidY;
+                    $busY = $lagCnt >= 3 ? (int) ($baseBusY + (($lagIdx % 2 === 0 ? -1 : 1) * 16)) : $baseBusY;
                     $yTopStep = (int) ($y1Edge + 40);
                     $yBotStep = (int) ($y2Edge - 36);
                     $e['mx'] = $xTrack;
@@ -868,9 +882,10 @@ final class SiteLldpTopologyService
                     ];
                     $sideSign = $dx < 0 ? -1 : 1;
                     $srcPortY = $mixedGap ? ($defaultMidY + 24) : ($yTopStep + 10);
-                    $e['source_port_pos'] = ['x' => (int) ($xTrack + ($sideSign * 30)), 'y' => (int) $srcPortY];
-                    $e['target_port_pos'] = ['x' => (int) ($xTrack + ($sideSign * 30)), 'y' => (int) ($t['y'] - 16)];
-                    $e['svg_path'] = sprintf('M %d %d C %d %d, %d %d, %d %d', $s['cx'], $y1Edge, $xTrack, $yTopStep, $xTrack, $yBotStep, $t['cx'], $y2Edge);
+                    $e['source_port_pos'] = ['x' => (int) ($xTrack + ($sideSign * 28)), 'y' => (int) $srcPortY];
+                    $e['target_port_pos'] = ['x' => (int) ($xTrack + ($sideSign * 28)), 'y' => (int) ($t['y'] - 16)];
+                    $curveX = (int) round($s['cx'] + ($dx * 1.333));
+                    $e['svg_path'] = sprintf('M %d %d C %d %d, %d %d, %d %d', $s['cx'], $y1Edge, $curveX, $yTopStep, $curveX, $yBotStep, $t['cx'], $y2Edge);
                     $e['label_x'] = $xTrack;
                     $e['label_y'] = $busY;
                 } else {
@@ -1062,14 +1077,205 @@ final class SiteLldpTopologyService
     }
 
     /**
+     * Synthesize missing operationally-DOWN LACP/LAG sibling member links using LibreNMS `ports_stack`.
+     *
+     * When one fiber in a 2–4 member LACP trunk drops, LibreNMS LLDP discovery removes that dead
+     * neighbor row from `links`, leaving only the surviving UP sibling(s). Using `ports_stack`, we
+     * locate any admin-UP / oper-DOWN sibling member in the same LAG bundle and synthesize a physical
+     * down link bound to its real LibreNMS `port_id` so it renders RED (`10G · DOWN`) beside the green sibling.
+     *
+     * Pairs opposite-side down members 1-to-1 when both switches are monitored to prevent duplicate lines.
+     *
+     * @param array<int, array<string, mixed>> $rawLinks
+     * @param array<int, array{
+     *   device_id:int,
+     *   lag_port_id:int,
+     *   lag_name:string,
+     *   members:array<int, array{port_id:int, ifName:string, ifDescr?:string, ifOperStatus:string, ifAdminStatus:string, ifSpeed:float}>
+     * }> $lacpBundles
+     * @param array<int, array<string, mixed>> $deviceMap
+     * @return array<int, array<string, mixed>>
+     */
+    public static function augmentDownLacpMembers(array $rawLinks, array $lacpBundles, array $deviceMap = []): array
+    {
+        if ($rawLinks === [] || $lacpBundles === []) {
+            return $rawLinks;
+        }
+
+        $linkedPortIds = [];
+        $portPeerMap = [];
+        foreach ($rawLinks as $l) {
+            $srcDev = (int) ($l['local_device_id'] ?? 0);
+            $srcPort = (int) ($l['local_port_id'] ?? 0);
+            $dstDev = (int) ($l['remote_device_id'] ?? 0);
+            $dstPort = (int) ($l['remote_port_id'] ?? 0);
+            $dstHost = trim((string) ($l['remote_hostname'] ?? ''));
+
+            if ($srcPort > 0) {
+                $linkedPortIds[$srcPort] = true;
+                if ($dstDev > 0 || $dstHost !== '') {
+                    $portPeerMap[$srcPort] = [
+                        'remote_device_id' => $dstDev,
+                        'remote_hostname' => $dstHost,
+                        'remote_status' => (int) ($l['remote_status'] ?? 1),
+                        'remote_platform' => (string) ($l['remote_platform'] ?? ''),
+                    ];
+                }
+            }
+            if ($dstPort > 0) {
+                $linkedPortIds[$dstPort] = true;
+                if ($srcDev > 0) {
+                    $srcHost = (string) ($deviceMap[$srcDev]['hostname'] ?? ($l['local_hostname'] ?? ('device-'.$srcDev)));
+                    $portPeerMap[$dstPort] = [
+                        'remote_device_id' => $srcDev,
+                        'remote_hostname' => $srcHost,
+                        'remote_status' => (int) ($deviceMap[$srcDev]['status'] ?? 1),
+                        'remote_platform' => '',
+                    ];
+                }
+            }
+        }
+
+        // Collect down members per directed (local_device_id -> remote_peer_key)
+        $directedDown = [];
+        foreach ($lacpBundles as $bundle) {
+            $devId = (int) ($bundle['device_id'] ?? 0);
+            $members = is_array($bundle['members'] ?? null) ? $bundle['members'] : [];
+            if ($devId <= 0 || count($members) < 2) {
+                continue;
+            }
+
+            $targets = [];
+            foreach ($members as $m) {
+                $pid = (int) ($m['port_id'] ?? 0);
+                if ($pid > 0 && isset($portPeerMap[$pid])) {
+                    $peer = $portPeerMap[$pid];
+                    $tKey = $peer['remote_device_id'] > 0
+                        ? ('d:'.$peer['remote_device_id'])
+                        : ('h:'.strtolower($peer['remote_hostname']));
+                    $targets[$tKey] = $peer;
+                }
+            }
+
+            // Guard against split MC-LAG / vPC bundles across multiple chassis: only synthesize when active sibling(s) point to 1 peer
+            if (count($targets) !== 1) {
+                continue;
+            }
+            $peerKey = (string) array_key_first($targets);
+            $peer = $targets[$peerKey];
+
+            foreach ($members as $m) {
+                $pid = (int) ($m['port_id'] ?? 0);
+                if ($pid <= 0 || isset($linkedPortIds[$pid])) {
+                    continue;
+                }
+                $adminUp = strtolower((string) ($m['ifAdminStatus'] ?? 'up')) === 'up';
+                $operUp = strtolower((string) ($m['ifOperStatus'] ?? 'up')) === 'up';
+                if (! $adminUp || $operUp) {
+                    continue;
+                }
+                $directedDown[$devId][$peerKey][] = [
+                    'device_id' => $devId,
+                    'peer' => $peer,
+                    'port_id' => $pid,
+                    'ifName' => (string) ($m['ifName'] ?? ''),
+                    'ifDescr' => (string) ($m['ifDescr'] ?? ''),
+                    'ifOperStatus' => (string) ($m['ifOperStatus'] ?? 'down'),
+                    'ifSpeed' => (float) ($m['ifSpeed'] ?? 0),
+                ];
+            }
+        }
+
+        if ($directedDown === []) {
+            return $rawLinks;
+        }
+
+        $augmented = $rawLinks;
+        $processedPairs = [];
+        foreach ($directedDown as $devId => $byPeer) {
+            foreach ($byPeer as $peerKey => $listA) {
+                $remoteDevId = (int) ($listA[0]['peer']['remote_device_id'] ?? 0);
+                $pairKey = $remoteDevId > 0
+                    ? (min($devId, $remoteDevId).'|'.max($devId, $remoteDevId))
+                    : ($devId.'|'.$peerKey);
+                if (isset($processedPairs[$pairKey])) {
+                    continue;
+                }
+                $processedPairs[$pairKey] = true;
+
+                usort($listA, static fn (array $a, array $b): int => strnatcasecmp($a['ifName'], $b['ifName']));
+                $listB = ($remoteDevId > 0 && isset($directedDown[$remoteDevId]['d:'.$devId]))
+                    ? $directedDown[$remoteDevId]['d:'.$devId]
+                    : [];
+                if ($listB !== []) {
+                    usort($listB, static fn (array $a, array $b): int => strnatcasecmp($a['ifName'], $b['ifName']));
+                }
+
+                $count = max(count($listA), count($listB));
+                for ($i = 0; $i < $count; $i++) {
+                    $a = $listA[$i] ?? null;
+                    $b = $listB[$i] ?? null;
+                    if ($a !== null) {
+                        $augmented[] = [
+                            'local_device_id' => $a['device_id'],
+                            'local_port_id' => $a['port_id'],
+                            'remote_device_id' => $a['peer']['remote_device_id'],
+                            'remote_port_id' => $b !== null ? $b['port_id'] : null,
+                            'remote_hostname' => $a['peer']['remote_hostname'],
+                            'remote_port' => $b !== null ? $b['ifName'] : '',
+                            'remote_platform' => $a['peer']['remote_platform'],
+                            'protocol' => 'LACP',
+                            'local_ifName' => $a['ifName'],
+                            'local_ifDescr' => $a['ifDescr'],
+                            'remote_ifName' => $b !== null ? $b['ifName'] : '',
+                            'remote_ifDescr' => $b !== null ? $b['ifDescr'] : '',
+                            'ifOperStatus' => $a['ifOperStatus'],
+                            'remote_ifOperStatus' => $b !== null ? $b['ifOperStatus'] : '',
+                            'ifSpeed' => max($a['ifSpeed'], $b !== null ? $b['ifSpeed'] : 0.0),
+                            'remote_status' => $a['peer']['remote_status'],
+                            'util_pct' => 0.0,
+                            'err_discards' => 0,
+                        ];
+                    } elseif ($b !== null) {
+                        $augmented[] = [
+                            'local_device_id' => $b['device_id'],
+                            'local_port_id' => $b['port_id'],
+                            'remote_device_id' => $b['peer']['remote_device_id'],
+                            'remote_port_id' => null,
+                            'remote_hostname' => $b['peer']['remote_hostname'],
+                            'remote_port' => '',
+                            'remote_platform' => $b['peer']['remote_platform'],
+                            'protocol' => 'LACP',
+                            'local_ifName' => $b['ifName'],
+                            'local_ifDescr' => $b['ifDescr'],
+                            'remote_ifName' => '',
+                            'remote_ifDescr' => '',
+                            'ifOperStatus' => $b['ifOperStatus'],
+                            'remote_ifOperStatus' => '',
+                            'ifSpeed' => $b['ifSpeed'],
+                            'remote_status' => $b['peer']['remote_status'],
+                            'util_pct' => 0.0,
+                            'err_discards' => 0,
+                        ];
+                    }
+                }
+            }
+        }
+
+        return $augmented;
+    }
+
+    /**
      * @param array<int, array{id:int, device_id:?int, label:string}> $existingNodes
      * @param array<int, array{id:int, node1_id:int, node2_id:int, port_id:?int}> $existingEdges
      * @param array<int, int> $activeDiscoveredNodeIds Existing CustomMapNode IDs matched in current LLDP run.
      * @param array<int, string> $activeEdgeSignatures Canonical `"min(n1,n2):max(n1,n2):port_id"` of current LLDP edges.
      * @param array{managed_node_ids?:array<int,int>, managed_edge_ids?:array<int,int>, missing_since?:array<string,string>} $manifest
+     * @param array<int, int> $downPortIds Port IDs confirmed operationally DOWN (admin UP) in LibreNMS `ports`.
      * @return array{
      *   preserved_manual_node_ids: array<int, int>,
      *   preserved_manual_edge_ids: array<int, int>,
+     *   preserved_down_edge_ids: array<int, int>,
      *   mark_missing_node_ids: array<int, int>,
      *   delete_node_ids: array<int, int>,
      *   delete_edge_ids: array<int, int>,
@@ -1084,6 +1290,7 @@ final class SiteLldpTopologyService
         array $manifest,
         int $retentionDays = 7,
         ?int $now = null,
+        array $downPortIds = [],
     ): array {
         $nowTs = $now ?? time();
         $nowIso = gmdate('c', $nowTs);
@@ -1094,6 +1301,7 @@ final class SiteLldpTopologyService
         $missingSince = is_array($manifest['missing_since'] ?? null) ? $manifest['missing_since'] : [];
         $activeNodeSet = array_fill_keys($activeDiscoveredNodeIds, true);
         $activeEdgeSet = array_fill_keys($activeEdgeSignatures, true);
+        $downPortSet = array_fill_keys(array_map('intval', $downPortIds), true);
 
         $manualNodes = [];
         $markMissing = [];
@@ -1120,7 +1328,9 @@ final class SiteLldpTopologyService
             }
         }
 
+        $deletedNodeSet = array_fill_keys($deleteNodes, true);
         $manualEdges = [];
+        $preservedDownEdges = [];
         $deleteEdges = [];
         $hasCurrentEdges = $activeEdgeSignatures !== [];
 
@@ -1136,15 +1346,23 @@ final class SiteLldpTopologyService
             }
             $a = min((int) $ee['node1_id'], (int) $ee['node2_id']);
             $b = max((int) $ee['node1_id'], (int) $ee['node2_id']);
-            $sig = $a.':'.$b.':'.((int) ($ee['port_id'] ?? 0));
+            $portId = (int) ($ee['port_id'] ?? 0);
+            $sig = $a.':'.$b.':'.$portId;
             if (! isset($activeEdgeSet[$sig])) {
-                $deleteEdges[] = $eid;
+                $endpointsAlive = ! isset($deletedNodeSet[$a]) && ! isset($deletedNodeSet[$b]);
+                if ($endpointsAlive && $portId > 0 && isset($downPortSet[$portId])) {
+                    // Operationally DOWN link (e.g. broken LACP fiber after LLDP purged it) -> preserve so LibreNMS shows it RED!
+                    $preservedDownEdges[] = $eid;
+                } else {
+                    $deleteEdges[] = $eid;
+                }
             }
         }
 
         return [
             'preserved_manual_node_ids' => $manualNodes,
             'preserved_manual_edge_ids' => $manualEdges,
+            'preserved_down_edge_ids' => $preservedDownEdges,
             'mark_missing_node_ids' => $markMissing,
             'delete_node_ids' => $deleteNodes,
             'delete_edge_ids' => $deleteEdges,
@@ -1255,10 +1473,21 @@ final class SiteLldpTopologyService
                 $map->save();
                 // Generate / refresh the architectural SVG swimlane blueprint (never overwrites user-uploaded floor plans)
                 CustomMapBlueprintKit::syncLibreNmsBackground($map, $locationName, $graph);
-            } elseif ($map->name !== $mapName && $map->menu_group === 'Ops Hub Sites') {
-                // Keep name synced if site was renamed, without creating a duplicate map
-                $map->name = $mapName;
-                $map->save();
+            } elseif ($map->menu_group === 'Ops Hub Sites') {
+                $dirtyMap = false;
+                if ($map->name !== $mapName) {
+                    // Keep name synced if site was renamed, without creating a duplicate map
+                    $map->name = $mapName;
+                    $dirtyMap = true;
+                }
+                if ($hasLegendColours && (($map->legend_colours['-2'] ?? null) !== self::DEFAULT_LEGEND_COLOURS['-2'])) {
+                    $map->legend_colours = self::DEFAULT_LEGEND_COLOURS;
+                    $map->legend_steps = count(self::DEFAULT_LEGEND_COLOURS) - 2;
+                    $dirtyMap = true;
+                }
+                if ($dirtyMap) {
+                    $map->save();
+                }
             }
 
             $existingNodeModels = $existing !== null
@@ -1404,6 +1633,7 @@ final class SiteLldpTopologyService
                     $hasEdgeArrowType,
                     $hasEdgeArrowScale,
                 ): void {
+                    $isDown = (($e['status'] ?? 'up') === 'down');
                     $cmEdge->custom_map_node1_id = $n1;
                     $cmEdge->custom_map_node2_id = $n2;
                     $waypoints = is_array($e['waypoints'] ?? null) ? $e['waypoints'] : null;
@@ -1411,16 +1641,18 @@ final class SiteLldpTopologyService
                     $cmEdge->style = $hasEdgeWaypoints ? 'angled' : (string) ($e['edge_style'] ?? 'continuous');
                     $cmEdge->text_face = 'arial';
                     $cmEdge->text_size = 10;
-                    $cmEdge->text_colour = '#334155';
-                    $cmEdge->showpct = true;
+                    $cmEdge->text_colour = $isDown ? '#dc2626' : '#334155';
+                    $cmEdge->showpct = ! $isDown;
                     $cmEdge->mid_x = (int) ($useVia && isset($e['via_mx']) ? $e['via_mx'] : $e['mx']);
                     $cmEdge->mid_y = (int) ($useVia && isset($e['via_my']) ? $e['via_my'] : $e['my']);
                     if ($hasEdgeShowBps) {
                         $cmEdge->showbps = false;
                     }
                     if ($hasEdgeLabel) {
-                        // Port numbers are placed near each device as crisp text nodes; keep cable midpoint clean with speed
-                        $cmEdge->label = mb_substr((string) ($e['speed_label'] ?? ''), 0, 100);
+                        // Port numbers are placed near each device as crisp text nodes; keep cable midpoint clean with speed (+ DOWN when failed)
+                        $spdLbl = trim((string) ($e['speed_label'] ?? ''));
+                        $edgeLbl = $isDown ? ($spdLbl !== '' ? $spdLbl.' · DOWN' : 'DOWN') : $spdLbl;
+                        $cmEdge->label = mb_substr($edgeLbl, 0, 100);
                     }
                     if ($hasEdgeFixedWidth) {
                         $cmEdge->fixed_width = (float) ($e['edge_width'] ?? 2.5);
@@ -1444,6 +1676,21 @@ final class SiteLldpTopologyService
                     if (! $preserveLayout) {
                         $applyEdgeStyle($cmEdge);
                         $cmEdge->save();
+                    } else {
+                        // Sync live UP/DOWN visual label state without overwriting manual waypoints or coordinates
+                        $isDown = (($e['status'] ?? 'up') === 'down');
+                        $spdLbl = trim((string) ($e['speed_label'] ?? ''));
+                        $targetLabel = mb_substr($isDown ? ($spdLbl !== '' ? $spdLbl.' · DOWN' : 'DOWN') : $spdLbl, 0, 100);
+                        $targetColour = $isDown ? '#dc2626' : '#334155';
+                        $targetShowPct = ! $isDown;
+                        if ((bool) $cmEdge->showpct !== $targetShowPct || (string) $cmEdge->text_colour !== $targetColour || ($hasEdgeLabel && (string) ($cmEdge->label ?? '') !== $targetLabel)) {
+                            $cmEdge->showpct = $targetShowPct;
+                            $cmEdge->text_colour = $targetColour;
+                            if ($hasEdgeLabel) {
+                                $cmEdge->label = $targetLabel;
+                            }
+                            $cmEdge->save();
+                        }
                     }
                     $activeManagedEdgeIds[] = (int) $cmEdge->custom_map_edge_id;
                     continue;
@@ -1519,6 +1766,63 @@ final class SiteLldpTopologyService
                 }
             }
 
+            // Query operationally DOWN ports among existing managed edges so failed cables stay RED even after LLDP drops them
+            $existingManagedPortIds = array_values(array_unique(array_filter(array_map(
+                static fn (array $ee): int => (int) ($ee['port_id'] ?? 0),
+                $existingEdgeSummary
+            ), static fn (int $pid): bool => $pid > 0)));
+            $downPortIds = $this->queryDownPortIds($existingManagedPortIds);
+
+            // Apply non-destructive diff: NEVER remove manual nodes/edges or operationally-DOWN links!
+            $diff = self::planCustomMapDiff(
+                $existingNodeSummary,
+                $existingEdgeSummary,
+                $activeManagedNodeIds,
+                $activeEdgeSigs,
+                $locManifest,
+                $retentionDays,
+                null,
+                $downPortIds,
+            );
+
+            // Preserve operationally-DOWN managed edges (mark red `· DOWN` label and retain their port-tag nodes)
+            $existingEdgeById = [];
+            foreach ($existingEdgeModels as $eeModel) {
+                $existingEdgeById[(int) $eeModel->custom_map_edge_id] = $eeModel;
+            }
+            foreach ($diff['preserved_down_edge_ids'] as $downEid) {
+                $downEdge = $existingEdgeById[$downEid] ?? null;
+                if ($downEdge === null) {
+                    continue;
+                }
+                $activeManagedEdgeIds[] = $downEid;
+                $downEdge->showpct = false;
+                $downEdge->text_colour = '#dc2626';
+                if ($hasEdgeLabel) {
+                    $curLbl = trim((string) ($downEdge->label ?? ''));
+                    if ($curLbl === '') {
+                        $downEdge->label = 'DOWN';
+                    } elseif (! str_ends_with(strtoupper($curLbl), 'DOWN')) {
+                        $downEdge->label = mb_substr($curLbl.' · DOWN', 0, 100);
+                    }
+                }
+                $downEdge->save();
+
+                // Retain existing near-device port-tag text nodes for this preserved DOWN edge
+                $da = min((int) $downEdge->custom_map_node1_id, (int) $downEdge->custom_map_node2_id);
+                $db = max((int) $downEdge->custom_map_node1_id, (int) $downEdge->custom_map_node2_id);
+                $dSig = $da.':'.$db.':'.((int) ($downEdge->port_id ?? 0));
+                foreach (['src', 'dst'] as $endKey) {
+                    $tagKey = $dSig.':'.$endKey;
+                    if (! isset($nextPortLabelMap[$tagKey]) && isset($prevPortLabelMap[$tagKey])) {
+                        $prevTagId = (int) $prevPortLabelMap[$tagKey];
+                        if (isset($existingPortLabelById[$prevTagId])) {
+                            $nextPortLabelMap[$tagKey] = $prevTagId;
+                        }
+                    }
+                }
+            }
+
             // Delete only stale auto-generated port-label nodes from previous syncs
             $activePortLabelIdSet = array_fill_keys(array_values($nextPortLabelMap), true);
             $stalePortLabelIds = array_values(array_filter(
@@ -1528,16 +1832,6 @@ final class SiteLldpTopologyService
             if ($stalePortLabelIds !== []) {
                 CustomMapNode::query()->whereIn('custom_map_node_id', $stalePortLabelIds)->delete();
             }
-
-            // Apply non-destructive diff: NEVER remove manual nodes or manual edges!
-            $diff = self::planCustomMapDiff(
-                $existingNodeSummary,
-                $existingEdgeSummary,
-                $activeManagedNodeIds,
-                $activeEdgeSigs,
-                $locManifest,
-                $retentionDays,
-            );
 
             if ($diff['delete_edge_ids'] !== []) {
                 CustomMapEdge::query()->whereIn('custom_map_edge_id', $diff['delete_edge_ids'])->delete();
@@ -1613,6 +1907,7 @@ final class SiteLldpTopologyService
                     'lk.local_device_id',
                     'lk.local_port_id',
                     'lk.remote_device_id',
+                    'lk.remote_port_id',
                     'lk.remote_hostname',
                     'lk.remote_port',
                     'lk.remote_platform',
@@ -1622,12 +1917,138 @@ final class SiteLldpTopologyService
                     'rp.ifName as remote_ifName',
                     'rp.ifDescr as remote_ifDescr',
                     'p.ifOperStatus',
+                    'rp.ifOperStatus as remote_ifOperStatus',
                     'p.ifSpeed',
                     'rd.status as remote_status',
                     DB::raw('CASE WHEN p.ifSpeed > 0 THEN GREATEST(COALESCE(p.ifInOctets_rate,0), COALESCE(p.ifOutOctets_rate,0)) * 8 / p.ifSpeed * 100 ELSE 0 END as util_pct'),
                     DB::raw('(COALESCE(p.ifInErrors_delta,0) + COALESCE(p.ifOutErrors_delta,0) + COALESCE(ps.ifInDiscards_delta,0) + COALESCE(ps.ifOutDiscards_delta,0)) as err_discards'),
                 ])
                 ->map(static fn ($r): array => (array) $r)
+                ->all();
+        } catch (Throwable) {
+            return [];
+        }
+    }
+
+    /**
+     * Query LACP / LAG bundles and their physical member ports from LibreNMS `ports_stack`
+     * (guarded for both modern `high_ifIndex`/`low_ifIndex` and legacy `port_id_high`/`port_id_low` schemas).
+     *
+     * @param array<int, int> $deviceIds
+     * @return array<int, array{
+     *   device_id:int,
+     *   lag_port_id:int,
+     *   lag_name:string,
+     *   members:array<int, array{port_id:int, ifName:string, ifDescr:string, ifOperStatus:string, ifAdminStatus:string, ifSpeed:float}>
+     * }>
+     */
+    private function queryLacpMemberGroups(array $deviceIds): array
+    {
+        if ($deviceIds === []) {
+            return [];
+        }
+
+        try {
+            if (! Schema::hasTable('ports_stack') || ! Schema::hasTable('ports')) {
+                return [];
+            }
+
+            $highCol = Schema::hasColumn('ports_stack', 'high_ifIndex') ? 'high_ifIndex' : 'port_id_high';
+            $lowCol = Schema::hasColumn('ports_stack', 'low_ifIndex') ? 'low_ifIndex' : 'port_id_low';
+
+            $rows = DB::table('ports_stack as ps')
+                ->join('ports as hp', function ($j) use ($highCol): void {
+                    $j->on('hp.device_id', '=', 'ps.device_id')->on('hp.ifIndex', '=', 'ps.'.$highCol);
+                })
+                ->join('ports as lp', function ($j) use ($lowCol): void {
+                    $j->on('lp.device_id', '=', 'ps.device_id')->on('lp.ifIndex', '=', 'ps.'.$lowCol);
+                })
+                ->whereIn('ps.device_id', $deviceIds)
+                ->where('hp.deleted', 0)
+                ->where('lp.deleted', 0)
+                ->where('hp.ifAdminStatus', 'up')
+                ->where('ps.'.$highCol, '>', 0)
+                ->where('ps.'.$lowCol, '>', 0)
+                ->whereColumn('ps.'.$highCol, '!=', 'ps.'.$lowCol)
+                ->limit(1000)
+                ->get([
+                    'ps.device_id',
+                    'hp.port_id as lag_port_id',
+                    'hp.ifName as lag_name',
+                    'hp.ifType as lag_type',
+                    'lp.port_id as member_port_id',
+                    'lp.ifName as member_ifName',
+                    'lp.ifDescr as member_ifDescr',
+                    'lp.ifOperStatus as member_oper',
+                    'lp.ifAdminStatus as member_admin',
+                    'lp.ifSpeed as member_speed',
+                ]);
+
+            $bundles = [];
+            foreach ($rows as $r) {
+                $lagName = trim((string) ($r->lag_name ?? ''));
+                $lagType = strtolower(trim((string) ($r->lag_type ?? '')));
+                $isLag = $lagType === 'ieee8023adlag'
+                    || preg_match('/^(po|port-channel|ae|lag|bond|eth-trunk|trk|bge|aggr|linkagg)/i', $lagName) === 1;
+                if (! $isLag) {
+                    continue;
+                }
+
+                $key = ((int) $r->device_id).':'.((int) $r->lag_port_id);
+                if (! isset($bundles[$key])) {
+                    $bundles[$key] = [
+                        'device_id' => (int) $r->device_id,
+                        'lag_port_id' => (int) $r->lag_port_id,
+                        'lag_name' => $lagName,
+                        'members' => [],
+                    ];
+                }
+                $mPid = (int) $r->member_port_id;
+                $bundles[$key]['members'][$mPid] = [
+                    'port_id' => $mPid,
+                    'ifName' => (string) ($r->member_ifName ?? ''),
+                    'ifDescr' => (string) ($r->member_ifDescr ?? ''),
+                    'ifOperStatus' => (string) ($r->member_oper ?? 'up'),
+                    'ifAdminStatus' => (string) ($r->member_admin ?? 'up'),
+                    'ifSpeed' => (float) ($r->member_speed ?? 0),
+                ];
+            }
+
+            foreach ($bundles as &$b) {
+                $b['members'] = array_values($b['members']);
+            }
+            unset($b);
+
+            return array_values($bundles);
+        } catch (Throwable) {
+            return [];
+        }
+    }
+
+    /**
+     * Return port IDs from the given list that are confirmed operationally DOWN while admin UP in LibreNMS `ports`.
+     *
+     * @param array<int, int> $portIds
+     * @return array<int, int>
+     */
+    private function queryDownPortIds(array $portIds): array
+    {
+        if ($portIds === []) {
+            return [];
+        }
+
+        try {
+            if (! Schema::hasTable('ports')) {
+                return [];
+            }
+
+            return DB::table('ports')
+                ->whereIn('port_id', $portIds)
+                ->where('deleted', 0)
+                ->whereRaw('LOWER(COALESCE(ifAdminStatus, ?)) = ?', ['up', 'up'])
+                ->whereRaw('LOWER(COALESCE(ifOperStatus, ?)) != ?', ['up', 'up'])
+                ->pluck('port_id')
+                ->map(static fn ($id): int => (int) $id)
                 ->all();
         } catch (Throwable) {
             return [];

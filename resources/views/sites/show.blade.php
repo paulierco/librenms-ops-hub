@@ -372,14 +372,15 @@
                     @foreach($lgEdges as $e)
                         @php
                             $uPct = (float) ($e['util_pct'] ?? 0);
-                            $eCol = $e['status'] === 'down'
+                            $isDownEdge = ($e['status'] ?? 'up') === 'down';
+                            $eCol = $isDownEdge
                                 ? '#dc2626'
-                                : ($uPct >= 100 ? '#9333ea' : ($uPct >= 90 ? '#dc2626' : ($uPct >= 75 || $e['status'] === 'degraded' ? '#f97316' : ($uPct >= 50 ? '#eab308' : '#16a34a'))));
-                            $dash = $e['status'] === 'down' ? 'stroke-dasharray="6,4"' : '';
+                                : ($uPct >= 100 ? '#9333ea' : ($uPct >= 90 ? '#e11d48' : ($uPct >= 75 || $e['status'] === 'degraded' ? '#f97316' : ($uPct >= 50 ? '#eab308' : '#16a34a'))));
+                            $dash = $isDownEdge ? 'stroke-dasharray="6,4"' : '';
                             $lx = (int) ($e['label_x'] ?? $e['mx']);
                             $ly = (int) ($e['label_y'] ?? $e['my']);
                             $spdLine = trim((string) ($e['label'] ?? ''));
-                            $lblW = max(54, min(124, mb_strlen($spdLine) * 6.5 + 16));
+                            $lblW = max(54, min(132, mb_strlen($spdLine) * 6.6 + 18));
                             $srcPort = trim((string) ($e['source_port_label'] ?? ''));
                             $dstPort = trim((string) ($e['target_port_label'] ?? ''));
                             $srcPos = is_array($e['source_port_pos'] ?? null) ? $e['source_port_pos'] : null;
@@ -394,8 +395,8 @@
                                       stroke="{{ $eCol }}" stroke-width="{{ $e['link_count'] > 1 ? 3.5 : 2.2 }}" {!! $dash !!} />
                             @endif
                             @if($spdLine !== '')
-                                <rect x="{{ $lx - (int) ($lblW / 2) }}" y="{{ $ly - 10 }}" width="{{ $lblW }}" height="20" rx="10" fill="#ffffff" stroke="{{ $eCol }}" stroke-width="1.2" />
-                                <text x="{{ $lx }}" y="{{ $ly + 3.5 }}" text-anchor="middle" fill="#1e293b" font-size="9.5" font-weight="600">{{ $spdLine }}</text>
+                                <rect x="{{ $lx - (int) ($lblW / 2) }}" y="{{ $ly - 10 }}" width="{{ $lblW }}" height="20" rx="10" fill="{{ $isDownEdge ? '#fef2f2' : '#ffffff' }}" stroke="{{ $eCol }}" stroke-width="{{ $isDownEdge ? '1.5' : '1.2' }}" />
+                                <text x="{{ $lx }}" y="{{ $ly + 3.5 }}" text-anchor="middle" fill="{{ $isDownEdge ? '#dc2626' : '#1e293b' }}" font-size="9.5" font-weight="{{ $isDownEdge ? '700' : '600' }}">{{ $spdLine }}</text>
                             @endif
                             @if($srcPort !== '' && $srcPos !== null)
                                 @php $spW = max(34, min(92, mb_strlen($srcPort) * 5.6 + 10)); @endphp

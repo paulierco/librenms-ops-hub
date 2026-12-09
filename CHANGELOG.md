@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.18.2 (2026-12-09)
+
+- **Red Failed LACP Cables That Persist Across LLDP Discovery (`SiteLldpTopologyService`, `CustomMapBlueprintKit`, `sites/show.blade.php`):**
+  - **Automatic Down LACP Sibling Detection (`ports_stack`):** When one fiber in a 2–4 member LACP/LAG trunk goes down and LibreNMS LLDP discovery removes that dead neighbor from `links`, Ops Hub now cross-checks `ports_stack` (schema-guarded for both modern `high_ifIndex`/`low_ifIndex` and legacy `port_id_high`/`port_id_low` columns) and synthesizes the missing operationally-DOWN (admin-UP) sibling bound to its real LibreNMS `port_id` — pairing both switches 1-to-1 so zero duplicate cables are created and MC-LAG splits are guarded.
+  - **Non-Destructive Down-Edge Preservation (`planCustomMapDiff` + `syncLibreNmsCustomMap`):** Managed Custom Map edges whose bound port is confirmed operationally DOWN (`ifAdminStatus = up`, `ifOperStatus != up`) are never pruned by scheduled syncs when LLDP drops the neighbor; their cable stays **bright RED (`#dc2626`)** via LibreNMS `legend_colours['-2']`, their near-device port tags remain intact, `showpct` is hidden while down (avoiding misleading `0%`), and their midpoint label switches cleanly to `<speed> · DOWN` (e.g. `10G · DOWN` / `1G · DOWN`) in bold red until recovery.
+  - **Accurate 7-Item Blueprint Legend & Clean Parallel Pill Spacing:** Updated the architectural SVG legend to separate **Link Down (`#dc2626`)** from **Unknown (`#94a3b8`)** matching real LibreNMS `CustomMapDataController` behavior, widened parallel 2-member vertical LACP tracks to `104px` (`±52px`) with centered Bezier curves so side-by-side `10G · 68%` and `10G · DOWN` pills never overlap, and added red-tinted `DOWN` pills on the Site 360° inline SVG.
+
 ## v0.18.1 (2026-12-09)
 
 - **Per-Member Parallel LACP Physical Cables (`SiteLldpTopologyService`):**

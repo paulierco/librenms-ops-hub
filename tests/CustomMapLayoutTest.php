@@ -334,6 +334,95 @@ final class CustomMapLayoutTest extends TestCase
         $this->assertStringContainsString('01 WAN &amp; SECURITY', $bgSvg);
         $this->assertStringContainsString('03 OT / INDUSTRIAL NETWORK', $bgSvg);
         $this->assertStringContainsString('0–49% Normal', $bgSvg);
+        $this->assertStringContainsString('Link Down', $bgSvg);
+        $this->assertSame('#dc2626', SiteLldpTopologyService::DEFAULT_LEGEND_COLOURS['-2']);
+    }
+
+    public function testDownLacpMemberSynthesizedFromPortsStackAndPreservedInRedOnSync(): void
+    {
+        $devices = [
+            1 => ['device_id' => 1, 'hostname' => 'sw-core-01', 'sysName' => 'sw-core-01', 'status' => 1, 'type' => 'network'],
+            2 => ['device_id' => 2, 'hostname' => 'sw-dist-01', 'sysName' => 'sw-dist-01', 'status' => 1, 'type' => 'network'],
+        ];
+
+        // After LLDP discovery runs during a fiber break, ONLY the surviving UP member remains in `links`!
+        $rawLinks = [
+            [
+                'local_device_id' => 1,
+                'local_port_id' => 101,
+                'remote_device_id' => 2,
+                'remote_port_id' => 201,
+                'remote_hostname' => 'sw-dist-01',
+                'local_ifName' => '1/1/20',
+                'remote_port' => '1/1/49',
+                'ifSpeed' => 10e9,
+                'util_pct' => 68,
+                'ifOperStatus' => 'up',
+                'remote_status' => 1,
+            ],
+        ];
+
+        // Both switches' `ports_stack` still show the 2-member LAG (plus a 3rd admin-down spare that must be ignored)
+        $lacpBundles = [
+            [
+                'device_id' => 1,
+                'lag_port_id' => 500,
+                'lag_name' => 'Port-channel1',
+                'members' => [
+                    ['port_id' => 101, 'ifName' => '1/1/20', 'ifDescr' => '1/1/20', 'ifOperStatus' => 'up', 'ifAdminStatus' => 'up', 'ifSpeed' => 10e9],
+                    ['port_id' => 102, 'ifName' => '1/1/21', 'ifDescr' => '1/1/21', 'ifOperStatus' => 'down', 'ifAdminStatus' => 'up', 'ifSpeed' => 10e9],
+                    ['port_id' => 103, 'ifName' => '1/1/22', 'ifDescr' => '1/1/22', 'ifOperStatus' => 'down', 'ifAdminStatus' => 'down', 'ifSpeed' => 10e9],
+                ],
+            ],
+            [
+                'device_id' => 2,
+                'lag_port_id' => 600,
+                'lag_name' => 'Port-channel1',
+                'members' => [
+                    ['port_id' => 201, 'ifName' => '1/1/49', 'ifDescr' => '1/1/49', 'ifOperStatus' => 'up', 'ifAdminStatus' => 'up', 'ifSpeed' => 10e9],
+                    ['port_id' => 202, 'ifName' => '1/1/50', 'ifDescr' => '1/1/50', 'ifOperStatus' => 'down', 'ifAdminStatus' => 'up', 'ifSpeed' => 10e9],
+                ],
+            ],
+        ];
+
+        $augmented = SiteLldpTopologyService::augmentDownLacpMembers($rawLinks, $lacpBundles, $devices);
+        $this->assertCount(2, $augmented, 'Opposite-side down LACP members must pair 1-to-1 into one synthesized down cable, ignoring admin-down spares');
+
+        $graph = SiteLldpTopologyService::layoutGraph($devices, $augmented);
+        $this->assertCount(2, $graph['edges']);
+
+        $byStatus = [];
+        foreach ($graph['edges'] as $e) {
+            $byStatus[$e['status']] = $e;
+        }
+        $this->assertArrayHasKey('up', $byStatus);
+        $this->assertArrayHasKey('down', $byStatus);
+        $this->assertSame('10G · 68%', $byStatus['up']['label']);
+        $this->assertSame('10G · DOWN', $byStatus['down']['label']);
+        $this->assertSame(102, $byStatus['down']['port_id']);
+        $this->assertSame(['1/1/21'], $byStatus['down']['source_ports']);
+        $this->assertSame(['1/1/50'], $byStatus['down']['target_ports']);
+
+        // planCustomMapDiff must also preserve operationally-DOWN managed edges even when missing from LLDP
+        $diff = SiteLldpTopologyService::planCustomMapDiff(
+            [
+                ['id' => 1, 'device_id' => 1, 'label' => 'sw-core-01'],
+                ['id' => 2, 'device_id' => 2, 'label' => 'sw-dist-01'],
+            ],
+            [
+                ['id' => 10, 'node1_id' => 1, 'node2_id' => 2, 'port_id' => 101], // active UP
+                ['id' => 11, 'node1_id' => 1, 'node2_id' => 2, 'port_id' => 102], // DOWN LACP member dropped from LLDP -> PRESERVE!
+                ['id' => 12, 'node1_id' => 1, 'node2_id' => 2, 'port_id' => 199], // old removed link (port not down) -> DELETE
+            ],
+            [1, 2],
+            ['1:2:101'],
+            ['managed_node_ids' => [1, 2], 'managed_edge_ids' => [10, 11, 12], 'missing_since' => []],
+            7,
+            time(),
+            [102],
+        );
+        $this->assertSame([11], $diff['preserved_down_edge_ids']);
+        $this->assertSame([12], $diff['delete_edge_ids']);
     }
 
     public function testParallelLacpMembersShowIndependentDownStatusAndFilterUnmonitoredLeafEndpoints(): void
