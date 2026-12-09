@@ -207,8 +207,12 @@ final class SiteLldpTopologyService
                 continue;
             }
 
-            $localPort = (string) ($l['local_ifName'] ?? 'port');
-            $remotePort = (string) ($l['remote_port'] ?? '');
+            $rawLocalPort = trim((string) (($l['local_ifName'] ?? '') ?: ($l['local_ifDescr'] ?? '')));
+            $rawRemotePort = trim((string) (($l['remote_ifName'] ?? '') ?: ($l['remote_port'] ?? '') ?: ($l['remote_ifDescr'] ?? '')));
+            $localPort = $rawLocalPort !== '' ? $rawLocalPort : 'port';
+            $remotePort = $rawRemotePort;
+            $shortLocal = self::shortPortName($rawLocalPort);
+            $shortRemote = self::shortPortName($rawRemotePort);
             $speedBps = (float) ($l['ifSpeed'] ?? 0);
             $utilPct = (float) ($l['util_pct'] ?? 0);
             $errors = (int) ($l['err_discards'] ?? 0);
@@ -219,8 +223,12 @@ final class SiteLldpTopologyService
             $pairB = strcmp($srcKey, $dstKey) <= 0 ? $dstKey : $srcKey;
             $bucketKey = $pairA.'|'.$pairB;
 
-            // Avoid counting exact reverse port duplicate twice
-            $portSig = $srcKey < $dstKey ? ($localPort.'|'.$remotePort) : ($remotePort.'|'.$localPort);
+            // Align port names with canonical bucket direction (pairA -> pairB)
+            $pSrc = $srcKey === $pairA ? $shortLocal : $shortRemote;
+            $pDst = $srcKey === $pairA ? $shortRemote : $shortLocal;
+            $rawSrc = $srcKey === $pairA ? $localPort : $remotePort;
+            $rawDst = $srcKey === $pairA ? $remotePort : $localPort;
+            $portSig = strtolower(($pSrc !== '' ? $pSrc : $rawSrc).'|'.($pDst !== '' ? $pDst : $rawDst));
 
             if (! isset($edgeBuckets[$bucketKey])) {
                 $edgeBuckets[$bucketKey] = [
@@ -229,6 +237,7 @@ final class SiteLldpTopologyService
                     'port_id' => ! empty($l['local_port_id']) ? (int) $l['local_port_id'] : null,
                     'link_count' => 0,
                     'seen_ports' => [],
+                    'port_pairs' => [],
                     'max_util' => 0.0,
                     'total_speed_bps' => 0.0,
                     'errors' => 0,
@@ -237,8 +246,29 @@ final class SiteLldpTopologyService
                 ];
             }
 
+            // Merge asymmetric LLDP duplicate (e.g. one side sent MAC as remote_port, reverse side sent real port name)
+            $mergedExisting = false;
             if (! isset($edgeBuckets[$bucketKey]['seen_ports'][$portSig])) {
+                foreach ($edgeBuckets[$bucketKey]['port_pairs'] as $ppIdx => $pp) {
+                    $srcMatch = $pSrc !== '' && $pp['src'] !== '' && strcasecmp($pSrc, $pp['src']) === 0;
+                    $dstMatch = $pDst !== '' && $pp['dst'] !== '' && strcasecmp($pDst, $pp['dst']) === 0;
+                    if (($srcMatch && ($pDst === '' || $pp['dst'] === '')) || ($dstMatch && ($pSrc === '' || $pp['src'] === ''))) {
+                        if ($pp['src'] === '' && $pSrc !== '') {
+                            $edgeBuckets[$bucketKey]['port_pairs'][$ppIdx]['src'] = $pSrc;
+                        }
+                        if ($pp['dst'] === '' && $pDst !== '') {
+                            $edgeBuckets[$bucketKey]['port_pairs'][$ppIdx]['dst'] = $pDst;
+                        }
+                        $edgeBuckets[$bucketKey]['seen_ports'][$portSig] = true;
+                        $mergedExisting = true;
+                        break;
+                    }
+                }
+            }
+
+            if (! $mergedExisting && ! isset($edgeBuckets[$bucketKey]['seen_ports'][$portSig])) {
                 $edgeBuckets[$bucketKey]['seen_ports'][$portSig] = true;
+                $edgeBuckets[$bucketKey]['port_pairs'][] = ['src' => $pSrc, 'dst' => $pDst];
                 $edgeBuckets[$bucketKey]['link_count']++;
                 $edgeBuckets[$bucketKey]['total_speed_bps'] += $speedBps;
                 $edgeBuckets[$bucketKey]['max_util'] = max($edgeBuckets[$bucketKey]['max_util'], $utilPct);
@@ -284,9 +314,13 @@ final class SiteLldpTopologyService
             $edgeWidth = ($eb['total_speed_bps'] >= 10_000_000_000 || $eb['link_count'] > 1)
                 ? 3.5
                 : ($eb['total_speed_bps'] >= 1_000_000_000 ? 2.5 : 1.5);
+            $srcPorts = array_values(array_unique(array_filter(array_column($eb['port_pairs'], 'src'), static fn (string $p): bool => $p !== '')));
+            $dstPorts = array_values(array_unique(array_filter(array_column($eb['port_pairs'], 'dst'), static fn (string $p): bool => $p !== '')));
             $edges[] = [
                 'source' => $u,
                 'target' => $v,
+                'source_ports' => $srcPorts,
+                'target_ports' => $dstPorts,
                 'port_id' => $eb['port_id'],
                 'link_count' => $eb['link_count'],
                 'speed_bps' => $eb['total_speed_bps'],
@@ -337,10 +371,10 @@ final class SiteLldpTopologyService
         // 4. Generous breathing room + mathematically centered canvas (matches LibreNMS moveTo(w/2, h/2))
         $nodeW = 190;
         $nodeH = 50;
-        $gapX = 68;
-        $rowGapY = 165;
-        $padX = 110;
-        $padY = 100;
+        $gapX = 88;
+        $rowGapY = 185;
+        $padX = 115;
+        $padY = 115;
 
         $maxCols = max(1, ...array_map('count', $rows ?: [[]]));
         $contentW = ($maxCols * $nodeW) + (($maxCols - 1) * $gapX);
@@ -375,6 +409,7 @@ final class SiteLldpTopologyService
         //    and smooth cubic Bezier SVG paths so links never overlap or slice through switches.
         $oriented = [];
         $gapDiagonalGroups = [];
+        $gapHasVertical = [];
         $skipSideGroups = ['left' => [], 'right' => []];
         $canvasMidX = $svgW / 2.0;
 
@@ -385,12 +420,15 @@ final class SiteLldpTopologyService
             $s = $positionedNodes[$e['source']];
             $t = $positionedNodes[$e['target']];
 
-            // Orient source above target (or left-to-right on same row) for consistent routing
+            // Orient source above target (or left-to-right on same row) for consistent routing & port labels
             if ($s['row_idx'] > $t['row_idx'] || ($s['row_idx'] === $t['row_idx'] && $s['col_idx'] > $t['col_idx'])) {
                 [$s, $t] = [$t, $s];
                 $tmpSrc = $e['source'];
                 $e['source'] = $e['target'];
                 $e['target'] = $tmpSrc;
+                $tmpPorts = $e['source_ports'] ?? [];
+                $e['source_ports'] = $e['target_ports'] ?? [];
+                $e['target_ports'] = $tmpPorts;
             }
 
             $rowDelta = abs($t['row_idx'] - $s['row_idx']);
@@ -411,6 +449,9 @@ final class SiteLldpTopologyService
                     's_col' => $s['col_idx'],
                     't_col' => $t['col_idx'],
                 ];
+            } elseif ($rowDelta === 1) {
+                $gapKey = $s['row_idx'].':'.$t['row_idx'];
+                $gapHasVertical[$gapKey] = true;
             } elseif ($rowDelta >= 2) {
                 $midX = (int) round(($s['cx'] + $t['cx']) / 2);
                 $sideKey = $midX >= $canvasMidX ? 'right' : 'left';
@@ -450,10 +491,38 @@ final class SiteLldpTopologyService
             $e['x2'] = $t['cx'];
             $e['y2'] = $t['cy'];
 
+            // Build orientation-aware port number labels (top/left port first, bottom/right port second)
+            $srcPortTxt = self::formatPortList(is_array($e['source_ports'] ?? null) ? $e['source_ports'] : []);
+            $dstPortTxt = self::formatPortList(is_array($e['target_ports'] ?? null) ? $e['target_ports'] : []);
+            $e['source_port_label'] = $srcPortTxt;
+            $e['target_port_label'] = $dstPortTxt;
+            if ($rowDelta === 0) {
+                if ($srcPortTxt !== '' && $dstPortTxt !== '') {
+                    $portLabel = $srcPortTxt.' ↔ '.$dstPortTxt;
+                } else {
+                    $portLabel = $srcPortTxt !== '' ? $srcPortTxt : $dstPortTxt;
+                }
+            } else {
+                if ($srcPortTxt !== '' && $dstPortTxt !== '') {
+                    $portLabel = '↑ '.$srcPortTxt.' · ↓ '.$dstPortTxt;
+                } elseif ($srcPortTxt !== '') {
+                    $portLabel = '↑ '.$srcPortTxt;
+                } elseif ($dstPortTxt !== '') {
+                    $portLabel = '↓ '.$dstPortTxt;
+                } else {
+                    $portLabel = '';
+                }
+            }
+            $e['port_label'] = $portLabel;
+            $spdTxt = trim((string) ($e['speed_label'] ?? ''));
+            $e['custom_map_label'] = $portLabel !== '' && $spdTxt !== ''
+                ? $portLabel."\n".$spdTxt
+                : ($portLabel !== '' ? $portLabel : $spdTxt);
+
             if ($rowDelta === 0) {
                 // Same-row peer link (e.g. Core-1 <-> Core-2 or non-adjacent horizontal link): arch neatly above boxes
-                $archLift = $colSpan <= 1 ? 52 : (56 + ($colSpan * 24));
-                $bridgeY = max(24, (int) ($s['cy'] - $archLift));
+                $archLift = $colSpan <= 1 ? 66 : (70 + ($colSpan * 28));
+                $bridgeY = max(26, (int) ($s['cy'] - $archLift));
                 $e['mx'] = (int) round(($s['cx'] + $t['cx']) / 2);
                 $e['my'] = $bridgeY;
                 $e['edge_style'] = 'curvedCW';
@@ -464,7 +533,7 @@ final class SiteLldpTopologyService
                 ];
                 $topY1 = $s['y'];
                 $topY2 = $t['y'];
-                $ctrlY = max(16, (int) ($topY1 - ($archLift * 1.15)));
+                $ctrlY = max(18, (int) ($topY1 - ($archLift * 1.15)));
                 $e['svg_path'] = sprintf('M %d %d Q %d %d %d %d', $s['cx'], $topY1, $e['mx'], $ctrlY, $t['cx'], $topY2);
                 $e['label_x'] = $e['mx'];
                 $e['label_y'] = (int) round(($topY1 + $ctrlY) / 2);
@@ -505,17 +574,22 @@ final class SiteLldpTopologyService
                 $defaultMidY = (int) round(($y1Edge + $y2Edge) / 2);
                 $e['edge_style'] = 'continuous';
 
+                $gapKey = $s['row_idx'].':'.$t['row_idx'];
+                $mixedGap = ! empty($gapHasVertical[$gapKey]) && ! empty($gapDiagonalGroups[$gapKey]);
+
                 if (abs($s['cx'] - $t['cx']) >= 12) {
                     $laneCount = $busCountByEdgeIdx[$idx] ?? 1;
                     $laneIdx = $busLaneByEdgeIdx[$idx] ?? 0;
+                    // Reserve lower band for vertical-drop labels when a tier gap mixes vertical & diagonal links
+                    $topClear = $y1Edge + 26;
+                    $botClear = $mixedGap ? ($defaultMidY + 6) : ($y2Edge - 26);
+                    $bandCenter = (int) round(($topClear + $botClear) / 2);
                     if ($laneCount <= 1) {
-                        $busY = $defaultMidY;
+                        $busY = $mixedGap ? $bandCenter : $defaultMidY;
                     } else {
-                        $topClear = $y1Edge + 24;
-                        $botClear = $y2Edge - 24;
                         $band = max(0, $botClear - $topClear);
-                        $step = min(20, max(10, (int) floor($band / max(1, $laneCount - 1))));
-                        $busY = (int) round($defaultMidY + (($laneIdx - (($laneCount - 1) / 2)) * $step));
+                        $step = min(30, max(16, (int) floor($band / max(1, $laneCount - 1))));
+                        $busY = (int) round($bandCenter + (($laneIdx - (($laneCount - 1) / 2)) * $step));
                         $busY = max($topClear, min($botClear, $busY));
                     }
                     $e['my'] = $busY;
@@ -524,8 +598,8 @@ final class SiteLldpTopologyService
                         'to' => [[(int) $t['cx'], $busY]],
                     ];
                 } else {
-                    $busY = $defaultMidY;
-                    $e['my'] = (int) round(($s['cy'] + $t['cy']) / 2);
+                    $busY = $mixedGap ? ($y2Edge - 48) : $defaultMidY;
+                    $e['my'] = $busY;
                     $e['waypoints'] = null;
                 }
 
@@ -1009,7 +1083,7 @@ final class SiteLldpTopologyService
                     $useVia = $hasEdgeWaypoints && $waypoints !== null;
                     $cmEdge->style = $hasEdgeWaypoints ? 'angled' : (string) ($e['edge_style'] ?? 'continuous');
                     $cmEdge->text_face = 'arial';
-                    $cmEdge->text_size = 11;
+                    $cmEdge->text_size = 10;
                     $cmEdge->text_colour = '#334155';
                     $cmEdge->showpct = true;
                     $cmEdge->mid_x = (int) ($useVia && isset($e['via_mx']) ? $e['via_mx'] : $e['mx']);
@@ -1018,7 +1092,7 @@ final class SiteLldpTopologyService
                         $cmEdge->showbps = false;
                     }
                     if ($hasEdgeLabel) {
-                        $cmEdge->label = mb_substr((string) ($e['speed_label'] ?? ''), 0, 100);
+                        $cmEdge->label = mb_substr((string) ($e['custom_map_label'] ?? $e['speed_label'] ?? ''), 0, 200);
                     }
                     if ($hasEdgeFixedWidth) {
                         $cmEdge->fixed_width = (float) ($e['edge_width'] ?? 2.5);
@@ -1129,6 +1203,7 @@ final class SiteLldpTopologyService
 
             return DB::table('links as lk')
                 ->leftJoin('ports as p', 'p.port_id', '=', 'lk.local_port_id')
+                ->leftJoin('ports as rp', 'rp.port_id', '=', 'lk.remote_port_id')
                 ->leftJoin('ports_statistics as ps', 'ps.port_id', '=', 'p.port_id')
                 ->leftJoin('devices as rd', 'rd.device_id', '=', 'lk.remote_device_id')
                 ->whereIn('lk.local_device_id', $deviceIds)
@@ -1142,6 +1217,9 @@ final class SiteLldpTopologyService
                     'lk.remote_port',
                     'lk.protocol',
                     'p.ifName as local_ifName',
+                    'p.ifDescr as local_ifDescr',
+                    'rp.ifName as remote_ifName',
+                    'rp.ifDescr as remote_ifDescr',
                     'p.ifOperStatus',
                     'p.ifSpeed',
                     'rd.status as remote_status',
@@ -1427,5 +1505,125 @@ final class SiteLldpTopologyService
         }
 
         return '';
+    }
+
+    /**
+     * Shorten verbose vendor interface names to clean, readable port numbers (e.g.
+     * GigabitEthernet1/0/49 -> Gi1/0/49, Alcatel-Lucent OS6860E 1/1/49 -> 1/1/49).
+     * Suppresses raw MAC addresses and generic placeholders so diagrams stay uncluttered.
+     */
+    public static function shortPortName(string $raw): string
+    {
+        $p = trim(preg_replace('/\s+/', ' ', $raw) ?? '');
+        if ($p === '' || strcasecmp($p, 'port') === 0) {
+            return '';
+        }
+
+        // Suppress raw MAC addresses advertised as LLDP port IDs (e.g. aa:bb:cc:dd:ee:ff or aabb.ccdd.eeff)
+        if (
+            preg_match('/^([0-9a-f]{2}[:-]){5}[0-9a-f]{2}$/i', $p) === 1
+            || preg_match('/^[0-9a-f]{4}\.[0-9a-f]{4}\.[0-9a-f]{4}$/i', $p) === 1
+            || preg_match('/^[0-9a-f]{12}$/i', $p) === 1
+        ) {
+            return '';
+        }
+
+        // Strip vendor/model text preceding a numeric slot/port (e.g. "Alcatel-Lucent OS6860E 1/1/49" -> "1/1/49")
+        if (preg_match('/^(?:Alcatel-Lucent|ALE|OmniSwitch|Aruba|HPE|HP|ProCurve|Extreme|Cisco|Dynamic|Interface)\b.*?(\d+\/\d+(?:\/\d+)*)$/i', $p, $m) === 1) {
+            $p = $m[1];
+        }
+
+        // Standard Cisco / Arista / HPE / Nexus interface abbreviations
+        $replacements = [
+            '/^HundredGig(?:abit)?E(?:thernet)?\s*/i' => 'Hu',
+            '/^FortyGig(?:abit)?E(?:thernet)?\s*/i' => 'Fo',
+            '/^TwentyFiveGig(?:abit)?E(?:thernet)?\s*/i' => 'Tw',
+            '/^Ten-?Gig(?:abit)?E(?:thernet)?\s*/i' => 'Te',
+            '/^FiveGig(?:abit)?E(?:thernet)?\s*/i' => 'Fi',
+            '/^TwoGig(?:abit)?E(?:thernet)?\s*/i' => 'Two',
+            '/^GigabitEthernet\s*/i' => 'Gi',
+            '/^FastEthernet\s*/i' => 'Fa',
+            '/^Ethernet\s*/i' => 'Eth',
+            '/^Port-?channel\s*/i' => 'Po',
+            '/^Bridge-Aggregation\s*/i' => 'BAGG',
+            '/^Management\s*/i' => 'Mgmt',
+        ];
+        foreach ($replacements as $pattern => $short) {
+            $next = preg_replace($pattern, $short, $p, 1);
+            if ($next !== null && $next !== $p) {
+                $p = $next;
+                break;
+            }
+        }
+
+        return mb_substr($p, 0, 18);
+    }
+
+    /**
+     * Format one or more member ports on an endpoint compactly (e.g. 1/1/49,50 or 1/1/49-52).
+     *
+     * @param array<int, string> $ports
+     */
+    public static function formatPortList(array $ports): string
+    {
+        $clean = [];
+        foreach ($ports as $p) {
+            $p = trim($p);
+            if ($p !== '' && ! in_array($p, $clean, true)) {
+                $clean[] = $p;
+            }
+        }
+        $count = count($clean);
+        if ($count === 0) {
+            return '';
+        }
+        if ($count === 1) {
+            return $clean[0];
+        }
+
+        // Group sequential or shared-prefix numeric ports (e.g. Gi1/0/49 + Gi1/0/50 -> Gi1/0/49,50)
+        $prefix = null;
+        $nums = [];
+        $allSharedPrefix = true;
+        foreach ($clean as $p) {
+            if (preg_match('/^(.*?)(\d+)$/', $p, $m) !== 1) {
+                $allSharedPrefix = false;
+                break;
+            }
+            if ($prefix === null) {
+                $prefix = $m[1];
+            } elseif ($prefix !== $m[1]) {
+                $allSharedPrefix = false;
+                break;
+            }
+            $nums[] = (int) $m[2];
+        }
+
+        if ($allSharedPrefix && $prefix !== null) {
+            sort($nums, SORT_NUMERIC);
+            $contiguous = true;
+            for ($i = 1; $i < $count; $i++) {
+                if ($nums[$i] !== $nums[$i - 1] + 1) {
+                    $contiguous = false;
+                    break;
+                }
+            }
+            if ($contiguous && $count >= 3) {
+                return $prefix.$nums[0].'-'.$nums[$count - 1];
+            }
+            if ($count === 2) {
+                return $prefix.$nums[0].','.$nums[1];
+            }
+
+            return $prefix.$nums[0].','.$nums[1].' +'.($count - 2);
+        }
+
+        natsort($clean);
+        $clean = array_values($clean);
+        if ($count === 2) {
+            return $clean[0].','.$clean[1];
+        }
+
+        return $clean[0].','.$clean[1].' +'.($count - 2);
     }
 }

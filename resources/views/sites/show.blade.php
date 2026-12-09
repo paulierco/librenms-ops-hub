@@ -365,7 +365,13 @@
                             $dash = $e['status'] === 'down' ? 'stroke-dasharray="6,4"' : '';
                             $lx = (int) ($e['label_x'] ?? $e['mx']);
                             $ly = (int) ($e['label_y'] ?? $e['my']);
-                            $lblW = max(58, min(124, strlen((string) ($e['label'] ?? '')) * 7 + 16));
+                            $portLine = trim((string) ($e['port_label'] ?? ''));
+                            $spdLine = trim((string) ($e['label'] ?? ''));
+                            $twoLines = $portLine !== '' && $spdLine !== '';
+                            $primaryLine = $portLine !== '' ? $portLine : $spdLine;
+                            $maxChars = max(mb_strlen($portLine), mb_strlen($spdLine));
+                            $lblW = max(62, min(176, $maxChars * 6 + 18));
+                            $lblH = $twoLines ? 30 : 20;
                         @endphp
                         <g>
                             <title>{{ $e['tooltip'] }}</title>
@@ -375,9 +381,14 @@
                                 <line x1="{{ $e['x1'] }}" y1="{{ $e['y1'] }}" x2="{{ $e['x2'] }}" y2="{{ $e['y2'] }}"
                                       stroke="{{ $eCol }}" stroke-width="{{ $e['link_count'] > 1 ? 3.5 : 2.2 }}" {!! $dash !!} />
                             @endif
-                            @if(!empty($e['label']))
-                                <rect x="{{ $lx - (int) ($lblW / 2) }}" y="{{ $ly - 10 }}" width="{{ $lblW }}" height="20" rx="10" fill="#ffffff" stroke="{{ $eCol }}" stroke-width="1.2" />
-                                <text x="{{ $lx }}" y="{{ $ly + 3.5 }}" text-anchor="middle" fill="#1e293b" font-size="10.5" font-weight="600">{{ $e['label'] }}</text>
+                            @if($primaryLine !== '')
+                                <rect x="{{ $lx - (int) ($lblW / 2) }}" y="{{ $ly - (int) ($lblH / 2) }}" width="{{ $lblW }}" height="{{ $lblH }}" rx="8" fill="#ffffff" stroke="{{ $eCol }}" stroke-width="1.2" />
+                                @if($twoLines)
+                                    <text x="{{ $lx }}" y="{{ $ly - 2.5 }}" text-anchor="middle" fill="#0f172a" font-size="9.5" font-weight="700">{{ $portLine }}</text>
+                                    <text x="{{ $lx }}" y="{{ $ly + 10 }}" text-anchor="middle" fill="#64748b" font-size="9" font-weight="600">{{ $spdLine }}</text>
+                                @else
+                                    <text x="{{ $lx }}" y="{{ $ly + 3.5 }}" text-anchor="middle" fill="#1e293b" font-size="10" font-weight="600">{{ $primaryLine }}</text>
+                                @endif
                             @endif
                         </g>
                     @endforeach

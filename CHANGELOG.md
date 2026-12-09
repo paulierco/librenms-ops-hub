@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.17.2 (2026-12-09)
+
+- **Port Numbers Directly on Custom Maps & Site 360° Topology Diagrams (`SiteLldpTopologyService`, `sites/show.blade.php`):**
+  - Displays clean, orientation-aware endpoint port numbers on every link in **both** native LibreNMS Custom Maps (`custom_map_edges.label`, 2-line `↑ <upper-port> · ↓ <lower-port>\n<speed>` or `<left-port> ↔ <right-port>\n<speed>`) and the inline Site 360° SVG topology diagram (crisp 2-line rounded pill).
+  - Joins `links.remote_port_id` to `ports.ifName` / `ifDescr` so remote endpoints resolve to real port names instead of raw MAC addresses or numeric ifIndexes whenever LibreNMS has matched the remote port.
+  - Automatically shortens verbose vendor interface names (`GigabitEthernet1/0/49` → `Gi1/0/49`, `TenGigabitEthernet1/1/1` → `Te1/1/1`, `Alcatel-Lucent OS6860E 1/1/49` → `1/1/49`), suppresses raw MAC placeholders, and compresses multi-link LAG port groups (`1/1/49,50`, `1/1/1-4`).
+  - Merges asymmetric bidirectional LLDP records (when one side reports a MAC and the other reports the real port name) so physical links are never double-counted.
+  - Slightly increases vertical row spacing (`185px` gap) and staggered bus-lane step (`16–30px`) so 2-line port + speed labels have clean breathing room with zero overlaps.
+
 ## v0.17.1 (2026-12-09)
 
 - **Native Support for LibreNMS PR #19973 (`waypoints` + `angled` VIA links & per-edge `arrow_type`/`arrow_scale`):**

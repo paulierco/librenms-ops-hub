@@ -177,4 +177,59 @@ final class CustomMapLayoutTest extends TestCase
         $corridorXs = array_unique(array_column($skipEdges, 'via_mx'));
         $this->assertGreaterThanOrEqual(4, count($corridorXs));
     }
+
+    public function testPortNumberLabelsShorteningLagCompressionAndAsymmetricLldpMerge(): void
+    {
+        // Vendor shortening + raw MAC suppression
+        $this->assertSame('Gi1/0/49', SiteLldpTopologyService::shortPortName('GigabitEthernet1/0/49'));
+        $this->assertSame('Te1/1/1', SiteLldpTopologyService::shortPortName('TenGigabitEthernet1/1/1'));
+        $this->assertSame('1/1/49', SiteLldpTopologyService::shortPortName('Alcatel-Lucent OS6860E 1/1/49'));
+        $this->assertSame('Po12', SiteLldpTopologyService::shortPortName('Port-channel12'));
+        $this->assertSame('', SiteLldpTopologyService::shortPortName('a4:2b:8c:11:22:33'));
+        $this->assertSame('', SiteLldpTopologyService::shortPortName('a42b.8c11.2233'));
+
+        // LAG port compression
+        $this->assertSame('1/1/49,50', SiteLldpTopologyService::formatPortList(['1/1/50', '1/1/49']));
+        $this->assertSame('1/1/1-4', SiteLldpTopologyService::formatPortList(['1/1/1', '1/1/2', '1/1/3', '1/1/4']));
+        $this->assertSame('Gi1/0/1,Te1/1/1', SiteLldpTopologyService::formatPortList(['Te1/1/1', 'Gi1/0/1']));
+
+        // Full layout check: bottom-up reported link is re-oriented top-down + asymmetric MAC remote_port merges cleanly
+        $devices = [
+            1 => ['device_id' => 1, 'hostname' => 'sw-core-01', 'sysName' => 'sw-core-01', 'status' => 1, 'type' => 'network'],
+            2 => ['device_id' => 2, 'hostname' => 'sw-core-02', 'sysName' => 'sw-core-02', 'status' => 1, 'type' => 'network'],
+            3 => ['device_id' => 3, 'hostname' => 'sw-acc-01', 'sysName' => 'sw-acc-01', 'status' => 1, 'type' => 'network'],
+        ];
+        $links = [
+            // Same-row peer link (Core-1 <-> Core-2)
+            ['local_device_id' => 1, 'local_port_id' => 10, 'remote_device_id' => 2, 'remote_hostname' => 'sw-core-02', 'local_ifName' => 'TenGigabitEthernet1/1/1', 'remote_port' => 'TenGigabitEthernet1/1/1', 'ifSpeed' => 10e9, 'ifOperStatus' => 'up'],
+            // Asymmetric LLDP: Core-1 sees MAC as remote_port, Acc-01 sees real port names (reported bottom-up!)
+            ['local_device_id' => 1, 'local_port_id' => 11, 'remote_device_id' => 3, 'remote_hostname' => 'sw-acc-01', 'local_ifName' => 'GigabitEthernet1/0/24', 'remote_port' => 'aa:bb:cc:dd:ee:ff', 'ifSpeed' => 1e9, 'ifOperStatus' => 'up'],
+            ['local_device_id' => 3, 'local_port_id' => 31, 'remote_device_id' => 1, 'remote_hostname' => 'sw-core-01', 'local_ifName' => 'Alcatel-Lucent OS6860E 1/1/49', 'remote_port' => 'Gi1/0/24', 'ifSpeed' => 1e9, 'ifOperStatus' => 'up'],
+        ];
+
+        $graph = SiteLldpTopologyService::layoutGraph($devices, $links);
+        $this->assertCount(2, $graph['edges']);
+
+        $peerEdge = null;
+        $uplinkEdge = null;
+        foreach ($graph['edges'] as $e) {
+            if ($e['source'] === 'd:1' && $e['target'] === 'd:2') {
+                $peerEdge = $e;
+            }
+            if ($e['source'] === 'd:1' && $e['target'] === 'd:3') {
+                $uplinkEdge = $e;
+            }
+        }
+        $this->assertNotNull($peerEdge);
+        $this->assertNotNull($uplinkEdge);
+
+        // Same-row peer uses horizontal ↔ arrow
+        $this->assertSame('Te1/1/1 ↔ Te1/1/1', $peerEdge['port_label']);
+        $this->assertSame("Te1/1/1 ↔ Te1/1/1\n10G", $peerEdge['custom_map_label']);
+
+        // Merged asymmetric vertical link counted ONCE (link_count=1) with top/bottom port indicators
+        $this->assertSame(1, $uplinkEdge['link_count']);
+        $this->assertSame('↑ Gi1/0/24 · ↓ 1/1/49', $uplinkEdge['port_label']);
+        $this->assertSame("↑ Gi1/0/24 · ↓ 1/1/49\n1G", $uplinkEdge['custom_map_label']);
+    }
 }
