@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.17.0 (2026-12-09)
+
+- **Major Custom Maps & Site Topology Overhaul (`SiteLldpTopologyService`, `SiteController`, `sites/show.blade.php`):**
+  - **True BFS Topological Layering:** Replaces flat regex/degree guessing with real BFS shortest-hop depth from Firewall/WAN/Upstream -> Core -> Distribution -> Access -> Wireless/Leaf, placing isolated (unlinked) devices cleanly in a dedicated bottom row.
+  - **Sugiyama Barycenter Crossing Minimization:** Runs 4 alternating top-down / bottom-up sweeps so access switches align directly beneath their parent Core/Distribution switches instead of crisscrossing alphabetically.
+  - **Mathematically Centered Canvas & Spacious Geometry:** Aligns the node bounding box dead-center inside LibreNMS's logical canvas `(width/2, height/2)` with generous `258px` horizontal stride and `215px` vertical tier spacing so labels never collide.
+  - **Smart Edge Routing & Modern Link Palette:** Arches same-row peer links (e.g. Core-1 <-> Core-2) cleanly above boxes (`curvedCW`), curves multi-tier skip links around intermediate rows, populates clean speed/LAG midpoint labels & widths, and replaces LibreNMS's pitch-black/neon-green default link colors with a calm modern `legend_colours` palette.
+  - **Role-Distinct High-Contrast Node Cards:** Distinct light-surface cards with colored borders (`FW/WAN` indigo, `CORE` blue, `DIST` cyan, `SW` green, `AP` amber, `SRV` purple, `EXT` slate) that remain crisp on both light/dark LibreNMS canvases and stay 100% readable when LibreNMS applies `darkred`/`darkorange` down/warning text overrides.
+  - **Full-Bleed Embedded Custom Map (`?bare=yes`) + One-Click `Re-Layout Map`:** Eliminates the duplicate LibreNMS top navbar inside the Site 360° iframe, matches the active theme background, and adds **`Sync LLDP`**, **`Re-Layout Map`** (`reset_layout=1`), **`Edit`**, and **`Fullscreen`** controls plus upgraded smooth Bezier curves in the in-page LLDP SVG viewer.
+
 ## v0.16.4 (2026-12-09)
 
 - **Restored Clean Vertical-Bar Global Site Health Heatmap (`sites/index.blade.php`):**

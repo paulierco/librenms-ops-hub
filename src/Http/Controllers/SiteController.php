@@ -140,14 +140,24 @@ final class SiteController extends Controller
             abort(404);
         }
 
-        $mapId = $lldpService->generateLibreNmsCustomMap($locationId, (string) $site['location_name'], $site['devices'] ?? []);
-        if ($mapId === null) {
+        $resetLayout = $request->boolean('reset_layout', false);
+        $res = $lldpService->syncLibreNmsCustomMap(
+            $locationId,
+            (string) $site['location_name'],
+            $site['devices'] ?? [],
+            ! $resetLayout
+        );
+        if ($res['map_id'] === null) {
             return redirect()->route('ops_hub.sites.show', ['locationId' => $locationId])
                 ->with('ops_hub_error', 'Could not auto-generate Custom Map (no monitored devices or custom_maps table unavailable).');
         }
 
+        $msg = $resetLayout
+            ? "Custom Map rebuilt with clean hierarchical layout ({$res['nodes']} nodes, {$res['edges']} links)."
+            : "Custom Map {$res['action']} from site LLDP/CDP ({$res['nodes']} nodes, {$res['edges']} links; manual positions preserved).";
+
         return redirect()->route('ops_hub.sites.show', ['locationId' => $locationId])
-            ->with('ops_hub_ok', 'LibreNMS Custom Map auto-generated from site LLDP/CDP topology and linked to this site!');
+            ->with('ops_hub_ok', $msg);
     }
 
     public function linkCustomMap(Request $request, int $locationId, SiteAggregatorService $sitesService): RedirectResponse

@@ -206,29 +206,47 @@
             <button type="button" class="btn btn-xs btn-default" data-mode="discovered">Discovered LLDP/CDP</button>
             <button type="button" class="btn btn-xs btn-default" data-mode="dependencies">Device dependencies</button>
         </div>
-        <div style="display:flex;gap:8px;align-items:center">
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
             @if(count($customMaps) > 0)
-                <a href="{{ $customMaps[0]['edit_url'] }}" target="_blank" class="btn btn-xs btn-default" id="ohEditCustomMapBtn"><i class="fa fa-pencil"></i> Edit in Custom Maps &nearr;</a>
+                @if($isAdmin)
+                    <form method="POST" action="{{ route('ops_hub.sites.custom_map.generate', ['locationId' => $site['location_id']]) }}" style="margin:0">
+                        @csrf
+                        <button type="submit" class="btn btn-xs btn-default" title="Sync new devices & LLDP links while preserving manual node positions">
+                            <i class="fa fa-refresh"></i> Sync LLDP
+                        </button>
+                    </form>
+                    <form method="POST" action="{{ route('ops_hub.sites.custom_map.generate', ['locationId' => $site['location_id']]) }}" style="margin:0" onsubmit="return confirm('Recompute clean hierarchical layout, spacing, and role colors for all managed nodes on this map?')">
+                        @csrf
+                        <input type="hidden" name="reset_layout" value="1">
+                        <button type="submit" class="btn btn-xs btn-default" title="Re-apply clean hierarchical Sugiyama layout, centered canvas, and modern link colors">
+                            <i class="fa fa-magic"></i> Re-Layout Map
+                        </button>
+                    </form>
+                @endif
+                <a href="{{ $customMaps[0]['edit_url'] }}" target="_blank" class="btn btn-xs btn-default" id="ohEditCustomMapBtn"><i class="fa fa-pencil"></i> Edit</a>
+                <a href="{{ $customMaps[0]['view_url'] }}" target="_blank" class="btn btn-xs btn-primary" id="ohViewCustomMapBtn"><i class="fa fa-external-link"></i> Fullscreen</a>
             @else
                 <a href="/maps/custom" target="_blank" class="btn btn-xs btn-default"><i class="fa fa-map-o"></i> Open Custom Maps &nearr;</a>
             @endif
         </div>
     </div>
 
-    {{-- Mode 1: LibreNMS Custom Maps (auto-discovered + admin-linked) --}}
+    {{-- Mode 1: LibreNMS Custom Maps (auto-discovered + admin-linked, bare full-bleed canvas) --}}
     <div id="ohTopo-custom" style="{{ count($customMaps) > 0 ? '' : 'display:none' }}">
         @if(count($customMaps) > 0)
             @if(count($customMaps) > 1)
                 <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">
                     @foreach($customMaps as $idx => $cm)
                         <button type="button" class="btn btn-xs {{ $idx === 0 ? 'btn-info' : 'btn-default' }} oh-cm-switch"
-                                data-view="{{ $cm['view_url'] }}" data-edit="{{ $cm['edit_url'] }}">
+                                data-embed="{{ $cm['embed_url'] ?? ($cm['view_url'].'?bare=yes') }}"
+                                data-view="{{ $cm['view_url'] }}"
+                                data-edit="{{ $cm['edit_url'] }}">
                             {{ $cm['name'] }} <span style="opacity:.7">({{ $cm['source'] }})</span>
                         </button>
                     @endforeach
                 </div>
             @endif
-            <iframe id="ohCustomMapFrame" src="{{ $customMaps[0]['view_url'] }}" style="width:100%;height:440px;border:1px solid var(--oh-border, #2c313a);border-radius:8px;background:#111"></iframe>
+            <iframe id="ohCustomMapFrame" src="{{ $customMaps[0]['embed_url'] ?? ($customMaps[0]['view_url'].'?bare=yes') }}" style="width:100%;height:540px;border:1px solid var(--oh-border);border-radius:10px;background:var(--oh-sub)"></iframe>
         @else
             <div class="oh-sub oh-muted" style="text-align:center;padding:24px">
                 <div>No LibreNMS Custom Map contains devices from <strong>{{ $site['location_name'] }}</strong> yet.</div>
@@ -338,42 +356,55 @@
                 No active LLDP/CDP neighbor links discovered in LibreNMS <code>links</code> table for <strong>{{ $site['location_name'] }}</strong> yet.
             </div>
         @else
-            <div class="oh-sub" style="overflow:auto;max-height:460px;margin-bottom:12px;text-align:center">
-                <svg id="ohLldpSvg" viewBox="0 0 {{ $lgW }} {{ $lgH }}" style="width:{{ $lgW }}px;max-width:none;height:auto;transition:transform .12s;transform-origin:top left">
-                    {{-- Aggregated LLDP/CDP Links --}}
+            <div class="oh-sub" style="overflow:auto;max-height:540px;margin-bottom:12px;text-align:center;border-radius:10px;padding:12px">
+                <svg id="ohLldpSvg" viewBox="0 0 {{ $lgW }} {{ $lgH }}" style="width:100%;max-width:{{ $lgW }}px;height:auto;transition:transform .12s;transform-origin:top center">
+                    {{-- Aggregated LLDP/CDP Links (Smooth Cubic Bezier & Arched Peer Paths) --}}
                     @foreach($lgEdges as $e)
                         @php
-                            $eCol = $e['status'] === 'down' ? '#ef4444' : ($e['status'] === 'degraded' ? '#f59e0b' : '#22c55e');
+                            $eCol = $e['status'] === 'down' ? '#dc2626' : ($e['status'] === 'degraded' ? '#f59e0b' : '#3b82f6');
                             $dash = $e['status'] === 'down' ? 'stroke-dasharray="6,4"' : '';
+                            $lx = (int) ($e['label_x'] ?? $e['mx']);
+                            $ly = (int) ($e['label_y'] ?? $e['my']);
+                            $lblW = max(58, min(124, strlen((string) ($e['label'] ?? '')) * 7 + 16));
                         @endphp
                         <g>
                             <title>{{ $e['tooltip'] }}</title>
-                            <line x1="{{ $e['x1'] }}" y1="{{ $e['y1'] }}" x2="{{ $e['x2'] }}" y2="{{ $e['y2'] }}"
-                                  stroke="{{ $eCol }}" stroke-width="{{ $e['link_count'] > 1 ? 3 : 2 }}" {!! $dash !!} />
+                            @if(!empty($e['svg_path']))
+                                <path d="{{ $e['svg_path'] }}" fill="none" stroke="{{ $eCol }}" stroke-width="{{ $e['link_count'] > 1 ? 3.5 : 2.2 }}" stroke-linecap="round" {!! $dash !!} />
+                            @else
+                                <line x1="{{ $e['x1'] }}" y1="{{ $e['y1'] }}" x2="{{ $e['x2'] }}" y2="{{ $e['y2'] }}"
+                                      stroke="{{ $eCol }}" stroke-width="{{ $e['link_count'] > 1 ? 3.5 : 2.2 }}" {!! $dash !!} />
+                            @endif
                             @if(!empty($e['label']))
-                                <rect x="{{ $e['mx'] - 38 }}" y="{{ $e['my'] - 10 }}" width="76" height="18" rx="4" fill="#111827" stroke="{{ $eCol }}" stroke-width="1" />
-                                <text x="{{ $e['mx'] }}" y="{{ $e['my'] + 3 }}" text-anchor="middle" fill="#e2e8f0" font-size="10.5" font-weight="600">{{ $e['label'] }}</text>
+                                <rect x="{{ $lx - (int) ($lblW / 2) }}" y="{{ $ly - 10 }}" width="{{ $lblW }}" height="20" rx="10" fill="#ffffff" stroke="{{ $eCol }}" stroke-width="1.2" />
+                                <text x="{{ $lx }}" y="{{ $ly + 3.5 }}" text-anchor="middle" fill="#1e293b" font-size="10.5" font-weight="600">{{ $e['label'] }}</text>
                             @endif
                         </g>
                     @endforeach
 
-                    {{-- Switch / Upstream Nodes --}}
+                    {{-- Switch / Upstream Nodes (Role-Distinct High-Contrast Cards) --}}
                     @foreach($lgNodes as $n)
                         @php
-                            $nStyle = match($n['status']) {
-                                'critical' => ['fill' => '#3f1518', 'stroke' => '#ef4444'],
-                                'degraded' => ['fill' => '#3b2e13', 'stroke' => '#f59e0b'],
-                                'external' => ['fill' => '#1e293b', 'stroke' => '#64748b'],
-                                default => ['fill' => '#143325', 'stroke' => '#22c55e'],
+                            $rs = is_array($n['role_style'] ?? null)
+                                ? $n['role_style']
+                                : \LibreNMS\Plugins\OpsHub\Services\SiteLldpTopologyService::nodeStyleForRole((string) ($n['role'] ?? 'access'));
+                            $stDot = match($n['status']) {
+                                'critical' => '#dc2626',
+                                'degraded' => '#f59e0b',
+                                'external' => '#64748b',
+                                default => '#16a34a',
                             };
+                            $strokeCol = $n['status'] === 'critical' ? '#dc2626' : ($n['status'] === 'degraded' ? '#f59e0b' : $rs['border']);
                         @endphp
                         <g style="cursor:{{ !empty($n['device_id']) ? 'pointer' : 'default' }}"
                            @if(!empty($n['device_id'])) onclick="window.openOpsHubDeviceActions({{ (int) $n['device_id'] }})" @endif>
-                            <title>{{ $n['hostname'] }}{{ $n['external'] ? ' (Upstream / External)' : '' }}</title>
-                            <rect x="{{ $n['x'] }}" y="{{ $n['y'] }}" width="{{ $n['w'] }}" height="{{ $n['h'] }}" rx="8"
-                                  fill="{{ $nStyle['fill'] }}" stroke="{{ $nStyle['stroke'] }}" stroke-width="2"
-                                  @if(!empty($n['external'])) stroke-dasharray="4,3" @endif />
-                            <text x="{{ $n['cx'] }}" y="{{ $n['cy'] + 4 }}" text-anchor="middle" fill="#f8fafc" font-size="12.5" font-weight="600">{{ $n['label'] }}</text>
+                            <title>{{ $n['hostname'] }} ({{ $rs['badge'] }}){{ $n['external'] ? ' · Upstream / External' : '' }}</title>
+                            <rect x="{{ $n['x'] }}" y="{{ $n['y'] }}" width="{{ $n['w'] }}" height="{{ $n['h'] }}" rx="10"
+                                  fill="{{ $rs['bg'] }}" stroke="{{ $strokeCol }}" stroke-width="{{ (int) $rs['border_width'] }}"
+                                  @if(!empty($n['external'])) stroke-dasharray="5,3" @endif />
+                            <circle cx="{{ $n['x'] + 16 }}" cy="{{ $n['cy'] }}" r="4.5" fill="{{ $stDot }}" />
+                            <text x="{{ $n['x'] + 28 }}" y="{{ $n['y'] + 22 }}" text-anchor="start" fill="{{ $rs['text'] }}" font-size="12.5" font-weight="700">{{ $n['label'] }}</text>
+                            <text x="{{ $n['x'] + 28 }}" y="{{ $n['y'] + 38 }}" text-anchor="start" fill="#64748b" font-size="10" font-weight="600">{{ $rs['badge'] }}</text>
                         </g>
                     @endforeach
                 </svg>
@@ -710,8 +741,10 @@
         this.classList.remove('btn-default'); this.classList.add('btn-info');
         const frame = document.getElementById('ohCustomMapFrame');
         const editBtn = document.getElementById('ohEditCustomMapBtn');
-        if (frame) frame.src = this.dataset.view;
+        const viewBtn = document.getElementById('ohViewCustomMapBtn');
+        if (frame) frame.src = this.dataset.embed || (this.dataset.view + '?bare=yes');
         if (editBtn) editBtn.href = this.dataset.edit;
+        if (viewBtn) viewBtn.href = this.dataset.view;
     }));
 
     // Async Domain Tabs with Rich Structured Renderers (zero raw JSON dumps!)

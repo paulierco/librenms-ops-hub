@@ -23,6 +23,41 @@ use Throwable;
 final class SiteLldpTopologyService
 {
     /**
+     * Modern, high-contrast link utilization color palette for native LibreNMS Custom Maps.
+     * Replaces LibreNMS's pitch-black 0% and neon-green low-traffic defaults with calm NOC colors.
+     *
+     * @var array<string, string>
+     */
+    public const DEFAULT_LEGEND_COLOURS = [
+        '-2' => '#dc2626',
+        '-1' => '#94a3b8',
+        '0' => '#3b82f6',
+        '10' => '#22c55e',
+        '40' => '#84cc16',
+        '65' => '#f59e0b',
+        '85' => '#ef4444',
+    ];
+
+    /**
+     * Role-distinct high-contrast node styles compatible with BOTH Light & Dark LibreNMS canvases
+     * AND LibreNMS's `darkred` (down) / `darkorange` (warning) status text overrides.
+     *
+     * @return array{bg:string, border:string, text:string, border_width:int, font_size:int, badge:string}
+     */
+    public static function nodeStyleForRole(string $role): array
+    {
+        return match ($role) {
+            'firewall' => ['bg' => '#eef2ff', 'border' => '#4f46e5', 'text' => '#1e1b4b', 'border_width' => 3, 'font_size' => 14, 'badge' => 'FW / WAN'],
+            'core' => ['bg' => '#dbeafe', 'border' => '#2563eb', 'text' => '#1e3a8a', 'border_width' => 3, 'font_size' => 14, 'badge' => 'CORE'],
+            'distribution' => ['bg' => '#ecfeff', 'border' => '#0891b2', 'text' => '#164e63', 'border_width' => 2, 'font_size' => 13, 'badge' => 'DIST'],
+            'access' => ['bg' => '#f0fdf4', 'border' => '#16a34a', 'text' => '#14532d', 'border_width' => 2, 'font_size' => 13, 'badge' => 'SW'],
+            'wireless' => ['bg' => '#fefce8', 'border' => '#ca8a04', 'text' => '#713f12', 'border_width' => 2, 'font_size' => 12, 'badge' => 'AP'],
+            'server' => ['bg' => '#faf5ff', 'border' => '#9333ea', 'text' => '#581c87', 'border_width' => 2, 'font_size' => 12, 'badge' => 'SRV'],
+            default => ['bg' => '#f1f5f9', 'border' => '#64748b', 'text' => '#334155', 'border_width' => 2, 'font_size' => 13, 'badge' => 'EXT'],
+        };
+    }
+
+    /**
      * Build the site-scoped LLDP/CDP graph + searchable adjacency list.
      *
      * @param array<int, array<string, mixed>> $siteDevices
@@ -232,20 +267,32 @@ final class SiteLldpTopologyService
             ];
         }
 
-        // Compute node degrees
+        // Compute node degrees & undirected adjacency
         $edges = [];
+        $adj = [];
         foreach ($edgeBuckets as $eb) {
-            $nodes[$eb['source']]['degree']++;
-            $nodes[$eb['target']]['degree']++;
-            $spd = self::formatSpeed($eb['total_speed_bps']);
+            $u = $eb['source'];
+            $v = $eb['target'];
+            $nodes[$u]['degree']++;
+            $nodes[$v]['degree']++;
+            $adj[$u][$v] = true;
+            $adj[$v][$u] = true;
+            $perLinkSpd = self::formatSpeed($eb['total_speed_bps'] / max(1, $eb['link_count']));
             $cntPrefix = $eb['link_count'] > 1 ? ($eb['link_count'].'x ') : '';
+            $speedLabel = trim($cntPrefix.$perLinkSpd);
             $utilTxt = $eb['max_util'] > 0 ? (' · '.round($eb['max_util'], 0).'%') : '';
+            $edgeWidth = ($eb['total_speed_bps'] >= 10_000_000_000 || $eb['link_count'] > 1)
+                ? 3.5
+                : ($eb['total_speed_bps'] >= 1_000_000_000 ? 2.5 : 1.5);
             $edges[] = [
-                'source' => $eb['source'],
-                'target' => $eb['target'],
+                'source' => $u,
+                'target' => $v,
                 'port_id' => $eb['port_id'],
                 'link_count' => $eb['link_count'],
-                'label' => trim($cntPrefix.$spd.$utilTxt),
+                'speed_bps' => $eb['total_speed_bps'],
+                'speed_label' => $speedLabel,
+                'edge_width' => $edgeWidth,
+                'label' => trim($speedLabel.$utilTxt),
                 'tooltip' => implode("\n", $eb['pairs']),
                 'status' => $eb['status'],
                 'errors' => $eb['errors'],
@@ -258,46 +305,56 @@ final class SiteLldpTopologyService
             $activeNodes = array_filter($nodes, static fn (array $n): bool => $n['degree'] > 0);
         }
 
-        // Assign clean hierarchical tiers (0 = Upstream/FW, 1 = Core/Dist, 2 = Access, 3 = Leaf/Edge)
-        $tiers = [0 => [], 1 => [], 2 => [], 3 => []];
         $maxDegree = max(1, ...array_values(array_map(static fn (array $n): int => (int) $n['degree'], $activeNodes ?: [['degree' => 1]])));
-
-        foreach ($activeNodes as $key => $n) {
-            $tier = self::assignTier($n, $maxDegree);
-            $tiers[$tier][] = $key;
+        foreach ($activeNodes as $key => &$n) {
+            $n['role'] = self::classifyRole($n, $maxDegree);
+            $n['role_style'] = self::nodeStyleForRole($n['role']);
         }
+        unset($n);
 
-        // Compact empty tiers so there are no vertical gaps
-        $nonEmptyTiers = array_values(array_filter($tiers, static fn (array $t): bool => $t !== []));
+        // 1. True BFS topological layering from Firewall/Upstream/Core roots (+ dedicated isolated bottom tray)
+        $rawTiers = self::assignTopologicalTiers($activeNodes, $adj);
 
-        // Layout coordinates with sub-row wrapping (max 6 nodes per row for crisp readability)
-        $nodeW = 166;
-        $nodeH = 44;
-        $gapX = 24;
-        $rowGapY = 96;
-        $padX = 36;
-        $padY = 30;
-        $maxPerRow = 6;
+        // 2. Sugiyama barycenter crossing minimization (4 alternating top-down / bottom-up sweeps)
+        $orderedTiers = self::orderTiersByBarycenter($rawTiers, $activeNodes, $adj);
 
+        // 3. Balanced sub-row wrapping (max 7 per row, split evenly so 9 becomes 5+4 instead of 7+2)
+        $maxPerRow = 7;
         $rows = [];
-        foreach ($nonEmptyTiers as $tKeys) {
-            usort($tKeys, static fn (string $a, string $b): int => $activeNodes[$b]['degree'] <=> $activeNodes[$a]['degree']
-                ?: strcmp($activeNodes[$a]['label'], $activeNodes[$b]['label']));
-            foreach (array_chunk($tKeys, $maxPerRow) as $chunk) {
-                $rows[] = $chunk;
+        foreach ($orderedTiers as $tKeys) {
+            $cnt = count($tKeys);
+            if ($cnt <= $maxPerRow) {
+                $rows[] = $tKeys;
+            } else {
+                $numSubRows = (int) ceil($cnt / $maxPerRow);
+                $chunkSize = (int) ceil($cnt / $numSubRows);
+                foreach (array_chunk($tKeys, $chunkSize) as $chunk) {
+                    $rows[] = $chunk;
+                }
             }
         }
 
+        // 4. Generous breathing room + mathematically centered canvas (matches LibreNMS moveTo(w/2, h/2))
+        $nodeW = 190;
+        $nodeH = 50;
+        $gapX = 68;
+        $rowGapY = 165;
+        $padX = 110;
+        $padY = 100;
+
         $maxCols = max(1, ...array_map('count', $rows ?: [[]]));
-        $svgW = max(760, ($padX * 2) + ($maxCols * $nodeW) + (($maxCols - 1) * $gapX));
-        $svgH = max(240, ($padY * 2) + (count($rows) * $nodeH) + (max(0, count($rows) - 1) * $rowGapY));
+        $contentW = ($maxCols * $nodeW) + (($maxCols - 1) * $gapX);
+        $contentH = (count($rows) * $nodeH) + (max(0, count($rows) - 1) * $rowGapY);
+        $svgW = max(1280, $contentW + ($padX * 2));
+        $svgH = max(700, $contentH + ($padY * 2));
+        $startY = (int) round(($svgH - $contentH) / 2);
 
         $positionedNodes = [];
         foreach ($rows as $rIdx => $rowKeys) {
             $rowCount = count($rowKeys);
             $rowW = ($rowCount * $nodeW) + (($rowCount - 1) * $gapX);
             $startX = (int) round(($svgW - $rowW) / 2);
-            $y = $padY + $rIdx * ($nodeH + $rowGapY);
+            $y = $startY + $rIdx * ($nodeH + $rowGapY);
 
             foreach ($rowKeys as $cIdx => $nKey) {
                 $x = $startX + $cIdx * ($nodeW + $gapX);
@@ -308,24 +365,78 @@ final class SiteLldpTopologyService
                 $node['cy'] = $y + (int) ($nodeH / 2);
                 $node['w'] = $nodeW;
                 $node['h'] = $nodeH;
+                $node['row_idx'] = $rIdx;
+                $node['col_idx'] = $cIdx;
                 $positionedNodes[$nKey] = $node;
             }
         }
 
-        // Attach endpoint coordinates to each edge
+        // 5. Smart edge routing: arched bridges for same-row peers, curved routing for multi-tier skips,
+        //    and smooth cubic Bezier SVG paths so links never slice through intermediate switches.
         $finalEdges = [];
+        $canvasMidX = $svgW / 2.0;
         foreach ($edges as $e) {
             if (! isset($positionedNodes[$e['source']], $positionedNodes[$e['target']])) {
                 continue;
             }
             $s = $positionedNodes[$e['source']];
             $t = $positionedNodes[$e['target']];
+
+            // Orient source above target (or left-to-right on same row) for consistent routing
+            if ($s['row_idx'] > $t['row_idx'] || ($s['row_idx'] === $t['row_idx'] && $s['col_idx'] > $t['col_idx'])) {
+                [$s, $t] = [$t, $s];
+                $tmpSrc = $e['source'];
+                $e['source'] = $e['target'];
+                $e['target'] = $tmpSrc;
+            }
+
             $e['x1'] = $s['cx'];
             $e['y1'] = $s['cy'];
             $e['x2'] = $t['cx'];
             $e['y2'] = $t['cy'];
-            $e['mx'] = (int) round(($s['cx'] + $t['cx']) / 2);
-            $e['my'] = (int) round(($s['cy'] + $t['cy']) / 2);
+
+            $rowDelta = abs($t['row_idx'] - $s['row_idx']);
+            $colSpan = abs($t['col_idx'] - $s['col_idx']);
+
+            if ($rowDelta === 0) {
+                // Same-row peer link (e.g. Core-1 <-> Core-2 or non-adjacent horizontal link): arch neatly above boxes
+                $archLift = $colSpan <= 1 ? 44 : (48 + ($colSpan * 22));
+                $e['mx'] = (int) round(($s['cx'] + $t['cx']) / 2);
+                $e['my'] = (int) ($s['cy'] - $archLift);
+                $e['edge_style'] = 'curvedCW';
+                $topY1 = $s['y'];
+                $topY2 = $t['y'];
+                $ctrlY = (int) ($topY1 - ($archLift * 1.15));
+                $e['svg_path'] = sprintf('M %d %d Q %d %d %d %d', $s['cx'], $topY1, $e['mx'], $ctrlY, $t['cx'], $topY2);
+                $e['label_x'] = $e['mx'];
+                $e['label_y'] = (int) round(($topY1 + $ctrlY) / 2);
+            } elseif ($rowDelta >= 2) {
+                // Multi-tier skip link: bow gracefully around intermediate tier rows
+                $midX = (int) round(($s['cx'] + $t['cx']) / 2);
+                $midY = (int) round(($s['cy'] + $t['cy']) / 2);
+                $side = $midX >= $canvasMidX ? 1 : -1;
+                $offsetX = $side * (55 + ($rowDelta * 18));
+                $e['mx'] = $midX + $offsetX;
+                $e['my'] = $midY;
+                $e['edge_style'] = 'curvedCW';
+                $y1Edge = $s['y'] + $s['h'];
+                $y2Edge = $t['y'];
+                $e['svg_path'] = sprintf('M %d %d Q %d %d %d %d', $s['cx'], $y1Edge, $e['mx'], $midY, $t['cx'], $y2Edge);
+                $e['label_x'] = (int) round(($s['cx'] + (2 * $e['mx']) + $t['cx']) / 4);
+                $e['label_y'] = $midY;
+            } else {
+                // Adjacent tier link: clean straight LibreNMS Custom Map edge + sleek cubic Bezier SVG curve
+                $e['mx'] = (int) round(($s['cx'] + $t['cx']) / 2);
+                $e['my'] = (int) round(($s['cy'] + $t['cy']) / 2);
+                $e['edge_style'] = 'straight';
+                $y1Edge = $s['y'] + $s['h'];
+                $y2Edge = $t['y'];
+                $midY = (int) round(($y1Edge + $y2Edge) / 2);
+                $e['svg_path'] = sprintf('M %d %d C %d %d, %d %d, %d %d', $s['cx'], $y1Edge, $s['cx'], $midY, $t['cx'], $midY, $t['cx'], $y2Edge);
+                $e['label_x'] = $e['mx'];
+                $e['label_y'] = $midY;
+            }
+
             $finalEdges[] = $e;
         }
 
@@ -638,31 +749,48 @@ final class SiteLldpTopologyService
             $action = $existing !== null ? 'updated' : 'created';
             $map = $existing ?? new CustomMap();
 
-            if ($existing === null) {
+            $hasLegendColours = Schema::hasColumn('custom_maps', 'legend_colours');
+            $hasLegendX = Schema::hasColumn('custom_maps', 'legend_x');
+            $hasEdgeLabel = Schema::hasColumn('custom_map_edges', 'label');
+            $hasEdgeShowBps = Schema::hasColumn('custom_map_edges', 'showbps');
+            $hasEdgeFixedWidth = Schema::hasColumn('custom_map_edges', 'fixed_width');
+            $hasEdgeTextAlign = Schema::hasColumn('custom_map_edges', 'text_align');
+
+            if ($existing === null || ! $preserveLayout) {
                 $map->name = $mapName;
                 $map->menu_group = 'Ops Hub Sites';
-                $map->width = max(1200, $graph['width'] + 120).'px';
-                $map->height = max(700, $graph['height'] + 120).'px';
-                $map->node_align = 10;
-                $map->edge_separation = 10;
+                // Exact logical dimensions matching centered node bounding box (LibreNMS centers at w/2, h/2)
+                $map->width = $graph['width'].'px';
+                $map->height = $graph['height'].'px';
+                $map->node_align = 20;
+                $map->edge_separation = 20;
                 $map->reverse_arrows = 0;
-                $map->background_type = 'none';
+                $map->background_type = $existing === null ? 'none' : ($map->background_type ?: 'none');
+                if ($hasLegendX) {
+                    $map->legend_x = -1;
+                    $map->legend_y = -1;
+                }
+                if ($hasLegendColours) {
+                    $map->legend_colours = self::DEFAULT_LEGEND_COLOURS;
+                    $map->legend_steps = count(self::DEFAULT_LEGEND_COLOURS) - 2;
+                }
                 $map->options = [
-                    'interaction' => ['dragNodes' => true, 'dragView' => true, 'zoomView' => true],
+                    'interaction' => ['dragNodes' => false, 'dragView' => true, 'zoomView' => true],
                     'manipulation' => ['enabled' => false],
                     'physics' => ['enabled' => false],
                 ];
                 $map->newnodeconfig = [
                     'borderWidth' => 2,
-                    'font' => ['color' => '#f8fafc', 'size' => 14, 'face' => 'arial'],
+                    'color' => ['background' => '#f0fdf4', 'border' => '#16a34a'],
+                    'font' => ['color' => '#14532d', 'size' => 13, 'face' => 'arial'],
                     'shape' => 'box',
                     'size' => 25,
                     'label' => true,
                 ];
                 $map->newedgeconfig = [
-                    'arrows' => ['to' => ['enabled' => false]],
-                    'smooth' => ['type' => 'dynamic'],
-                    'font' => ['color' => '#94a3b8', 'size' => 11, 'face' => 'arial', 'align' => 'horizontal'],
+                    'arrows' => ['to' => ['enabled' => true]],
+                    'smooth' => ['type' => 'straight'],
+                    'font' => ['color' => '#334155', 'size' => 11, 'face' => 'arial', 'align' => 'horizontal'],
                     'label' => true,
                 ];
                 $map->save();
@@ -705,6 +833,10 @@ final class SiteLldpTopologyService
                     ? $existingByDevice[$devId]
                     : ($existingByLabel[strtolower($label)] ?? new CustomMapNode());
 
+                $roleStyle = is_array($n['role_style'] ?? null)
+                    ? $n['role_style']
+                    : self::nodeStyleForRole((string) ($n['role'] ?? 'access'));
+
                 $isNew = ! $cmNode->exists;
                 $cmNode->custom_map_id = $map->custom_map_id;
                 $cmNode->device_id = $devId;
@@ -712,17 +844,17 @@ final class SiteLldpTopologyService
                 if ($isNew || ! $preserveLayout) {
                     $cmNode->style = 'box';
                     $cmNode->size = 25;
-                    $cmNode->border_width = 2;
+                    $cmNode->border_width = (int) $roleStyle['border_width'];
                     $cmNode->text_face = 'arial';
-                    $cmNode->text_size = 14;
-                    $cmNode->text_colour = '#f8fafc';
-                    $cmNode->colour_bg = ! empty($n['external']) ? '#334155' : '#1e3a5f';
-                    $cmNode->colour_bdr = ! empty($n['external']) ? '#64748b' : '#3b82f6';
+                    $cmNode->text_size = (int) $roleStyle['font_size'];
+                    $cmNode->text_colour = (string) $roleStyle['text'];
+                    $cmNode->colour_bg = (string) $roleStyle['bg'];
+                    $cmNode->colour_bdr = (string) $roleStyle['border'];
                     $cmNode->x_pos = (int) $n['cx'];
                     $cmNode->y_pos = (int) $n['cy'];
                 } else {
-                    // Restore normal border if previously marked missing
-                    $cmNode->colour_bdr = ! empty($n['external']) ? '#64748b' : '#3b82f6';
+                    // Restore role border color if previously marked missing
+                    $cmNode->colour_bdr = (string) $roleStyle['border'];
                 }
                 $cmNode->save();
 
@@ -760,7 +892,32 @@ final class SiteLldpTopologyService
                 $activeEdgeSigs[] = $sig;
 
                 if (isset($existingEdgeBySig[$sig])) {
-                    $activeManagedEdgeIds[] = (int) $existingEdgeBySig[$sig]->custom_map_edge_id;
+                    $cmEdge = $existingEdgeBySig[$sig];
+                    if (! $preserveLayout) {
+                        $cmEdge->custom_map_node1_id = $n1;
+                        $cmEdge->custom_map_node2_id = $n2;
+                        $cmEdge->style = (string) ($e['edge_style'] ?? 'straight');
+                        $cmEdge->text_face = 'arial';
+                        $cmEdge->text_size = 11;
+                        $cmEdge->text_colour = '#334155';
+                        $cmEdge->showpct = true;
+                        $cmEdge->mid_x = (int) $e['mx'];
+                        $cmEdge->mid_y = (int) $e['my'];
+                        if ($hasEdgeShowBps) {
+                            $cmEdge->showbps = false;
+                        }
+                        if ($hasEdgeLabel) {
+                            $cmEdge->label = mb_substr((string) ($e['speed_label'] ?? ''), 0, 100);
+                        }
+                        if ($hasEdgeFixedWidth) {
+                            $cmEdge->fixed_width = (float) ($e['edge_width'] ?? 2.5);
+                        }
+                        if ($hasEdgeTextAlign) {
+                            $cmEdge->text_align = 'horizontal';
+                        }
+                        $cmEdge->save();
+                    }
+                    $activeManagedEdgeIds[] = (int) $cmEdge->custom_map_edge_id;
                     continue;
                 }
 
@@ -770,13 +927,25 @@ final class SiteLldpTopologyService
                 $cmEdge->custom_map_node2_id = $n2;
                 $cmEdge->port_id = $portId;
                 $cmEdge->reverse = false;
-                $cmEdge->style = 'dynamic';
+                $cmEdge->style = (string) ($e['edge_style'] ?? 'straight');
                 $cmEdge->showpct = true;
                 $cmEdge->text_face = 'arial';
                 $cmEdge->text_size = 11;
-                $cmEdge->text_colour = '#94a3b8';
+                $cmEdge->text_colour = '#334155';
                 $cmEdge->mid_x = (int) $e['mx'];
                 $cmEdge->mid_y = (int) $e['my'];
+                if ($hasEdgeShowBps) {
+                    $cmEdge->showbps = false;
+                }
+                if ($hasEdgeLabel) {
+                    $cmEdge->label = mb_substr((string) ($e['speed_label'] ?? ''), 0, 100);
+                }
+                if ($hasEdgeFixedWidth) {
+                    $cmEdge->fixed_width = (float) ($e['edge_width'] ?? 2.5);
+                }
+                if ($hasEdgeTextAlign) {
+                    $cmEdge->text_align = 'horizontal';
+                }
                 $cmEdge->save();
                 $activeManagedEdgeIds[] = (int) $cmEdge->custom_map_edge_id;
             }
@@ -909,30 +1078,237 @@ final class SiteLldpTopologyService
         }
     }
 
-    /** @param array<string, mixed> $node */
-    private static function assignTier(array $node, int $maxDegree): int
+    /**
+     * Classify a node's semantic network role for tier seeding and crisp visual styling.
+     *
+     * @param array<string, mixed> $node
+     */
+    public static function classifyRole(array $node, int $maxDegree = 1): string
     {
+        if (! empty($node['external'])) {
+            return 'external';
+        }
         $name = strtolower((string) ($node['label'] ?? '').' '.(string) ($node['hostname'] ?? ''));
         $type = strtolower((string) ($node['type'] ?? ''));
 
-        if (! empty($node['external']) || $type === 'firewall' || preg_match('/\b(fw|fgt|wan|edge|rtr|router|gw|border)\b/i', $name)) {
-            return 0;
+        if ($type === 'firewall' || preg_match('/(?:^|[-_.\s])(fw|fgt|fg|asa|palo|pan|wan|rtr|router|gw|border|edge)(?:$|[-_.\s\d])/i', $name) === 1) {
+            return 'firewall';
         }
-        if (preg_match('/(core|cr|dist|spine)/i', $name) || ($maxDegree >= 3 && (int) $node['degree'] >= max(3, (int) ceil($maxDegree * 0.6)))) {
-            return 1;
+        if ($type === 'wireless' || preg_match('/(?:^|[-_.\s])(ap|wap|wlc|wifi|wlan)(?:$|[-_.\s\d])/i', $name) === 1) {
+            return 'wireless';
         }
-        if ((int) $node['degree'] >= 2) {
-            return 2;
+        if (in_array($type, ['server', 'storage', 'workstation', 'printer'], true)) {
+            return 'server';
+        }
+        if (preg_match('/(?:^|[-_.\s])(core|cr|spine|cs)(?:$|[-_.\s\d])/i', $name) === 1) {
+            return 'core';
+        }
+        if (preg_match('/(?:^|[-_.\s])(dist|ds|agg|aggr)(?:$|[-_.\s\d])/i', $name) === 1) {
+            return 'distribution';
+        }
+        if ($maxDegree >= 3 && (int) ($node['degree'] ?? 0) >= max(3, (int) ceil($maxDegree * 0.7))) {
+            return 'core';
         }
 
-        return 3;
+        return 'access';
+    }
+
+    /**
+     * Assign true topological tiers via BFS shortest-hop traversal from Firewall/Upstream/Core roots,
+     * placing isolated (unlinked) devices neatly in a dedicated bottom row.
+     *
+     * @param array<string, array<string, mixed>> $activeNodes
+     * @param array<string, array<string, bool>> $adj
+     * @return array<int, array<int, string>>
+     */
+    private static function assignTopologicalTiers(array $activeNodes, array $adj): array
+    {
+        if ($activeNodes === []) {
+            return [];
+        }
+
+        $connectedKeys = [];
+        $isolatedKeys = [];
+        foreach ($activeNodes as $k => $n) {
+            if (! empty($adj[$k])) {
+                $connectedKeys[] = $k;
+            } else {
+                $isolatedKeys[] = $k;
+            }
+        }
+
+        $tierOf = [];
+        $queue = [];
+
+        // Seed Tier 0: External upstream peers & Firewalls/WAN routers
+        $hasTier0 = false;
+        foreach ($connectedKeys as $k) {
+            $role = (string) ($activeNodes[$k]['role'] ?? 'access');
+            if ($role === 'external' || $role === 'firewall') {
+                $tierOf[$k] = 0;
+                $queue[] = $k;
+                $hasTier0 = true;
+            }
+        }
+
+        // Seed Core switches (Tier 1 if Firewall/External exists, else Tier 0)
+        $coreTier = $hasTier0 ? 1 : 0;
+        foreach ($connectedKeys as $k) {
+            if (isset($tierOf[$k])) {
+                continue;
+            }
+            if ((string) ($activeNodes[$k]['role'] ?? '') === 'core') {
+                $tierOf[$k] = $coreTier;
+                $queue[] = $k;
+            }
+        }
+
+        // Fallback root if no firewall/external/core exists: highest-degree connected switch
+        if ($queue === [] && $connectedKeys !== []) {
+            usort($connectedKeys, static fn (string $a, string $b): int => ($activeNodes[$b]['degree'] ?? 0) <=> ($activeNodes[$a]['degree'] ?? 0)
+                ?: strcmp((string) $activeNodes[$a]['label'], (string) $activeNodes[$b]['label']));
+            $root = $connectedKeys[0];
+            $tierOf[$root] = 0;
+            $queue[] = $root;
+        }
+
+        // BFS shortest-hop layering across connected nodes
+        $runBfs = static function (array &$q, array &$tiers) use ($adj, $activeNodes): void {
+            $head = 0;
+            while ($head < count($q)) {
+                $u = $q[$head++];
+                $ut = $tiers[$u];
+                foreach (array_keys($adj[$u] ?? []) as $v) {
+                    if (! isset($activeNodes[$v]) || isset($tiers[$v])) {
+                        continue;
+                    }
+                    $tiers[$v] = min(4, $ut + 1);
+                    $q[] = $v;
+                }
+            }
+        };
+        $runBfs($queue, $tierOf);
+
+        // Handle any remaining disconnected components cleanly
+        foreach ($connectedKeys as $k) {
+            if (isset($tierOf[$k])) {
+                continue;
+            }
+            // Pick highest-degree node in this unvisited component as its top anchor
+            $compQueue = [$k];
+            $seen = [$k => true];
+            $best = $k;
+            for ($i = 0; $i < count($compQueue); $i++) {
+                $u = $compQueue[$i];
+                if (($activeNodes[$u]['degree'] ?? 0) > ($activeNodes[$best]['degree'] ?? 0)) {
+                    $best = $u;
+                }
+                foreach (array_keys($adj[$u] ?? []) as $v) {
+                    if (isset($activeNodes[$v]) && ! isset($seen[$v]) && ! isset($tierOf[$v])) {
+                        $seen[$v] = true;
+                        $compQueue[] = $v;
+                    }
+                }
+            }
+            $tierOf[$best] = $hasTier0 ? 1 : 0;
+            $subQ = [$best];
+            $runBfs($subQ, $tierOf);
+        }
+
+        $buckets = [];
+        $maxTier = -1;
+        foreach ($tierOf as $k => $t) {
+            $buckets[$t][] = $k;
+            $maxTier = max($maxTier, $t);
+        }
+        ksort($buckets);
+
+        // Place isolated (no LLDP links) devices neatly in a dedicated bottom tray
+        if ($isolatedKeys !== []) {
+            usort($isolatedKeys, static fn (string $a, string $b): int => strcmp((string) $activeNodes[$a]['label'], (string) $activeNodes[$b]['label']));
+            $buckets[$maxTier + 1] = $isolatedKeys;
+        }
+
+        return array_values($buckets);
+    }
+
+    /**
+     * Sugiyama barycenter heuristic (4 alternating top-down / bottom-up sweeps) to minimize edge crossings.
+     *
+     * @param array<int, array<int, string>> $tiers
+     * @param array<string, array<string, mixed>> $activeNodes
+     * @param array<string, array<string, bool>> $adj
+     * @return array<int, array<int, string>>
+     */
+    private static function orderTiersByBarycenter(array $tiers, array $activeNodes, array $adj): array
+    {
+        $tierCount = count($tiers);
+        if ($tierCount === 0) {
+            return [];
+        }
+
+        // Initial deterministic sort per tier (highest degree first, then label)
+        foreach ($tiers as &$row) {
+            usort($row, static fn (string $a, string $b): int => ($activeNodes[$b]['degree'] ?? 0) <=> ($activeNodes[$a]['degree'] ?? 0)
+                ?: strcmp((string) $activeNodes[$a]['label'], (string) $activeNodes[$b]['label']));
+        }
+        unset($row);
+
+        if ($tierCount < 2) {
+            return $tiers;
+        }
+
+        $sortByReference = static function (array $currentRow, array $refRow) use ($adj, $activeNodes): array {
+            $refCount = count($refRow);
+            $refPos = [];
+            foreach ($refRow as $idx => $key) {
+                $refPos[$key] = $refCount > 1 ? ($idx / ($refCount - 1)) : 0.5;
+            }
+            $curCount = count($currentRow);
+            $bary = [];
+            foreach ($currentRow as $idx => $key) {
+                $sum = 0.0;
+                $hits = 0;
+                foreach (array_keys($adj[$key] ?? []) as $nbr) {
+                    if (isset($refPos[$nbr])) {
+                        $sum += $refPos[$nbr];
+                        $hits++;
+                    }
+                }
+                // Nodes with no neighbor in reference tier retain their normalized current slot
+                $bary[$key] = $hits > 0 ? ($sum / $hits) : ($curCount > 1 ? ($idx / ($curCount - 1)) : 0.5);
+            }
+
+            usort($currentRow, static function (string $a, string $b) use ($bary, $activeNodes): int {
+                $cmp = $bary[$a] <=> $bary[$b];
+                if ($cmp !== 0) {
+                    return $cmp;
+                }
+
+                return strcmp((string) $activeNodes[$a]['label'], (string) $activeNodes[$b]['label']);
+            });
+
+            return $currentRow;
+        };
+
+        // 4 alternating sweeps (Top-Down, Bottom-Up, Top-Down, Bottom-Up)
+        for ($pass = 0; $pass < 2; $pass++) {
+            for ($r = 1; $r < $tierCount; $r++) {
+                $tiers[$r] = $sortByReference($tiers[$r], $tiers[$r - 1]);
+            }
+            for ($r = $tierCount - 2; $r >= 0; $r--) {
+                $tiers[$r] = $sortByReference($tiers[$r], $tiers[$r + 1]);
+            }
+        }
+
+        return $tiers;
     }
 
     private static function shortName(string $host): string
     {
         $short = explode('.', trim($host))[0];
 
-        return mb_substr($short !== '' ? $short : $host, 0, 20);
+        return mb_substr($short !== '' ? $short : $host, 0, 26);
     }
 
     private static function formatSpeed(float $bps): string

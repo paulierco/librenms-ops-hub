@@ -389,6 +389,7 @@ final class SiteAggregatorService
                         'menu_group' => (string) ($r->menu_group ?? ''),
                         'source' => 'auto',
                         'view_url' => "/maps/custom/{$id}",
+                        'embed_url' => "/maps/custom/{$id}?bare=yes",
                         'edit_url' => "/maps/custom/{$id}/edit",
                     ];
                 }
@@ -409,6 +410,7 @@ final class SiteAggregatorService
                         'menu_group' => (string) ($r->menu_group ?? ''),
                         'source' => 'pinned',
                         'view_url' => "/maps/custom/{$id}",
+                        'embed_url' => "/maps/custom/{$id}?bare=yes",
                         'edit_url' => "/maps/custom/{$id}/edit",
                     ];
                 }

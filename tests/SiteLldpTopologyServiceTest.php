@@ -41,6 +41,6 @@ final class SiteLldpTopologyServiceTest extends TestCase
 
         $fwCoreEdge = $graph['edges'][0];
         self::assertSame(2, $fwCoreEdge['link_count']);
-        self::assertStringContainsString('2x 20G', $fwCoreEdge['label']);
+        self::assertStringContainsString('2x 10G', $fwCoreEdge['label']);
     }
 }
