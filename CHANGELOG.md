@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.16.0 (2026-12-09)
+
+- **Refined Classic Command Center UI (Option A):**
+  - Lighter, theme-adaptive top navigation bar (`Command Center`, `Sites`, `Integration Health`, `Settings & Tools`) and cleaner `Ctrl+K` search pill matching both light and dark LibreNMS themes.
+  - 4 polished KPI cards with subtle colored status left-accents (`Monitored Sites`, `Network Devices`, `Active Alerts`, `Integrations`).
+  - Compact 2-column **LibreNMS Ecosystem** visual grid (`Ready` / `Degraded` / `Disabled` status dots) paired with **Sites Needing Attention** so the entire Command Center fits comfortably above the fold.
+
 ## v0.15.0 (2026-12-08)
 
 - **Restored the Clean Classic Command Center Layout (with Modern Accurate Backend):**
