@@ -425,6 +425,48 @@ final class CustomMapLayoutTest extends TestCase
         $this->assertSame([12], $diff['delete_edge_ids']);
     }
 
+    public function testExternalAndUnmonitoredAccessPointsAndSwitchesGetRealEquipmentIconsAndTiers(): void
+    {
+        $devices = [
+            1 => ['device_id' => 1, 'hostname' => 'fw-site-01', 'sysName' => 'fw-site-01', 'status' => 1, 'type' => 'firewall', 'os' => 'fortigate'],
+            2 => ['device_id' => 2, 'hostname' => 'sw6360-1', 'sysName' => 'sw6360-1', 'status' => 1, 'type' => 'network', 'os' => 'aos8'],
+        ];
+        $links = [
+            // Firewall -> site access switch
+            ['local_device_id' => 1, 'local_port_id' => 10, 'remote_device_id' => 2, 'remote_hostname' => 'sw6360-1', 'local_ifName' => 'port1', 'remote_port' => '1/1/49', 'ifSpeed' => 10e9, 'ifOperStatus' => 'up'],
+            // External-location monitored Core Switch (must get 'core' icon in Tier 0, NOT 'external' WAN cloud!)
+            ['local_device_id' => 2, 'local_port_id' => 11, 'remote_device_id' => 50, 'remote_hostname' => 'sw-core-1', 'remote_type' => 'network', 'remote_os' => 'aos8', 'remote_hardware' => 'OS6900', 'local_ifName' => '1/1/50', 'remote_port' => '1/1/1', 'ifSpeed' => 10e9, 'ifOperStatus' => 'up', 'remote_status' => 1],
+            // External-location monitored Wireless AP (must get 'wireless' Wi-Fi AP icon BELOW switch, NOT WAN cloud in Tier 0!)
+            ['local_device_id' => 2, 'local_port_id' => 12, 'remote_device_id' => 60, 'remote_hostname' => 'paulierco1', 'remote_type' => 'wireless', 'remote_os' => 'unifi', 'remote_hardware' => 'U6-Pro', 'local_ifName' => '1/1/5', 'remote_port' => 'eth0', 'ifSpeed' => 1e9, 'ifOperStatus' => 'up', 'remote_status' => 1],
+            // Unmonitored LLDP Wireless AP (must get 'wireless' Wi-Fi AP icon BELOW switch, NOT WAN cloud in Tier 0!)
+            ['local_device_id' => 2, 'local_port_id' => 13, 'remote_device_id' => 0, 'remote_hostname' => 'Miki2', 'remote_platform' => 'Alcatel-Lucent OmniAccess Stellar AP1321', 'local_ifName' => '1/1/6', 'remote_port' => 'eth0', 'ifSpeed' => 1e9, 'ifOperStatus' => 'up'],
+            // Genuine WAN ISP peer (must get 'external' WAN cloud!)
+            ['local_device_id' => 1, 'local_port_id' => 14, 'remote_device_id' => 0, 'remote_hostname' => 'wan-isp-edge', 'remote_platform' => 'ISP Carrier', 'local_ifName' => 'wan1', 'remote_port' => 'ge-0/0/0', 'ifSpeed' => 1e9, 'ifOperStatus' => 'up'],
+        ];
+
+        $graph = SiteLldpTopologyService::layoutGraph($devices, $links);
+        $byLabel = [];
+        foreach ($graph['nodes'] as $n) {
+            $byLabel[$n['label']] = $n;
+        }
+
+        $this->assertSame('core', $byLabel['sw-core-1']['role']);
+        $this->assertSame('wireless', $byLabel['paulierco1']['role']);
+        $this->assertSame('wireless', $byLabel['Miki2']['role']);
+        $this->assertSame('external', $byLabel['wan-isp-edge']['role']);
+
+        // Access Points must sit BELOW the switch (never hoisted into Tier 0 WAN & Security!)
+        $this->assertGreaterThan($byLabel['sw6360-1']['y'], $byLabel['paulierco1']['y']);
+        $this->assertGreaterThan($byLabel['sw6360-1']['y'], $byLabel['Miki2']['y']);
+        // Core switch & Firewall sit ABOVE the access switch
+        $this->assertLessThan($byLabel['sw6360-1']['y'], $byLabel['sw-core-1']['y']);
+        $this->assertLessThan($byLabel['sw6360-1']['y'], $byLabel['fw-site-01']['y']);
+
+        // Bottom swimlane must be WIRELESS ACCESS
+        $laneLabels = array_column($graph['swimlanes'], 'label');
+        $this->assertStringContainsString('WIRELESS ACCESS', implode(' | ', $laneLabels));
+    }
+
     public function testParallelLacpMembersShowIndependentDownStatusAndFilterUnmonitoredLeafEndpoints(): void
     {
         $devices = [

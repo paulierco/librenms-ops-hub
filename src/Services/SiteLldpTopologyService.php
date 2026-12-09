@@ -232,7 +232,10 @@ final class SiteLldpTopologyService
                             'hostname' => $dstHost,
                             'status' => ((int) ($l['remote_status'] ?? 1)) === 1 ? 'healthy' : 'critical',
                             'alerts' => 0,
-                            'type' => 'upstream',
+                            'type' => (string) (($l['remote_type'] ?? '') ?: 'upstream'),
+                            'os' => (string) ($l['remote_os'] ?? ''),
+                            'hardware' => (string) ($l['remote_hardware'] ?? ''),
+                            'remote_platform' => (string) ($l['remote_platform'] ?? ''),
                             'external' => true,
                             'degree' => 0,
                         ];
@@ -386,7 +389,7 @@ final class SiteLldpTopologyService
             }
             $deg = $prelimDegree[$k] ?? 0;
             $hint = strtolower(((string) ($n['hostname'] ?? '')).' '.((string) ($n['remote_platform'] ?? '')));
-            $isInfra = preg_match('/(?:^|[-_.\s])(sw|switch|core|dist|fw|fgt|firewall|rtr|router|gw|wan|isp|ap|wap|wlc|cisco|alcatel|omniswitch|aruba|mikrotik|forti|unifi|juniper|nexus|catalyst)(?:$|[-_.\s\d])/i', $hint) === 1;
+            $isInfra = preg_match('/(?:^|[-_.\s])(sw|switch|core|dist|fw|fgt|firewall|rtr|router|gw|wan|isp|ap|wap|wlc|oaw|uap|u6|u7|eap|cisco|alcatel|omniswitch|omniaccess|stellar|aruba|mikrotik|forti|unifi|ubiquiti|meraki|ruckus|omada|plume|wireless|access\s*point|juniper|nexus|catalyst)(?:$|[-_.\s\d])/i', $hint) === 1;
             if ($deg < 2 && ! $isInfra) {
                 unset($nodes[$k]);
             }
@@ -1920,6 +1923,9 @@ final class SiteLldpTopologyService
                     'rp.ifOperStatus as remote_ifOperStatus',
                     'p.ifSpeed',
                     'rd.status as remote_status',
+                    'rd.type as remote_type',
+                    'rd.os as remote_os',
+                    'rd.hardware as remote_hardware',
                     DB::raw('CASE WHEN p.ifSpeed > 0 THEN GREATEST(COALESCE(p.ifInOctets_rate,0), COALESCE(p.ifOutOctets_rate,0)) * 8 / p.ifSpeed * 100 ELSE 0 END as util_pct'),
                     DB::raw('(COALESCE(p.ifInErrors_delta,0) + COALESCE(p.ifOutErrors_delta,0) + COALESCE(ps.ifInDiscards_delta,0) + COALESCE(ps.ifOutDiscards_delta,0)) as err_discards'),
                 ])
@@ -2091,28 +2097,40 @@ final class SiteLldpTopologyService
      */
     public static function classifyRole(array $node, int $maxDegree = 1): string
     {
-        if (! empty($node['external'])) {
-            return 'external';
-        }
+        $isExternal = ! empty($node['external']);
         $name = strtolower((string) ($node['label'] ?? '').' '.(string) ($node['hostname'] ?? ''));
         $type = strtolower((string) ($node['type'] ?? ''));
         $os = strtolower((string) ($node['os'] ?? ''));
         $hw = strtolower((string) ($node['hardware'] ?? ''));
+        $platform = strtolower((string) ($node['remote_platform'] ?? ''));
+        $meta = trim($hw.' '.$platform);
+
+        // Explicit external WAN / ISP cloud peers (or RBAC-redacted neighbors)
+        if (
+            $isExternal
+            && (
+                str_starts_with((string) ($node['id'] ?? ''), 'restricted:')
+                || preg_match('/(?:^|[-_.\s])(wan|isp|internet|mpls|cloud|carrier)(?:$|[-_.\s\d])/i', $name) === 1
+            )
+        ) {
+            return 'external';
+        }
 
         // Firewalls / security appliances
         if (
             $type === 'firewall'
             || in_array($os, ['fortigate', 'panos', 'asa', 'ftd', 'pfsense', 'opnsense', 'sophos', 'checkpoint', 'sonicwall', 'firepower', 'watchguard'], true)
+            || preg_match('/\b(fortigate|palo alto|pan-os|firepower|checkpoint|sonicwall|sophos|watchguard)\b/i', $meta) === 1
             || preg_match('/(?:^|[-_.\s])(fw|fgt|fg|asa|palo|pan)(?:$|[-_.\s\d])/i', $name) === 1
         ) {
             return 'firewall';
         }
-        // Wireless APs & controllers
+        // Wireless APs & controllers (including monitored cross-site APs & unmonitored LLDP APs!)
         if (
             $type === 'wireless'
-            || in_array($os, ['unifi', 'arubaos', 'aireos', 'ruckuswireless', 'meraki', 'cambium', 'awplus-ap', 'unifi-ap'], true)
-            || preg_match('/(?:^|[-_.\s])(uap|u6-|u7-|air-ap|ap-\d+|wap|wlc)(?:$|[-_.\s\w])/i', $hw) === 1
-            || preg_match('/(?:^|[-_.\s])(ap|wap|wlc|wifi|wlan)(?:$|[-_.\s\d])/i', $name) === 1
+            || in_array($os, ['unifi', 'arubaos', 'aireos', 'ruckuswireless', 'meraki', 'cambium', 'awplus-ap', 'unifi-ap', 'omniaccess', 'omada', 'grandstream'], true)
+            || preg_match('/(?:^|[-_.\s])(uap|u6-|u7-|air-ap|oaw|ap-?\d{3,4}|c91\d\d|cw91\d\d|wap|wlc|omniaccess|stellar|unifi|ubiquiti|aruba\s*ap|access\s*point|wireless|meraki\s*mr|ruckus|omada|eap\d|gwn\d|plume|cap\b|wlan|wi-?fi)(?:$|[-_.\s\w])/i', $meta) === 1
+            || preg_match('/(?:^|[-_.\s])(ap|wap|wlc|wifi|wlan|oaw|uap|u6|u7|eap)(?:$|[-_.\s\d])/i', $name) === 1
         ) {
             return 'wireless';
         }
@@ -2139,7 +2157,7 @@ final class SiteLldpTopologyService
         if (
             $type === 'router'
             || in_array($os, ['routeros', 'vyos', 'iosxr', 'edgeos', 'openwrt', 'frr', 'junos-router'], true)
-            || preg_match('/\b(rb\d{3,4}|ccr\d+|isr\d+|asr\d+|mx\d+|er-?\d+)\b/i', $hw) === 1
+            || preg_match('/\b(rb\d{3,4}|ccr\d+|isr\d+|asr\d+|mx\d+|er-?\d+)\b/i', $meta) === 1
             || preg_match('/(?:^|[-_.\s])(wan|rtr|router|gw|border|rb\d{3,4})(?:$|[-_.\s\d])/i', $name) === 1
         ) {
             return 'router';
@@ -2152,7 +2170,7 @@ final class SiteLldpTopologyService
         }
         // Rugged industrial OT switches (Alcatel OS6465 / Cisco IE-2000/3000/4000 / Hirschmann / Moxa)
         if (
-            preg_match('/\b(os6465|os6865|ie-?[2345]\d{3}|hirschmann|moxa|scalance)\b/i', $hw.' '.$os) === 1
+            preg_match('/\b(os6465|os6865|ie-?[2345]\d{3}|hirschmann|moxa|scalance)\b/i', $meta.' '.$os) === 1
             || preg_match('/(?:^|[-_.\s])(ind|ot-sw|plc-sw)(?:$|[-_.\s\d])/i', $name) === 1
         ) {
             return 'industrial';
@@ -2160,6 +2178,20 @@ final class SiteLldpTopologyService
         // Multi-member switch stacks / virtual chassis
         if (preg_match('/(?:^|[-_.\s])(stack|stk|vc)(?:$|[-_.\s\d])/i', $name) === 1) {
             return 'stack';
+        }
+        // Monitored or LLDP-identified switches even when external to the site
+        if (
+            $isExternal
+            && (
+                $type === 'network'
+                || preg_match('/\b(omniswitch|catalyst|nexus|procurve|fortiswitch|switch|alcatel|cisco|juniper|arista|aos[68]?|ios|nxos|junos|arubaos-cx|crs\d+|css\d+)\b/i', $meta.' '.$os) === 1
+                || preg_match('/(?:^|[-_.\s])(sw|switch|os\d{4}|c\d{4})(?:$|[-_.\s\d])/i', $name) === 1
+            )
+        ) {
+            return 'access';
+        }
+        if ($isExternal) {
+            return 'external';
         }
         if ($maxDegree >= 3 && (int) ($node['degree'] ?? 0) >= max(3, (int) ceil($maxDegree * 0.7))) {
             return 'core';
@@ -2195,11 +2227,14 @@ final class SiteLldpTopologyService
         $tierOf = [];
         $queue = [];
 
-        // Seed Tier 0: Monitored external upstream peers, Firewalls & WAN Routers (never unmonitored leaf endpoints!)
+        // Seed Tier 0: Firewalls, WAN Routers, and Monitored Upstream peers (Core/Dist/External)
+        // NEVER hoist downstream Wireless APs, Servers, Printers, or unmonitored leaf endpoints into Tier 0!
         $hasTier0 = false;
         foreach ($connectedKeys as $k) {
             $role = (string) ($activeNodes[$k]['role'] ?? 'access');
-            $isMonitoredUpstream = $role === 'external' && empty($activeNodes[$k]['unmonitored']);
+            $isMonitoredUpstream = ! empty($activeNodes[$k]['external'])
+                && empty($activeNodes[$k]['unmonitored'])
+                && in_array($role, ['firewall', 'router', 'core', 'distribution', 'external'], true);
             if ($isMonitoredUpstream || $role === 'firewall' || $role === 'router') {
                 $tierOf[$k] = 0;
                 $queue[] = $k;

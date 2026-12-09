@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.18.3 (2026-12-09)
+
+- **Fix External / Cross-Site Access Points & Switches Showing as WAN Clouds (`SiteLldpTopologyService`):**
+  - `querySiteLinks()` now selects `rd.type`, `rd.os`, and `rd.hardware` for monitored LLDP neighbors located in another/unassigned LibreNMS location instead of hardcoding `type = 'upstream'`.
+  - `classifyRole()` now inspects real equipment metadata (`type`, `os`, `hardware`, `remote_platform`, and hostname — including OmniAccess Stellar / OAW, UniFi / Ubiquiti, Cisco AIR-AP / C91xx, Aruba AP, Meraki MR, Ruckus, Omada EAP, Plume, and core/access switches) **before** falling back to `'external'` WAN cloud — so cross-site or unmonitored APs render with the **Wi-Fi Access Point** icon and cross-site switches render with **Switch** icons instead of grey `WAN` clouds.
+  - `assignTopologicalTiers()` no longer hoists cross-site Wireless APs, Servers, or Printers into Tier 0 `01 WAN & SECURITY` — APs now flow naturally into the bottom `WIRELESS ACCESS` swimlane while genuine upstream Firewalls, Routers, Core switches, and WAN/ISP peers stay at the top.
+
 ## v0.18.2 (2026-12-09)
 
 - **Red Failed LACP Cables That Persist Across LLDP Discovery (`SiteLldpTopologyService`, `CustomMapBlueprintKit`, `sites/show.blade.php`):**
