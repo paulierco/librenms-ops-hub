@@ -371,11 +371,14 @@ final class SiteLldpTopologyService
             }
         }
 
-        // 5. Smart edge routing: arched bridges for same-row peers, curved routing for multi-tier skips,
-        //    and smooth cubic Bezier SVG paths so links never slice through intermediate switches.
-        $finalEdges = [];
+        // 5. Compute non-overlapping edge midpoints, PR #19973 staggered orthogonal VIA waypoints,
+        //    and smooth cubic Bezier SVG paths so links never overlap or slice through switches.
+        $oriented = [];
+        $gapDiagonalGroups = [];
+        $skipSideGroups = ['left' => [], 'right' => []];
         $canvasMidX = $svgW / 2.0;
-        foreach ($edges as $e) {
+
+        foreach ($edges as $idx => $e) {
             if (! isset($positionedNodes[$e['source']], $positionedNodes[$e['target']])) {
                 continue;
             }
@@ -390,51 +393,145 @@ final class SiteLldpTopologyService
                 $e['target'] = $tmpSrc;
             }
 
+            $rowDelta = abs($t['row_idx'] - $s['row_idx']);
+            $colSpan = abs($t['col_idx'] - $s['col_idx']);
+
+            $oriented[$idx] = [
+                'edge' => $e,
+                's' => $s,
+                't' => $t,
+                'row_delta' => $rowDelta,
+                'col_span' => $colSpan,
+            ];
+
+            if ($rowDelta === 1 && abs($s['cx'] - $t['cx']) >= 12) {
+                $gapKey = $s['row_idx'].':'.$t['row_idx'];
+                $gapDiagonalGroups[$gapKey][] = [
+                    'idx' => $idx,
+                    's_col' => $s['col_idx'],
+                    't_col' => $t['col_idx'],
+                ];
+            } elseif ($rowDelta >= 2) {
+                $midX = (int) round(($s['cx'] + $t['cx']) / 2);
+                $sideKey = $midX >= $canvasMidX ? 'right' : 'left';
+                $skipSideGroups[$sideKey][] = $idx;
+            }
+        }
+
+        // Assign staggered horizontal bus lanes inside each tier gap so diagonal edges never overlap
+        $busLaneByEdgeIdx = [];
+        $busCountByEdgeIdx = [];
+        foreach ($gapDiagonalGroups as $items) {
+            usort($items, static fn (array $a, array $b): int => [$a['s_col'], $a['t_col'], $a['idx']] <=> [$b['s_col'], $b['t_col'], $b['idx']]);
+            $count = count($items);
+            foreach ($items as $lane => $item) {
+                $busLaneByEdgeIdx[$item['idx']] = $lane;
+                $busCountByEdgeIdx[$item['idx']] = $count;
+            }
+        }
+
+        $skipLaneByEdgeIdx = [];
+        foreach ($skipSideGroups as $sideIndices) {
+            foreach ($sideIndices as $lane => $edgeIdx) {
+                $skipLaneByEdgeIdx[$edgeIdx] = $lane;
+            }
+        }
+
+        $finalEdges = [];
+        foreach ($oriented as $idx => $entry) {
+            $e = $entry['edge'];
+            $s = $entry['s'];
+            $t = $entry['t'];
+            $rowDelta = $entry['row_delta'];
+            $colSpan = $entry['col_span'];
+
             $e['x1'] = $s['cx'];
             $e['y1'] = $s['cy'];
             $e['x2'] = $t['cx'];
             $e['y2'] = $t['cy'];
 
-            $rowDelta = abs($t['row_idx'] - $s['row_idx']);
-            $colSpan = abs($t['col_idx'] - $s['col_idx']);
-
             if ($rowDelta === 0) {
                 // Same-row peer link (e.g. Core-1 <-> Core-2 or non-adjacent horizontal link): arch neatly above boxes
-                $archLift = $colSpan <= 1 ? 44 : (48 + ($colSpan * 22));
+                $archLift = $colSpan <= 1 ? 52 : (56 + ($colSpan * 24));
+                $bridgeY = max(24, (int) ($s['cy'] - $archLift));
                 $e['mx'] = (int) round(($s['cx'] + $t['cx']) / 2);
-                $e['my'] = (int) ($s['cy'] - $archLift);
+                $e['my'] = $bridgeY;
                 $e['edge_style'] = 'curvedCW';
+                // PR #19973 VIA orthogonal U-bridge waypoints (node1 -> [x1, bridgeY] -> mid <- [x2, bridgeY] <- node2)
+                $e['waypoints'] = [
+                    'from' => [[(int) $s['cx'], $bridgeY]],
+                    'to' => [[(int) $t['cx'], $bridgeY]],
+                ];
                 $topY1 = $s['y'];
                 $topY2 = $t['y'];
-                $ctrlY = (int) ($topY1 - ($archLift * 1.15));
+                $ctrlY = max(16, (int) ($topY1 - ($archLift * 1.15)));
                 $e['svg_path'] = sprintf('M %d %d Q %d %d %d %d', $s['cx'], $topY1, $e['mx'], $ctrlY, $t['cx'], $topY2);
                 $e['label_x'] = $e['mx'];
                 $e['label_y'] = (int) round(($topY1 + $ctrlY) / 2);
             } elseif ($rowDelta >= 2) {
-                // Multi-tier skip link: bow gracefully around intermediate tier rows
+                // Multi-tier skip link: step into clear row gap, route down outer corridor, avoid all intermediate boxes
                 $midX = (int) round(($s['cx'] + $t['cx']) / 2);
                 $midY = (int) round(($s['cy'] + $t['cy']) / 2);
                 $side = $midX >= $canvasMidX ? 1 : -1;
+                $skipLane = $skipLaneByEdgeIdx[$idx] ?? 0;
                 $offsetX = $side * (55 + ($rowDelta * 18));
+                $corridorBase = $side > 0
+                    ? max($midX + $offsetX, (int) ($svgW - 86))
+                    : min($midX + $offsetX, 86);
+                $corridorX = $side > 0
+                    ? min($svgW - 18, $corridorBase + ($skipLane * 14))
+                    : max(18, $corridorBase - ($skipLane * 14));
+                $y1Clear = (int) ($s['y'] + $s['h'] + min(64, 16 + ($skipLane * 12)));
+                $y2Clear = (int) ($t['y'] - min(64, 16 + ($skipLane * 12)));
                 $e['mx'] = $midX + $offsetX;
                 $e['my'] = $midY;
                 $e['edge_style'] = 'curvedCW';
+                $e['via_mx'] = $corridorX;
+                $e['via_my'] = $midY;
+                $e['waypoints'] = [
+                    'from' => [[(int) $s['cx'], $y1Clear], [$corridorX, $y1Clear]],
+                    'to' => [[(int) $t['cx'], $y2Clear], [$corridorX, $y2Clear]],
+                ];
                 $y1Edge = $s['y'] + $s['h'];
                 $y2Edge = $t['y'];
                 $e['svg_path'] = sprintf('M %d %d Q %d %d %d %d', $s['cx'], $y1Edge, $e['mx'], $midY, $t['cx'], $y2Edge);
                 $e['label_x'] = (int) round(($s['cx'] + (2 * $e['mx']) + $t['cx']) / 4);
                 $e['label_y'] = $midY;
             } else {
-                // Adjacent tier link: clean straight LibreNMS Custom Map edge + sleek cubic Bezier SVG curve
+                // Adjacent tier link: staggered orthogonal bus-elbow VIA waypoints when PR #19973 is available
                 $e['mx'] = (int) round(($s['cx'] + $t['cx']) / 2);
-                $e['my'] = (int) round(($s['cy'] + $t['cy']) / 2);
-                $e['edge_style'] = 'straight';
                 $y1Edge = $s['y'] + $s['h'];
                 $y2Edge = $t['y'];
-                $midY = (int) round(($y1Edge + $y2Edge) / 2);
-                $e['svg_path'] = sprintf('M %d %d C %d %d, %d %d, %d %d', $s['cx'], $y1Edge, $s['cx'], $midY, $t['cx'], $midY, $t['cx'], $y2Edge);
+                $defaultMidY = (int) round(($y1Edge + $y2Edge) / 2);
+                $e['edge_style'] = 'continuous';
+
+                if (abs($s['cx'] - $t['cx']) >= 12) {
+                    $laneCount = $busCountByEdgeIdx[$idx] ?? 1;
+                    $laneIdx = $busLaneByEdgeIdx[$idx] ?? 0;
+                    if ($laneCount <= 1) {
+                        $busY = $defaultMidY;
+                    } else {
+                        $topClear = $y1Edge + 24;
+                        $botClear = $y2Edge - 24;
+                        $band = max(0, $botClear - $topClear);
+                        $step = min(20, max(10, (int) floor($band / max(1, $laneCount - 1))));
+                        $busY = (int) round($defaultMidY + (($laneIdx - (($laneCount - 1) / 2)) * $step));
+                        $busY = max($topClear, min($botClear, $busY));
+                    }
+                    $e['my'] = $busY;
+                    $e['waypoints'] = [
+                        'from' => [[(int) $s['cx'], $busY]],
+                        'to' => [[(int) $t['cx'], $busY]],
+                    ];
+                } else {
+                    $busY = $defaultMidY;
+                    $e['my'] = (int) round(($s['cy'] + $t['cy']) / 2);
+                    $e['waypoints'] = null;
+                }
+
+                $e['svg_path'] = sprintf('M %d %d C %d %d, %d %d, %d %d', $s['cx'], $y1Edge, $s['cx'], $busY, $t['cx'], $busY, $t['cx'], $y2Edge);
                 $e['label_x'] = $e['mx'];
-                $e['label_y'] = $midY;
+                $e['label_y'] = $busY;
             }
 
             $finalEdges[] = $e;
@@ -755,6 +852,9 @@ final class SiteLldpTopologyService
             $hasEdgeShowBps = Schema::hasColumn('custom_map_edges', 'showbps');
             $hasEdgeFixedWidth = Schema::hasColumn('custom_map_edges', 'fixed_width');
             $hasEdgeTextAlign = Schema::hasColumn('custom_map_edges', 'text_align');
+            $hasEdgeWaypoints = Schema::hasColumn('custom_map_edges', 'waypoints');
+            $hasEdgeArrowType = Schema::hasColumn('custom_map_edges', 'arrow_type');
+            $hasEdgeArrowScale = Schema::hasColumn('custom_map_edges', 'arrow_scale');
 
             if ($existing === null || ! $preserveLayout) {
                 $map->name = $mapName;
@@ -788,8 +888,8 @@ final class SiteLldpTopologyService
                     'label' => true,
                 ];
                 $map->newedgeconfig = [
-                    'arrows' => ['to' => ['enabled' => true]],
-                    'smooth' => ['type' => 'straight'],
+                    'arrows' => ['to' => $hasEdgeArrowType ? ['enabled' => true, 'type' => 'vee', 'scaleFactor' => 0.4] : ['enabled' => true]],
+                    'smooth' => $hasEdgeWaypoints ? ['enabled' => false, 'type' => 'angled'] : ['type' => 'continuous'],
                     'font' => ['color' => '#334155', 'size' => 11, 'face' => 'arial', 'align' => 'horizontal'],
                     'label' => true,
                 ];
@@ -891,30 +991,56 @@ final class SiteLldpTopologyService
                 $sig = min($n1, $n2).':'.max($n1, $n2).':'.((int) ($portId ?? 0));
                 $activeEdgeSigs[] = $sig;
 
+                $applyEdgeStyle = static function (CustomMapEdge $cmEdge) use (
+                    $n1,
+                    $n2,
+                    $e,
+                    $hasEdgeShowBps,
+                    $hasEdgeLabel,
+                    $hasEdgeFixedWidth,
+                    $hasEdgeTextAlign,
+                    $hasEdgeWaypoints,
+                    $hasEdgeArrowType,
+                    $hasEdgeArrowScale,
+                ): void {
+                    $cmEdge->custom_map_node1_id = $n1;
+                    $cmEdge->custom_map_node2_id = $n2;
+                    $waypoints = is_array($e['waypoints'] ?? null) ? $e['waypoints'] : null;
+                    $useVia = $hasEdgeWaypoints && $waypoints !== null;
+                    $cmEdge->style = $hasEdgeWaypoints ? 'angled' : (string) ($e['edge_style'] ?? 'continuous');
+                    $cmEdge->text_face = 'arial';
+                    $cmEdge->text_size = 11;
+                    $cmEdge->text_colour = '#334155';
+                    $cmEdge->showpct = true;
+                    $cmEdge->mid_x = (int) ($useVia && isset($e['via_mx']) ? $e['via_mx'] : $e['mx']);
+                    $cmEdge->mid_y = (int) ($useVia && isset($e['via_my']) ? $e['via_my'] : $e['my']);
+                    if ($hasEdgeShowBps) {
+                        $cmEdge->showbps = false;
+                    }
+                    if ($hasEdgeLabel) {
+                        $cmEdge->label = mb_substr((string) ($e['speed_label'] ?? ''), 0, 100);
+                    }
+                    if ($hasEdgeFixedWidth) {
+                        $cmEdge->fixed_width = (float) ($e['edge_width'] ?? 2.5);
+                    }
+                    if ($hasEdgeTextAlign) {
+                        $cmEdge->text_align = 'horizontal';
+                    }
+                    if ($hasEdgeWaypoints) {
+                        $cmEdge->waypoints = $waypoints;
+                    }
+                    if ($hasEdgeArrowType) {
+                        $cmEdge->arrow_type = ! empty($e['port_id']) ? 'vee' : 'none';
+                    }
+                    if ($hasEdgeArrowScale) {
+                        $cmEdge->arrow_scale = 0.4;
+                    }
+                };
+
                 if (isset($existingEdgeBySig[$sig])) {
                     $cmEdge = $existingEdgeBySig[$sig];
                     if (! $preserveLayout) {
-                        $cmEdge->custom_map_node1_id = $n1;
-                        $cmEdge->custom_map_node2_id = $n2;
-                        $cmEdge->style = (string) ($e['edge_style'] ?? 'straight');
-                        $cmEdge->text_face = 'arial';
-                        $cmEdge->text_size = 11;
-                        $cmEdge->text_colour = '#334155';
-                        $cmEdge->showpct = true;
-                        $cmEdge->mid_x = (int) $e['mx'];
-                        $cmEdge->mid_y = (int) $e['my'];
-                        if ($hasEdgeShowBps) {
-                            $cmEdge->showbps = false;
-                        }
-                        if ($hasEdgeLabel) {
-                            $cmEdge->label = mb_substr((string) ($e['speed_label'] ?? ''), 0, 100);
-                        }
-                        if ($hasEdgeFixedWidth) {
-                            $cmEdge->fixed_width = (float) ($e['edge_width'] ?? 2.5);
-                        }
-                        if ($hasEdgeTextAlign) {
-                            $cmEdge->text_align = 'horizontal';
-                        }
+                        $applyEdgeStyle($cmEdge);
                         $cmEdge->save();
                     }
                     $activeManagedEdgeIds[] = (int) $cmEdge->custom_map_edge_id;
@@ -923,29 +1049,9 @@ final class SiteLldpTopologyService
 
                 $cmEdge = new CustomMapEdge();
                 $cmEdge->custom_map_id = $map->custom_map_id;
-                $cmEdge->custom_map_node1_id = $n1;
-                $cmEdge->custom_map_node2_id = $n2;
                 $cmEdge->port_id = $portId;
                 $cmEdge->reverse = false;
-                $cmEdge->style = (string) ($e['edge_style'] ?? 'straight');
-                $cmEdge->showpct = true;
-                $cmEdge->text_face = 'arial';
-                $cmEdge->text_size = 11;
-                $cmEdge->text_colour = '#334155';
-                $cmEdge->mid_x = (int) $e['mx'];
-                $cmEdge->mid_y = (int) $e['my'];
-                if ($hasEdgeShowBps) {
-                    $cmEdge->showbps = false;
-                }
-                if ($hasEdgeLabel) {
-                    $cmEdge->label = mb_substr((string) ($e['speed_label'] ?? ''), 0, 100);
-                }
-                if ($hasEdgeFixedWidth) {
-                    $cmEdge->fixed_width = (float) ($e['edge_width'] ?? 2.5);
-                }
-                if ($hasEdgeTextAlign) {
-                    $cmEdge->text_align = 'horizontal';
-                }
+                $applyEdgeStyle($cmEdge);
                 $cmEdge->save();
                 $activeManagedEdgeIds[] = (int) $cmEdge->custom_map_edge_id;
             }

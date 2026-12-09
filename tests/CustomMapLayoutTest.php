@@ -61,6 +61,36 @@ final class CustomMapLayoutTest extends TestCase
         $this->assertLessThan($byHost['sw-core-01']['cy'], $corePeerEdge['my']);
         $this->assertStringStartsWith('M ', $corePeerEdge['svg_path']);
 
+        // LibreNMS PR #19973 VIA waypoints: orthogonal U-bridge for same-row peer link
+        $this->assertIsArray($corePeerEdge['waypoints']);
+        $this->assertSame([[$byHost['sw-core-01']['cx'], $corePeerEdge['my']]], $corePeerEdge['waypoints']['from']);
+        $this->assertSame([[$byHost['sw-core-02']['cx'], $corePeerEdge['my']]], $corePeerEdge['waypoints']['to']);
+
+        // Diagonal FW -> Core links get distinct staggered 90-degree orthogonal bus-elbow waypoints
+        $fwCore1 = null;
+        $fwCore2 = null;
+        foreach ($graph['edges'] as $e) {
+            if ($e['source'] === 'd:1' && $e['target'] === 'd:2') {
+                $fwCore1 = $e;
+            }
+            if ($e['source'] === 'd:1' && $e['target'] === 'd:3') {
+                $fwCore2 = $e;
+            }
+        }
+        $this->assertNotNull($fwCore1);
+        $this->assertNotNull($fwCore2);
+        $this->assertIsArray($fwCore1['waypoints']);
+        $this->assertIsArray($fwCore2['waypoints']);
+        $this->assertSame([[$byHost['fw-plant-01']['cx'], $fwCore1['my']]], $fwCore1['waypoints']['from']);
+        $this->assertSame([[$byHost['sw-core-01']['cx'], $fwCore1['my']]], $fwCore1['waypoints']['to']);
+        $this->assertNotSame($fwCore1['my'], $fwCore2['my'], 'Parallel tier-gap bus lanes must be staggered vertically');
+
+        // Every fallback edge_style must be a valid LibreNMS custom-edge-modal option
+        $validLibreNmsStyles = ['dynamic', 'continuous', 'discrete', 'diagonalCross', 'straightCross', 'horizontal', 'vertical', 'curvedCW', 'curvedCCW', 'cubicBezier', 'angled'];
+        foreach ($graph['edges'] as $e) {
+            $this->assertContains($e['edge_style'], $validLibreNmsStyles);
+        }
+
         // Canvas centering invariant: node bounding box midpoint matches canvas (width/2, height/2)
         $minX = min(array_column($graph['nodes'], 'x'));
         $maxX = max(array_map(static fn (array $n): int => $n['x'] + $n['w'], $graph['nodes']));
@@ -104,5 +134,47 @@ final class CustomMapLayoutTest extends TestCase
         $this->assertArrayHasKey('0', $pal);
         $this->assertNotSame('#000000', strtolower($pal['0']));
         $this->assertNotSame('#00ff00', strtolower($pal['0']));
+    }
+
+    public function testMultiTierSkipLinkRoutesViaTwoWaypointOuterCorridor(): void
+    {
+        // 1 Core switch + 10 Access switches -> Access wraps into 2 sub-rows (5 + 5),
+        // so Core (row 0) -> second sub-row Access switches (row 2) are true multi-tier skip links (rowDelta = 2).
+        $devices = [
+            1 => ['device_id' => 1, 'hostname' => 'sw-core-01', 'sysName' => 'sw-core-01', 'status' => 1, 'type' => 'network'],
+        ];
+        $links = [];
+        for ($i = 2; $i <= 11; $i++) {
+            $host = sprintf('sw-acc-%02d', $i - 1);
+            $devices[$i] = ['device_id' => $i, 'hostname' => $host, 'sysName' => $host, 'status' => 1, 'type' => 'network'];
+            $links[] = [
+                'local_device_id' => 1,
+                'local_port_id' => 100 + $i,
+                'remote_device_id' => $i,
+                'remote_hostname' => $host,
+                'local_ifName' => '1/1/'.$i,
+                'remote_port' => '1/1/49',
+                'ifSpeed' => 10e9,
+                'ifOperStatus' => 'up',
+            ];
+        }
+
+        $graph = SiteLldpTopologyService::layoutGraph($devices, $links);
+        $skipEdges = array_values(array_filter(
+            $graph['edges'],
+            static fn (array $e): bool => isset($e['via_mx']) && is_array($e['waypoints'] ?? null)
+        ));
+
+        $this->assertCount(5, $skipEdges, 'All 5 wrapped second-subrow access links must route via outer-corridor VIA waypoints');
+        foreach ($skipEdges as $skipEdge) {
+            $this->assertCount(2, $skipEdge['waypoints']['from']);
+            $this->assertCount(2, $skipEdge['waypoints']['to']);
+            // Both outer-corridor bend points align vertically on via_mx
+            $this->assertSame($skipEdge['via_mx'], $skipEdge['waypoints']['from'][1][0]);
+            $this->assertSame($skipEdge['via_mx'], $skipEdge['waypoints']['to'][1][0]);
+        }
+        // Multiple skip links on the same outer side use distinct staggered corridor X tracks
+        $corridorXs = array_unique(array_column($skipEdges, 'via_mx'));
+        $this->assertGreaterThanOrEqual(4, count($corridorXs));
     }
 }

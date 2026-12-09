@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.17.1 (2026-12-09)
+
+- **Native Support for LibreNMS PR #19973 (`waypoints` + `angled` VIA links & per-edge `arrow_type`/`arrow_scale`):**
+  - Automatically detects the new `custom_map_edges.waypoints`, `arrow_type`, and `arrow_scale` columns (gracefully falling back to valid LibreNMS `continuous`/`curvedCW` styles on older LibreNMS installs).
+  - Generates **staggered 90° orthogonal bus-elbow VIA waypoints** (`style = 'angled'`) for adjacent-tier links so parallel uplinks get dedicated horizontal tracks with zero overlapping lines or colliding speed labels.
+  - Generates **orthogonal U-bridge waypoints** for same-row peer links (Core-1 ↔ Core-2) and **2-waypoint outer-corridor detours** for multi-tier skip links so no line ever slices through intermediate switches.
+  - Sets sleek per-edge `arrow_type = 'vee'` (`arrow_scale = 0.4`) on port links and `arrow_type = 'none'` on unlinked edges instead of chunky default arrowheads.
+  - Fixes pre-PR-#19973 edge style fallback from invalid `'straight'` to valid LibreNMS `'continuous'` so the Custom Map Editor dropdown always matches cleanly.
+
 ## v0.17.0 (2026-12-09)
 
 - **Major Custom Maps & Site Topology Overhaul (`SiteLldpTopologyService`, `SiteController`, `sites/show.blade.php`):**
