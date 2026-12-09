@@ -467,6 +467,123 @@ final class CustomMapLayoutTest extends TestCase
         $this->assertStringContainsString('WIRELESS ACCESS', implode(' | ', $laneLabels));
     }
 
+    public function testFloodedCdpPortsVirtualDuplicatesHeaderClearanceAndZeroPortLabelOverlap(): void
+    {
+        // Dense production-like site: 2 routers (with VRRP/VXLAN/bridge duplicates), 1 FW (2-port LACP),
+        // 1 Core switch, 3 Access switches, 3 4-NIC servers, 1 CDP hub seeing 15 APs on ONE flooded port, and 10 Cisco APs!
+        $devices = [
+            1 => ['device_id' => 1, 'hostname' => 'rtr-edge-01', 'sysName' => 'rtr-edge-01', 'status' => 1, 'type' => 'router', 'os' => 'routeros'],
+            2 => ['device_id' => 2, 'hostname' => 'rtr-edge-02', 'sysName' => 'rtr-edge-02', 'status' => 1, 'type' => 'router', 'os' => 'routeros'],
+            3 => ['device_id' => 3, 'hostname' => 'fw-site-01', 'sysName' => 'fw-site-01', 'status' => 1, 'type' => 'firewall', 'os' => 'fortigate'],
+            4 => ['device_id' => 4, 'hostname' => 'sw-core-07', 'sysName' => 'sw-core-07', 'status' => 1, 'type' => 'network', 'os' => 'aos8'],
+            5 => ['device_id' => 5, 'hostname' => 'sw-acc-03', 'sysName' => 'sw-acc-03', 'status' => 1, 'type' => 'network', 'os' => 'aos6'],
+            6 => ['device_id' => 6, 'hostname' => 'sw-acc-06', 'sysName' => 'sw-acc-06', 'status' => 1, 'type' => 'network', 'os' => 'aos6'],
+            7 => ['device_id' => 7, 'hostname' => 'sw-acc-08', 'sysName' => 'sw-acc-08', 'status' => 1, 'type' => 'network', 'os' => 'aos8'],
+            8 => ['device_id' => 8, 'hostname' => 'srv-01', 'sysName' => 'srv-01', 'status' => 1, 'type' => 'server', 'os' => 'linux'],
+            9 => ['device_id' => 9, 'hostname' => 'srv-02', 'sysName' => 'srv-02', 'status' => 1, 'type' => 'server', 'os' => 'linux'],
+            10 => ['device_id' => 10, 'hostname' => 'cdp-gw-01', 'sysName' => 'cdp-gw-01', 'status' => 1, 'type' => 'router', 'os' => 'iosxe'],
+        ];
+        for ($i = 1; $i <= 10; $i++) {
+            $devices[20 + $i] = ['device_id' => 20 + $i, 'hostname' => 'ap-zone-'.$i, 'sysName' => 'ap-zone-'.$i, 'status' => 1, 'type' => 'wireless', 'os' => 'aireos', 'hardware' => 'AIR-CAP2802I'];
+        }
+
+        $links = [
+            // MikroTik peer links with VRRP + bridge-vxlan duplicates
+            ['local_device_id' => 1, 'local_port_id' => 101, 'remote_device_id' => 2, 'remote_hostname' => 'rtr-edge-02', 'local_ifName' => 'ether1', 'remote_port' => 'ether1', 'ifSpeed' => 1e9, 'ifOperStatus' => 'up'],
+            ['local_device_id' => 1, 'local_port_id' => 102, 'remote_device_id' => 2, 'remote_hostname' => 'rtr-edge-02', 'local_ifName' => 'vrrp1', 'remote_port' => 'ether1', 'ifSpeed' => 1e9, 'ifOperStatus' => 'up'],
+            ['local_device_id' => 1, 'local_port_id' => 103, 'remote_device_id' => 2, 'remote_hostname' => 'rtr-edge-02', 'local_ifName' => 'ether2', 'remote_port' => 'bridge-vxlan-1000/ether2', 'ifSpeed' => 1e9, 'ifOperStatus' => 'up'],
+            ['local_device_id' => 2, 'local_port_id' => 203, 'remote_device_id' => 1, 'remote_hostname' => 'rtr-edge-01', 'local_ifName' => 'ether2', 'remote_port' => 'bridge-vxlan-1000/ether2', 'ifSpeed' => 1e9, 'ifOperStatus' => 'up'],
+            // Routers & FW -> Core switch
+            ['local_device_id' => 1, 'local_port_id' => 104, 'remote_device_id' => 4, 'remote_hostname' => 'sw-core-07', 'local_ifName' => 'ether3', 'remote_port' => '1/1/1', 'ifSpeed' => 10e9, 'ifOperStatus' => 'up'],
+            ['local_device_id' => 2, 'local_port_id' => 204, 'remote_device_id' => 4, 'remote_hostname' => 'sw-core-07', 'local_ifName' => 'ether3', 'remote_port' => '2/1/1', 'ifSpeed' => 10e9, 'ifOperStatus' => 'up'],
+            ['local_device_id' => 3, 'local_port_id' => 301, 'remote_device_id' => 4, 'remote_hostname' => 'sw-core-07', 'local_ifName' => 'port1', 'remote_port' => '1/1/24', 'ifSpeed' => 10e9, 'ifOperStatus' => 'up'],
+            ['local_device_id' => 3, 'local_port_id' => 302, 'remote_device_id' => 4, 'remote_hostname' => 'sw-core-07', 'local_ifName' => 'port2', 'remote_port' => '2/1/24', 'ifSpeed' => 10e9, 'ifOperStatus' => 'up'],
+            // Core -> Access switches (with 2-port LACP to sw-acc-08)
+            ['local_device_id' => 4, 'local_port_id' => 401, 'remote_device_id' => 5, 'remote_hostname' => 'sw-acc-03', 'local_ifName' => '2/1/3', 'remote_port' => '1/5', 'ifSpeed' => 1e9, 'ifOperStatus' => 'up'],
+            ['local_device_id' => 5, 'local_port_id' => 501, 'remote_device_id' => 6, 'remote_hostname' => 'sw-acc-06', 'local_ifName' => '1/4', 'remote_port' => '1/10', 'ifSpeed' => 1e9, 'ifOperStatus' => 'up'],
+            ['local_device_id' => 4, 'local_port_id' => 402, 'remote_device_id' => 7, 'remote_hostname' => 'sw-acc-08', 'local_ifName' => '2/1/11', 'remote_port' => '1/1/9', 'ifSpeed' => 1e9, 'ifOperStatus' => 'up'],
+            ['local_device_id' => 4, 'local_port_id' => 403, 'remote_device_id' => 7, 'remote_hostname' => 'sw-acc-08', 'local_ifName' => '2/1/13', 'remote_port' => '1/1/10', 'ifSpeed' => 1e9, 'ifOperStatus' => 'up'],
+            // Multi-NIC servers (4 NICs each -> condensed into 1 clean trunk per server!)
+            ['local_device_id' => 4, 'local_port_id' => 410, 'remote_device_id' => 8, 'remote_hostname' => 'srv-01', 'local_ifName' => '1/1/12', 'remote_port' => 'enp87s0', 'ifSpeed' => 2.5e9, 'ifOperStatus' => 'up'],
+            ['local_device_id' => 4, 'local_port_id' => 411, 'remote_device_id' => 8, 'remote_hostname' => 'srv-01', 'local_ifName' => '1/1/20', 'remote_port' => 'enp2s0f0np0', 'ifSpeed' => 10e9, 'ifOperStatus' => 'up'],
+            ['local_device_id' => 4, 'local_port_id' => 412, 'remote_device_id' => 8, 'remote_hostname' => 'srv-01', 'local_ifName' => '2/1/14', 'remote_port' => 'enp90s0', 'ifSpeed' => 2.5e9, 'ifOperStatus' => 'up'],
+            ['local_device_id' => 4, 'local_port_id' => 413, 'remote_device_id' => 8, 'remote_hostname' => 'srv-01', 'local_ifName' => '2/1/20', 'remote_port' => 'enp2s0f1np1', 'ifSpeed' => 10e9, 'ifOperStatus' => 'up'],
+            ['local_device_id' => 4, 'local_port_id' => 420, 'remote_device_id' => 9, 'remote_hostname' => 'srv-02', 'local_ifName' => '1/1/14', 'remote_port' => 'enp87s0', 'ifSpeed' => 2.5e9, 'ifOperStatus' => 'up'],
+            ['local_device_id' => 4, 'local_port_id' => 421, 'remote_device_id' => 9, 'remote_hostname' => 'srv-02', 'local_ifName' => '1/1/19', 'remote_port' => 'enp2s0f0np0', 'ifSpeed' => 10e9, 'ifOperStatus' => 'up'],
+        ];
+        // Direct physical LLDP links from switches to the 10 APs
+        for ($i = 1; $i <= 10; $i++) {
+            $swDev = $i <= 6 ? 4 : ($i <= 8 ? 6 : 7);
+            $links[] = [
+                'local_device_id' => $swDev,
+                'local_port_id' => 700 + $i,
+                'remote_device_id' => 20 + $i,
+                'remote_hostname' => 'ap-zone-'.$i,
+                'local_ifName' => '1/1/'.(30 + $i),
+                'remote_port' => 'Gi0',
+                'protocol' => 'LLDP',
+                'ifSpeed' => 1e9,
+                'ifOperStatus' => 'up',
+            ];
+            // PLUS simulate CDP flood on ONE single port `cdp-gw-01 : Gi0/0/2` hearing ALL 10 APs + 2 routers!
+            $links[] = [
+                'local_device_id' => 10,
+                'local_port_id' => 999,
+                'remote_device_id' => 20 + $i,
+                'remote_hostname' => 'ap-zone-'.$i,
+                'local_ifName' => 'GigabitEthernet0/0/2',
+                'remote_port' => 'GigabitEthernet0',
+                'protocol' => 'CDP',
+                'ifSpeed' => 1e9,
+                'ifOperStatus' => 'up',
+            ];
+        }
+        $links[] = ['local_device_id' => 10, 'local_port_id' => 999, 'remote_device_id' => 1, 'remote_hostname' => 'rtr-edge-01', 'local_ifName' => 'GigabitEthernet0/0/2', 'remote_port' => 'bridge-vxlan-1000/ether2', 'protocol' => 'CDP', 'ifSpeed' => 1e9, 'ifOperStatus' => 'up'];
+        $links[] = ['local_device_id' => 10, 'local_port_id' => 999, 'remote_device_id' => 2, 'remote_hostname' => 'rtr-edge-02', 'local_ifName' => 'GigabitEthernet0/0/2', 'remote_port' => 'bridge-vxlan-1000/ether2', 'protocol' => 'CDP', 'ifSpeed' => 1e9, 'ifOperStatus' => 'up'];
+
+        $this->assertSame('ether2', SiteLldpTopologyService::shortPortName('bridge-vxlan-1000/ether2'));
+
+        $graph = SiteLldpTopologyService::layoutGraph($devices, $links);
+
+        // 1. All raw links remain in adjacencies table, while flooded CDP spaghetti is suppressed from diagram cables!
+        $this->assertCount(count($links), $graph['adjacencies']);
+        $cdpHubEdges = array_filter($graph['edges'], static fn (array $e): bool => $e['source'] === 'd:10' || $e['target'] === 'd:10');
+        $this->assertCount(1, $cdpHubEdges, 'Flooded CDP hub port must retain only 1 anchor link instead of 12 spaghetti cables');
+
+        // 2. Virtual duplicate vrrp1 dropped; rtr-edge-01 <-> rtr-edge-02 has exactly 2 clean physical cables (ether1, ether2)
+        $rtrPeerEdges = array_filter($graph['edges'], static fn (array $e): bool => ($e['source'] === 'd:1' && $e['target'] === 'd:2') || ($e['source'] === 'd:2' && $e['target'] === 'd:1'));
+        $this->assertCount(2, $rtrPeerEdges);
+        foreach ($rtrPeerEdges as $pe) {
+            $this->assertGreaterThanOrEqual(106, $pe['my'], 'Top-row peer U-bridge must NEVER cross into the dark navy header (y <= 74)');
+        }
+
+        // 3. Multi-NIC servers condense into 1 clean trunk per server, while FW <-> Core LACP stays 2 parallel physical cables!
+        $srv1Edges = array_filter($graph['edges'], static fn (array $e): bool => $e['source'] === 'd:8' || $e['target'] === 'd:8');
+        $this->assertCount(1, $srv1Edges);
+        $fwCoreEdges = array_filter($graph['edges'], static fn (array $e): bool => ($e['source'] === 'd:3' && $e['target'] === 'd:4') || ($e['source'] === 'd:4' && $e['target'] === 'd:3'));
+        $this->assertCount(2, $fwCoreEdges);
+
+        // 4. Zero overlapping placed port-label boxes across the entire dense topology!
+        $placedBoxes = [];
+        foreach ($graph['edges'] as $e) {
+            foreach ([['source_port_label', 'source_port_pos'], ['target_port_label', 'target_port_pos']] as [$lf, $pf]) {
+                $txt = trim((string) ($e[$lf] ?? ''));
+                $pos = $e[$pf] ?? null;
+                if ($txt === '' || ! is_array($pos)) {
+                    continue;
+                }
+                $hw = (int) ceil(max(34, min(92, mb_strlen($txt) * 5.6 + 10)) / 2);
+                $hh = 8;
+                $box = [$pos['x'] - $hw, $pos['y'] - $hh, $pos['x'] + $hw, $pos['y'] + $hh, $txt];
+                foreach ($placedBoxes as $pb) {
+                    $hit = $box[0] < $pb[2] && $box[2] > $pb[0] && $box[1] < $pb[3] && $box[3] > $pb[1];
+                    $this->assertFalse($hit, sprintf('Port tags "%s" and "%s" overlapped!', $box[4], $pb[4]));
+                }
+                $placedBoxes[] = $box;
+            }
+        }
+    }
+
     public function testParallelLacpMembersShowIndependentDownStatusAndFilterUnmonitoredLeafEndpoints(): void
     {
         $devices = [

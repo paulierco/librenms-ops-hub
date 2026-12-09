@@ -57,7 +57,7 @@ final class CustomMapBlueprintKit
 <rect x="25" y="31" width="16" height="8" rx="1.5" fill="#cbd5e1"/>
 <rect x="45" y="31" width="16" height="8" rx="1.5" fill="#cbd5e1"/>
 <rect x="65" y="31" width="12" height="8" rx="1.5" fill="#cbd5e1"/>
-<circle cx="79" cy="18" r="2.6" fill="#22c55e"/>
+<circle cx="79" cy="18" r="2.6" fill="#cbd5e1"/>
 SVG,
             'router' => <<<'SVG'
 <ellipse cx="48" cy="40" rx="34" ry="14" fill="#27496d" stroke="#1b3550" stroke-width="2"/>
@@ -82,7 +82,7 @@ SVG,
 <rect x="53" y="33" width="6" height="6" rx="1" fill="#93c5fd"/>
 <rect x="63" y="33" width="6" height="6" rx="1" fill="#93c5fd"/>
 <rect x="74" y="24" width="10" height="14" rx="2" fill="#0f2944"/>
-<circle cx="79" cy="19" r="2.6" fill="#22c55e"/>
+<circle cx="79" cy="19" r="2.6" fill="#cbd5e1"/>
 SVG,
             'distribution' => <<<'SVG'
 <rect x="6" y="15" width="84" height="34" rx="6" fill="#2d5f8b" stroke="#1e4363" stroke-width="2"/>
@@ -99,7 +99,7 @@ SVG,
 <rect x="53" y="34" width="6" height="6" rx="1" fill="#bae6fd"/>
 <rect x="63" y="34" width="6" height="6" rx="1" fill="#bae6fd"/>
 <circle cx="81" cy="22" r="2.6" fill="#38bdf8"/>
-<circle cx="81" cy="34" r="2.2" fill="#22c55e"/>
+<circle cx="81" cy="34" r="2.2" fill="#cbd5e1"/>
 SVG,
             'industrial' => <<<'SVG'
 <rect x="24" y="6" width="48" height="52" rx="5" fill="#3b6355" stroke="#254238" stroke-width="2"/>
@@ -109,7 +109,7 @@ SVG,
 <rect x="52" y="26" width="12" height="9" rx="1.5" fill="#a7f3d0"/>
 <rect x="32" y="39" width="12" height="9" rx="1.5" fill="#6ee7b7"/>
 <rect x="52" y="39" width="12" height="9" rx="1.5" fill="#6ee7b7"/>
-<circle cx="66" cy="11" r="2.2" fill="#22c55e"/>
+<circle cx="66" cy="11" r="2.2" fill="#cbd5e1"/>
 SVG,
             'stack' => <<<'SVG'
 <rect x="8" y="8" width="80" height="19" rx="4" fill="#2b5783" stroke="#1b3a59" stroke-width="1.8"/>
@@ -125,8 +125,8 @@ SVG,
 <rect x="36" y="41" width="6" height="6" rx="1" fill="#dbeafe"/>
 <rect x="46" y="41" width="6" height="6" rx="1" fill="#dbeafe"/>
 <rect x="56" y="41" width="6" height="6" rx="1" fill="#dbeafe"/>
-<circle cx="80" cy="17" r="2.3" fill="#22c55e"/>
-<circle cx="80" cy="44" r="2.3" fill="#22c55e"/>
+<circle cx="80" cy="17" r="2.3" fill="#cbd5e1"/>
+<circle cx="80" cy="44" r="2.3" fill="#cbd5e1"/>
 SVG,
             'wireless' => <<<'SVG'
 <circle cx="48" cy="32" r="26" fill="#f1f5f9" stroke="#475569" stroke-width="2.2"/>
@@ -142,8 +142,8 @@ SVG,
 <rect x="20" y="12" width="24" height="5" rx="1" fill="#cbd5e1"/>
 <rect x="20" y="30" width="24" height="5" rx="1" fill="#cbd5e1"/>
 <rect x="20" y="48" width="24" height="5" rx="1" fill="#cbd5e1"/>
-<circle cx="74" cy="14.5" r="2.2" fill="#22c55e"/>
-<circle cx="74" cy="32.5" r="2.2" fill="#22c55e"/>
+<circle cx="74" cy="14.5" r="2.2" fill="#cbd5e1"/>
+<circle cx="74" cy="32.5" r="2.2" fill="#cbd5e1"/>
 <circle cx="74" cy="50.5" r="2.2" fill="#38bdf8"/>
 SVG,
             'storage' => <<<'SVG'
@@ -158,11 +158,11 @@ SVG,
 <rect x="26" y="37" width="44" height="18" rx="2" fill="#f8fafc" stroke="#475569" stroke-width="2"/>
 <line x1="33" y1="44" x2="63" y2="44" stroke="#94a3b8" stroke-width="2"/>
 <line x1="33" y1="49" x2="55" y2="49" stroke="#94a3b8" stroke-width="2"/>
-<circle cx="72" cy="29" r="2.5" fill="#22c55e"/>
+<circle cx="72" cy="29" r="2.5" fill="#cbd5e1"/>
 SVG,
             'power' => <<<'SVG'
 <rect x="28" y="6" width="40" height="52" rx="6" fill="#475569" stroke="#1e293b" stroke-width="2"/>
-<circle cx="48" cy="16" r="2.8" fill="#22c55e"/>
+<circle cx="48" cy="16" r="2.8" fill="#cbd5e1"/>
 <path d="M51 23L39 36h9l-3 14 13-15h-9l2-12z" fill="#facc15"/>
 SVG,
             'external' => <<<'SVG'
@@ -183,7 +183,7 @@ SVG,
 <rect x="45" y="34" width="6" height="6" rx="1" fill="#cbd5e1"/>
 <rect x="55" y="34" width="6" height="6" rx="1" fill="#cbd5e1"/>
 <rect x="65" y="34" width="6" height="6" rx="1" fill="#cbd5e1"/>
-<circle cx="80" cy="25" r="2.5" fill="#22c55e"/>
+<circle cx="80" cy="25" r="2.5" fill="#cbd5e1"/>
 SVG,
         };
     }

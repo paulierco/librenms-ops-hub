@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.18.4 (2026-12-09)
+
+- **Zero-Overlap Dense Topology Layout Engine, L2 CDP Flood Filtering & Down-Device Visual Highlight (`SiteLldpTopologyService`, `CustomMapBlueprintKit`):**
+  - **L2 Broadcast-Domain CDP Flood Filtering (`detectFloodedMultiNeighborLinks`):** Detects single physical interfaces receiving ≥ 3 transitive neighbors via CDP/LLDP flooded through non-CDP switches (e.g. one router/AP `Gi0/0/2` hearing 15–20 APs across a VLAN) and suppresses the fake transitive spaghetti cables from the diagram (preserving all rows in `Discovered LLDP/CDP Adjacencies` and keeping 1 clean infrastructure anchor link when a device has no direct LLDP port).
+  - **Virtual Interface Deduplication & Smart Host Trunking:** Strips MikroTik `bridge-xxx/` wrapper prefixes (`bridge-vxlan-1000/ether2` → `ether2`), drops redundant `vrrp`/`vxlan`/`vlan` virtual duplicates when real physical links exist on the same pair, and condenses multi-NIC healthy servers (`4x` NICs) into 1 clean trunk while keeping infrastructure LACP trunks expanded as parallel physical cables.
+  - **Unified Bottom `WIRELESS ACCESS` Swimlane & Cisco AP Patterns:** Consolidates pure leaf Wireless APs into one unified bottom `WIRELESS ACCESS` swimlane (never split across tiers) and adds Cisco Aironet/Catalyst AP patterns (`AIR-CAP`, `AIR-LAP`, `AIR-SAP`, `C91xx`).
+  - **Non-Overlapping Orthogonal Routing (`minHorizBusDy >= 24px`) & Header Clearance:** Dynamically reserves Row-0 peer U-bridge headroom strictly below the dark navy header (`y >= 112`), grows busy row gaps dynamically (`28–30px` per bus lane), allocates separate non-overlapping horizontal bands for skip-link exits/entries vs adjacent diagonal buses, indents swimlanes inside outer skip gutters so zero vertical or horizontal wires cross swimlane titles, and staggers outer-gutter midpoint pills vertically by `34px`.
+  - **Global 2D Port-Label Collision Resolver (`resolvePortLabelCollisions`):** Checks every near-device port tag against all device icon/hostname boxes, swimlane titles, midpoint speed/DOWN pills, and previously placed port tags — eliminating overlapping text labels even on dense 20+ device topologies.
+  - **Down-Device Red Alert Cards & Neutral LEDs (P0):** Enables `options.nodes.shapeProperties.useBorderWithImage = true` with clean hairline white/slate UP cards (`#ffffff`/`#e2e8f0`) so LibreNMS automatically highlights DOWN devices in red (`#ffdddd`/`#ff5555`) and rebooted/WARNING devices in amber (`#ffeecc`/`#ff6644`), and replaces static green SVG LEDs with neutral slate (`#cbd5e1`).
+
 ## v0.18.3 (2026-12-09)
 
 - **Fix External / Cross-Site Access Points & Switches Showing as WAN Clouds (`SiteLldpTopologyService`):**
