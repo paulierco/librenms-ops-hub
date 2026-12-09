@@ -1681,22 +1681,23 @@ final class SiteLldpTopologyService
                     $roleKey = (string) ($n['role'] ?? 'access');
                     $dbIconId = $nodeImageIds[$roleKey] ?? null;
                     if ($hasNodeImageId && $dbIconId !== null && $dbIconId > 0) {
-                        $cmNode->style = 'image';
+                        $cmNode->style = 'circularImage';
                         $cmNode->node_image_id = $dbIconId;
-                        $cmNode->size = 26;
+                        $cmNode->size = 24;
                         if ($hasNodeImage) {
                             $cmNode->image = '';
                         }
                         if ($hasNodeIcon) {
                             $cmNode->icon = null;
                         }
-                        // Clean hairline neutral card when UP so LibreNMS red (#ffdddd/#ff5555) DOWN & amber WARNING frames stand out cleanly
+                        // Clean NetBox-style circular medallion (white disc + soft sky-blue ring when UP;
+                        // LibreNMS automatically switches to red #ffdddd/#ff5555 when DOWN & amber on WARNING!)
                         $cmNode->border_width = 2;
                         $cmNode->text_face = 'arial';
                         $cmNode->text_size = (int) $roleStyle['font_size'];
                         $cmNode->text_colour = (string) $roleStyle['text'];
                         $cmNode->colour_bg = '#ffffff';
-                        $cmNode->colour_bdr = '#e2e8f0';
+                        $cmNode->colour_bdr = CustomMapBlueprintKit::ringColorForRole($roleKey);
                     } else {
                         $cmStyle = (string) ($roleStyle['cm_style'] ?? 'box');
                         $cmImage = (string) ($roleStyle['cm_image'] ?? '');
@@ -1728,7 +1729,10 @@ final class SiteLldpTopologyService
                     $cmNode->y_pos = (int) $n['cy'];
                 } else {
                     // Restore role border color if previously marked missing
-                    $cmNode->colour_bdr = $cmNode->style === 'image' ? '#e2e8f0' : (string) $roleStyle['border'];
+                    $roleKey = (string) ($n['role'] ?? 'access');
+                    $cmNode->colour_bdr = in_array($cmNode->style, ['image', 'circularImage'], true)
+                        ? CustomMapBlueprintKit::ringColorForRole($roleKey)
+                        : (string) $roleStyle['border'];
                 }
                 $cmNode->save();
 

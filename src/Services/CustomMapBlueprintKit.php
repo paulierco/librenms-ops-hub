@@ -29,6 +29,7 @@ final class CustomMapBlueprintKit
     /** @var array<string, string> */
     private const ICON_LABELS = [
         'firewall' => 'Ops Hub · Firewall',
+        'firewall_ha' => 'Ops Hub · Firewall HA',
         'router' => 'Ops Hub · Router',
         'core' => 'Ops Hub · Core Switch',
         'distribution' => 'Ops Hub · Distribution Switch',
@@ -40,160 +41,170 @@ final class CustomMapBlueprintKit
         'storage' => 'Ops Hub · Storage / NAS',
         'printer' => 'Ops Hub · Printer',
         'power' => 'Ops Hub · UPS / Power',
-        'external' => 'Ops Hub · WAN / Cloud',
+        'site' => 'Ops Hub · Site / Building',
+        'external' => 'Ops Hub · Cloud / External',
     ];
 
     /**
-     * Inner SVG markup (96x64 coordinate space) for embedding directly inside parent `<svg>` diagrams.
+     * Subtle role-tinted ring stroke color (7-char hex) for modern circular medallion nodes when UP.
+     * LibreNMS automatically overrides this to bright red (#ff5555) when DOWN and orange (#ff6644) on WARNING.
      */
-    public static function iconInnerForRole(string $role): string
+    public static function ringColorForRole(string $role): string
+    {
+        return match ($role) {
+            'firewall', 'firewall_ha' => '#818cf8',
+            'industrial' => '#5eead4',
+            'wireless' => '#7dd3fc',
+            'server', 'storage' => '#a5b4fc',
+            'power' => '#fcd34d',
+            'printer', 'external' => '#cbd5e1',
+            default => '#93c5fd',
+        };
+    }
+
+    /**
+     * Pure transparent-background modern geometric vector glyph (64×64 viewBox, safe inner r <= 21)
+     * inspired by modern NetBox Topology Views & Affinity Blue circular network icon sets.
+     *
+     * Transparent background lets LibreNMS native `circularImage` background/border status colors
+     * (`#ffffff` UP, `#ffdddd` DOWN, `#ffeecc` WARNING) shine cleanly behind every glyph.
+     */
+    public static function iconGlyphForRole(string $role): string
     {
         return match ($role) {
             'firewall' => <<<'SVG'
-<rect x="10" y="12" width="76" height="40" rx="6" fill="#2c4a66" stroke="#1e354b" stroke-width="2"/>
-<rect x="17" y="19" width="16" height="8" rx="1.5" fill="#93b4d4"/>
-<rect x="37" y="19" width="16" height="8" rx="1.5" fill="#93b4d4"/>
-<rect x="57" y="19" width="16" height="8" rx="1.5" fill="#93b4d4"/>
-<rect x="25" y="31" width="16" height="8" rx="1.5" fill="#cbd5e1"/>
-<rect x="45" y="31" width="16" height="8" rx="1.5" fill="#cbd5e1"/>
-<rect x="65" y="31" width="12" height="8" rx="1.5" fill="#cbd5e1"/>
-<circle cx="79" cy="18" r="2.6" fill="#cbd5e1"/>
+<rect x="15" y="19" width="34" height="26" rx="4" fill="#eff6ff" stroke="#1685fc" stroke-width="2.4" stroke-linejoin="round"/>
+<line x1="15" y1="27.5" x2="49" y2="27.5" stroke="#1685fc" stroke-width="2.2"/>
+<line x1="15" y1="36.5" x2="49" y2="36.5" stroke="#1685fc" stroke-width="2.2"/>
+<line x1="26.5" y1="19" x2="26.5" y2="27.5" stroke="#1685fc" stroke-width="2.2"/>
+<line x1="37.5" y1="19" x2="37.5" y2="27.5" stroke="#1685fc" stroke-width="2.2"/>
+<line x1="21.5" y1="27.5" x2="21.5" y2="36.5" stroke="#1685fc" stroke-width="2.2"/>
+<line x1="32" y1="27.5" x2="32" y2="36.5" stroke="#1685fc" stroke-width="2.2"/>
+<line x1="42.5" y1="27.5" x2="42.5" y2="36.5" stroke="#1685fc" stroke-width="2.2"/>
+<line x1="26.5" y1="36.5" x2="26.5" y2="45" stroke="#1685fc" stroke-width="2.2"/>
+<line x1="37.5" y1="36.5" x2="37.5" y2="45" stroke="#1685fc" stroke-width="2.2"/>
+SVG,
+            'firewall_ha' => <<<'SVG'
+<rect x="14" y="16" width="26" height="19" rx="3.5" fill="#eff6ff" stroke="#1685fc" stroke-width="2.2"/>
+<line x1="14" y1="25.5" x2="40" y2="25.5" stroke="#1685fc" stroke-width="2"/>
+<line x1="27" y1="16" x2="27" y2="25.5" stroke="#1685fc" stroke-width="2"/>
+<line x1="21" y1="25.5" x2="21" y2="35" stroke="#1685fc" stroke-width="2"/>
+<line x1="33" y1="25.5" x2="33" y2="35" stroke="#1685fc" stroke-width="2"/>
+<rect x="24" y="29" width="26" height="19" rx="3.5" fill="#dbeafe" stroke="#1d4ed8" stroke-width="2.2"/>
+<line x1="24" y1="38.5" x2="50" y2="38.5" stroke="#1d4ed8" stroke-width="2"/>
+<line x1="37" y1="29" x2="37" y2="38.5" stroke="#1d4ed8" stroke-width="2"/>
+<line x1="31" y1="38.5" x2="31" y2="48" stroke="#1d4ed8" stroke-width="2"/>
+<line x1="43" y1="38.5" x2="43" y2="48" stroke="#1d4ed8" stroke-width="2"/>
 SVG,
             'router' => <<<'SVG'
-<ellipse cx="48" cy="40" rx="34" ry="14" fill="#27496d" stroke="#1b3550" stroke-width="2"/>
-<rect x="14" y="24" width="68" height="16" fill="#27496d"/>
-<line x1="14" y1="24" x2="14" y2="40" stroke="#1b3550" stroke-width="2"/>
-<line x1="82" y1="24" x2="82" y2="40" stroke="#1b3550" stroke-width="2"/>
-<ellipse cx="48" cy="24" rx="34" ry="14" fill="#3d6c99" stroke="#1b3550" stroke-width="2"/>
-<path d="M32 24h32M59 20l5 4-5 4M37 20l-5 4 5 4M48 15v18M44 18l4-3 4 3M44 30l4 3 4-3" stroke="#f8fafc" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="32" cy="32" r="6.5" fill="#dbeafe" stroke="#1685fc" stroke-width="2.4"/>
+<path d="M16 16l9.5 9.5M20 25.5h5.5V20" fill="none" stroke="#1685fc" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M48 48l-9.5-9.5M44 38.5h-5.5V44" fill="none" stroke="#1685fc" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M38.5 25.5L48 16M42.5 16H48v5.5" fill="none" stroke="#1685fc" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M25.5 38.5L16 48M21.5 48H16v-5.5" fill="none" stroke="#1685fc" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
 SVG,
             'core' => <<<'SVG'
-<rect x="6" y="14" width="84" height="36" rx="6" fill="#1e4976" stroke="#143252" stroke-width="2"/>
-<rect x="13" y="21" width="6" height="6" rx="1" fill="#dbeafe"/>
-<rect x="23" y="21" width="6" height="6" rx="1" fill="#dbeafe"/>
-<rect x="33" y="21" width="6" height="6" rx="1" fill="#dbeafe"/>
-<rect x="43" y="21" width="6" height="6" rx="1" fill="#dbeafe"/>
-<rect x="53" y="21" width="6" height="6" rx="1" fill="#dbeafe"/>
-<rect x="63" y="21" width="6" height="6" rx="1" fill="#dbeafe"/>
-<rect x="13" y="33" width="6" height="6" rx="1" fill="#93c5fd"/>
-<rect x="23" y="33" width="6" height="6" rx="1" fill="#93c5fd"/>
-<rect x="33" y="33" width="6" height="6" rx="1" fill="#93c5fd"/>
-<rect x="43" y="33" width="6" height="6" rx="1" fill="#93c5fd"/>
-<rect x="53" y="33" width="6" height="6" rx="1" fill="#93c5fd"/>
-<rect x="63" y="33" width="6" height="6" rx="1" fill="#93c5fd"/>
-<rect x="74" y="24" width="10" height="14" rx="2" fill="#0f2944"/>
-<circle cx="79" cy="19" r="2.6" fill="#cbd5e1"/>
+<rect x="23" y="23" width="18" height="18" rx="4" transform="rotate(45 32 32)" fill="#dbeafe" stroke="#1685fc" stroke-width="2.4"/>
+<path d="M32 13v8M28.5 16.5L32 13l3.5 3.5" fill="none" stroke="#1685fc" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M32 51v-8M28.5 47.5L32 51l3.5-3.5" fill="none" stroke="#1685fc" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M13 32h8M16.5 28.5L13 32l3.5 3.5" fill="none" stroke="#1685fc" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M51 32h-8M47.5 28.5L51 32l-3.5 3.5" fill="none" stroke="#1685fc" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="32" cy="32" r="3" fill="#1685fc"/>
 SVG,
             'distribution' => <<<'SVG'
-<rect x="6" y="15" width="84" height="34" rx="6" fill="#2d5f8b" stroke="#1e4363" stroke-width="2"/>
-<rect x="13" y="22" width="6" height="6" rx="1" fill="#e0f2fe"/>
-<rect x="23" y="22" width="6" height="6" rx="1" fill="#e0f2fe"/>
-<rect x="33" y="22" width="6" height="6" rx="1" fill="#e0f2fe"/>
-<rect x="43" y="22" width="6" height="6" rx="1" fill="#e0f2fe"/>
-<rect x="53" y="22" width="6" height="6" rx="1" fill="#e0f2fe"/>
-<rect x="63" y="22" width="6" height="6" rx="1" fill="#e0f2fe"/>
-<rect x="13" y="34" width="6" height="6" rx="1" fill="#bae6fd"/>
-<rect x="23" y="34" width="6" height="6" rx="1" fill="#bae6fd"/>
-<rect x="33" y="34" width="6" height="6" rx="1" fill="#bae6fd"/>
-<rect x="43" y="34" width="6" height="6" rx="1" fill="#bae6fd"/>
-<rect x="53" y="34" width="6" height="6" rx="1" fill="#bae6fd"/>
-<rect x="63" y="34" width="6" height="6" rx="1" fill="#bae6fd"/>
-<circle cx="81" cy="22" r="2.6" fill="#38bdf8"/>
-<circle cx="81" cy="34" r="2.2" fill="#cbd5e1"/>
+<rect x="17" y="26" width="30" height="12" rx="4" fill="#dbeafe" stroke="#1685fc" stroke-width="2.3"/>
+<path d="M32 14v12M28.5 17.5L32 14l3.5 3.5" fill="none" stroke="#1685fc" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M22 38l-4 10M16 44.5l2 3.5 3.5-1.8" fill="none" stroke="#1685fc" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M32 38v11M28.8 46L32 49l3.2-3" fill="none" stroke="#1685fc" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M42 38l4 10M48 44.5l-2 3.5-3.5-1.8" fill="none" stroke="#1685fc" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>
 SVG,
             'industrial' => <<<'SVG'
-<rect x="24" y="6" width="48" height="52" rx="5" fill="#3b6355" stroke="#254238" stroke-width="2"/>
-<rect x="32" y="13" width="12" height="9" rx="1.5" fill="#d1fae5"/>
-<rect x="52" y="13" width="12" height="9" rx="1.5" fill="#d1fae5"/>
-<rect x="32" y="26" width="12" height="9" rx="1.5" fill="#a7f3d0"/>
-<rect x="52" y="26" width="12" height="9" rx="1.5" fill="#a7f3d0"/>
-<rect x="32" y="39" width="12" height="9" rx="1.5" fill="#6ee7b7"/>
-<rect x="52" y="39" width="12" height="9" rx="1.5" fill="#6ee7b7"/>
-<circle cx="66" cy="11" r="2.2" fill="#cbd5e1"/>
+<rect x="20" y="14" width="24" height="36" rx="4" fill="#ccfbf1" stroke="#0f766e" stroke-width="2.4"/>
+<path d="M26 14v-3h12v3M26 50v3h12v-3" fill="none" stroke="#0f766e" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="25" y="20" width="5.5" height="5.5" rx="1" fill="#0f766e"/>
+<rect x="33.5" y="20" width="5.5" height="5.5" rx="1" fill="#0f766e"/>
+<rect x="25" y="29" width="5.5" height="5.5" rx="1" fill="#0f766e"/>
+<rect x="33.5" y="29" width="5.5" height="5.5" rx="1" fill="#0f766e"/>
+<line x1="25" y1="41.5" x2="39" y2="41.5" stroke="#0f766e" stroke-width="2.4" stroke-linecap="round"/>
 SVG,
             'stack' => <<<'SVG'
-<rect x="8" y="8" width="80" height="19" rx="4" fill="#2b5783" stroke="#1b3a59" stroke-width="1.8"/>
-<rect x="8" y="35" width="80" height="19" rx="4" fill="#2b5783" stroke="#1b3a59" stroke-width="1.8"/>
-<path d="M18 27v8M78 27v8" stroke="#64748b" stroke-width="3"/>
-<rect x="16" y="14" width="6" height="6" rx="1" fill="#dbeafe"/>
-<rect x="26" y="14" width="6" height="6" rx="1" fill="#dbeafe"/>
-<rect x="36" y="14" width="6" height="6" rx="1" fill="#dbeafe"/>
-<rect x="46" y="14" width="6" height="6" rx="1" fill="#dbeafe"/>
-<rect x="56" y="14" width="6" height="6" rx="1" fill="#dbeafe"/>
-<rect x="16" y="41" width="6" height="6" rx="1" fill="#dbeafe"/>
-<rect x="26" y="41" width="6" height="6" rx="1" fill="#dbeafe"/>
-<rect x="36" y="41" width="6" height="6" rx="1" fill="#dbeafe"/>
-<rect x="46" y="41" width="6" height="6" rx="1" fill="#dbeafe"/>
-<rect x="56" y="41" width="6" height="6" rx="1" fill="#dbeafe"/>
-<circle cx="80" cy="17" r="2.3" fill="#cbd5e1"/>
-<circle cx="80" cy="44" r="2.3" fill="#cbd5e1"/>
+<rect x="15" y="16" width="34" height="12" rx="3.5" fill="#dbeafe" stroke="#1685fc" stroke-width="2.3"/>
+<rect x="15" y="36" width="34" height="12" rx="3.5" fill="#dbeafe" stroke="#1685fc" stroke-width="2.3"/>
+<path d="M22 28v8M42 28v8" stroke="#1685fc" stroke-width="2.4" stroke-linecap="round"/>
+<path d="M23 22h18M37.5 19.5L41 22l-3.5 2.5" fill="none" stroke="#1685fc" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M41 42H23M26.5 39.5L23 42l3.5 2.5" fill="none" stroke="#1685fc" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
 SVG,
             'wireless' => <<<'SVG'
-<circle cx="48" cy="32" r="26" fill="#f1f5f9" stroke="#475569" stroke-width="2.2"/>
-<path d="M31 27a24 24 0 0 1 34 0" fill="none" stroke="#2d5f8b" stroke-width="3" stroke-linecap="round"/>
-<path d="M36.5 34a16 16 0 0 1 23 0" fill="none" stroke="#2d5f8b" stroke-width="3" stroke-linecap="round"/>
-<path d="M42 40.5a8.5 8.5 0 0 1 12 0" fill="none" stroke="#2d5f8b" stroke-width="3" stroke-linecap="round"/>
-<circle cx="48" cy="46.5" r="3" fill="#1e4976"/>
+<path d="M16.5 27.5a22 22 0 0 1 31 0" fill="none" stroke="#1685fc" stroke-width="2.8" stroke-linecap="round"/>
+<path d="M21.5 33.5a15 15 0 0 1 21 0" fill="none" stroke="#1685fc" stroke-width="2.8" stroke-linecap="round"/>
+<path d="M26.5 39.2a8 8 0 0 1 11 0" fill="none" stroke="#1685fc" stroke-width="2.8" stroke-linecap="round"/>
+<circle cx="32" cy="45" r="3.4" fill="#1685fc"/>
 SVG,
             'server' => <<<'SVG'
-<rect x="12" y="7" width="72" height="15" rx="3.5" fill="#475b70" stroke="#2c3b4a" stroke-width="1.8"/>
-<rect x="12" y="25" width="72" height="15" rx="3.5" fill="#475b70" stroke="#2c3b4a" stroke-width="1.8"/>
-<rect x="12" y="43" width="72" height="15" rx="3.5" fill="#475b70" stroke="#2c3b4a" stroke-width="1.8"/>
-<rect x="20" y="12" width="24" height="5" rx="1" fill="#cbd5e1"/>
-<rect x="20" y="30" width="24" height="5" rx="1" fill="#cbd5e1"/>
-<rect x="20" y="48" width="24" height="5" rx="1" fill="#cbd5e1"/>
-<circle cx="74" cy="14.5" r="2.2" fill="#cbd5e1"/>
-<circle cx="74" cy="32.5" r="2.2" fill="#cbd5e1"/>
-<circle cx="74" cy="50.5" r="2.2" fill="#38bdf8"/>
+<rect x="16" y="15" width="32" height="9.5" rx="2.5" fill="#e0e7ff" stroke="#2563eb" stroke-width="2.2"/>
+<rect x="16" y="27.2" width="32" height="9.5" rx="2.5" fill="#e0e7ff" stroke="#2563eb" stroke-width="2.2"/>
+<rect x="16" y="39.5" width="32" height="9.5" rx="2.5" fill="#e0e7ff" stroke="#2563eb" stroke-width="2.2"/>
+<line x1="21" y1="19.7" x2="34" y2="19.7" stroke="#2563eb" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="21" y1="32" x2="34" y2="32" stroke="#2563eb" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="21" y1="44.2" x2="34" y2="44.2" stroke="#2563eb" stroke-width="2.2" stroke-linecap="round"/>
+<circle cx="42.5" cy="19.7" r="1.8" fill="#2563eb"/>
+<circle cx="42.5" cy="32" r="1.8" fill="#2563eb"/>
+<circle cx="42.5" cy="44.2" r="1.8" fill="#2563eb"/>
 SVG,
             'storage' => <<<'SVG'
-<ellipse cx="48" cy="16" rx="28" ry="8" fill="#3b6b8c" stroke="#22445c" stroke-width="2"/>
-<path d="M20 16v32c0 4.4 12.5 8 28 8s28-3.6 28-8V16" fill="#2e5673" stroke="#22445c" stroke-width="2"/>
-<path d="M20 27c0 4.4 12.5 8 28 8s28-3.6 28-8" fill="none" stroke="#93c5fd" stroke-width="1.8"/>
-<path d="M20 38c0 4.4 12.5 8 28 8s28-3.6 28-8" fill="none" stroke="#93c5fd" stroke-width="1.8"/>
+<ellipse cx="32" cy="19.5" rx="15.5" ry="5.5" fill="#dbeafe" stroke="#1685fc" stroke-width="2.3"/>
+<path d="M16.5 19.5v25c0 3 6.9 5.5 15.5 5.5s15.5-2.5 15.5-5.5v-25" fill="#eff6ff" stroke="#1685fc" stroke-width="2.3"/>
+<path d="M16.5 28c0 3 6.9 5.5 15.5 5.5s15.5-2.5 15.5-5.5" fill="none" stroke="#1685fc" stroke-width="2.2"/>
+<path d="M16.5 36.5c0 3 6.9 5.5 15.5 5.5s15.5-2.5 15.5-5.5" fill="none" stroke="#1685fc" stroke-width="2.2"/>
 SVG,
             'printer' => <<<'SVG'
-<rect x="26" y="8" width="44" height="14" rx="2" fill="#e2e8f0" stroke="#475569" stroke-width="2"/>
-<rect x="14" y="21" width="68" height="24" rx="5" fill="#526578" stroke="#334155" stroke-width="2"/>
-<rect x="26" y="37" width="44" height="18" rx="2" fill="#f8fafc" stroke="#475569" stroke-width="2"/>
-<line x1="33" y1="44" x2="63" y2="44" stroke="#94a3b8" stroke-width="2"/>
-<line x1="33" y1="49" x2="55" y2="49" stroke="#94a3b8" stroke-width="2"/>
-<circle cx="72" cy="29" r="2.5" fill="#cbd5e1"/>
+<path d="M22 24v-8h20v8" fill="#eff6ff" stroke="#1685fc" stroke-width="2.3" stroke-linejoin="round"/>
+<rect x="15" y="24" width="34" height="15" rx="3.5" fill="#dbeafe" stroke="#1685fc" stroke-width="2.3"/>
+<rect x="22" y="34" width="20" height="14" rx="2" fill="#ffffff" stroke="#1685fc" stroke-width="2.2"/>
+<line x1="26" y1="39.5" x2="38" y2="39.5" stroke="#1685fc" stroke-width="2" stroke-linecap="round"/>
+<line x1="26" y1="43.8" x2="35" y2="43.8" stroke="#1685fc" stroke-width="2" stroke-linecap="round"/>
+<circle cx="42.5" cy="29" r="1.8" fill="#1685fc"/>
 SVG,
             'power' => <<<'SVG'
-<rect x="28" y="6" width="40" height="52" rx="6" fill="#475569" stroke="#1e293b" stroke-width="2"/>
-<circle cx="48" cy="16" r="2.8" fill="#cbd5e1"/>
-<path d="M51 23L39 36h9l-3 14 13-15h-9l2-12z" fill="#facc15"/>
+<rect x="21" y="16" width="22" height="33" rx="4" fill="#fef3c7" stroke="#d97706" stroke-width="2.4"/>
+<path d="M28 16v-3h8v3" fill="none" stroke="#d97706" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M33.5 22.5L26 33.5h6l-1.5 9.5L38 31.5h-6l1.5-9z" fill="#d97706"/>
+SVG,
+            'site' => <<<'SVG'
+<path d="M16 46V26l16-11 16 11v20H16z" fill="#eff6ff" stroke="#1685fc" stroke-width="2.4" stroke-linejoin="round"/>
+<rect x="22" y="29" width="5.5" height="5.5" rx="1" fill="#1685fc"/>
+<rect x="36.5" y="29" width="5.5" height="5.5" rx="1" fill="#1685fc"/>
+<rect x="29" y="36" width="6" height="10" rx="1" fill="#dbeafe" stroke="#1685fc" stroke-width="2"/>
 SVG,
             'external' => <<<'SVG'
-<path d="M26 48h44a14 14 0 0 0 2.6-27.7A19 19 0 0 0 36 16a13 13 0 0 0-10 32z" fill="#6482a0" stroke="#3b5670" stroke-width="2"/>
-<text x="48" y="38" text-anchor="middle" fill="#ffffff" font-family="Arial,sans-serif" font-size="13" font-weight="700">WAN</text>
+<path d="M21 43h23a9.5 9.5 0 0 0 1.8-18.8A13 13 0 0 0 21.5 21a9 9 0 0 0-.5 22z" fill="#f1f5f9" stroke="#475569" stroke-width="2.5" stroke-linejoin="round"/>
 SVG,
             default => <<<'SVG'
-<rect x="8" y="17" width="80" height="30" rx="5.5" fill="#5b6d80" stroke="#3b4958" stroke-width="2"/>
-<rect x="15" y="24" width="6" height="6" rx="1" fill="#e2e8f0"/>
-<rect x="25" y="24" width="6" height="6" rx="1" fill="#e2e8f0"/>
-<rect x="35" y="24" width="6" height="6" rx="1" fill="#e2e8f0"/>
-<rect x="45" y="24" width="6" height="6" rx="1" fill="#e2e8f0"/>
-<rect x="55" y="24" width="6" height="6" rx="1" fill="#e2e8f0"/>
-<rect x="65" y="24" width="6" height="6" rx="1" fill="#e2e8f0"/>
-<rect x="15" y="34" width="6" height="6" rx="1" fill="#cbd5e1"/>
-<rect x="25" y="34" width="6" height="6" rx="1" fill="#cbd5e1"/>
-<rect x="35" y="34" width="6" height="6" rx="1" fill="#cbd5e1"/>
-<rect x="45" y="34" width="6" height="6" rx="1" fill="#cbd5e1"/>
-<rect x="55" y="34" width="6" height="6" rx="1" fill="#cbd5e1"/>
-<rect x="65" y="34" width="6" height="6" rx="1" fill="#cbd5e1"/>
-<circle cx="80" cy="25" r="2.5" fill="#cbd5e1"/>
+<rect x="15" y="18" width="34" height="28" rx="5" fill="#eff6ff" stroke="#1685fc" stroke-width="2.3"/>
+<path d="M21 26h22M39 22.8L43 26l-4 3.2" fill="none" stroke="#1685fc" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M43 38H21M25 34.8L21 38l4 3.2" fill="none" stroke="#1685fc" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>
 SVG,
         };
     }
 
     /**
-     * Standardized neutral enterprise SVG icon (96x64, self-contained, untainted canvas-safe).
+     * Complete 64×64 circular medallion inner markup (white disc + soft sky-blue ring + modern vector glyph)
+     * for embedding inside Site 360° inline `<svg>` diagrams.
+     */
+    public static function iconInnerForRole(string $role): string
+    {
+        $ring = self::ringColorForRole($role);
+
+        return '<circle cx="32" cy="32" r="29.5" fill="#ffffff" stroke="'.$ring.'" stroke-width="2.5"/>'."\n".self::iconGlyphForRole($role);
+    }
+
+    /**
+     * Standardized modern vector SVG icon (64×64, transparent background, untainted canvas-safe)
+     * stored in LibreNMS `custom_map_node_images` and rendered inside native `circularImage` medallions.
      */
     public static function iconSvgForRole(string $role): string
     {
-        return '<svg xmlns="http://www.w3.org/2000/svg" width="96" height="64" viewBox="0 0 96 64">'.self::iconInnerForRole($role).'</svg>';
+        return '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">'.self::iconGlyphForRole($role).'</svg>';
     }
 
     /**

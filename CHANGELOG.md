@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.18.5 (2026-12-09)
+
+- **Modern Circular Vector Icon Kit (NetBox Topology Views / Affinity Blue Aesthetic) (`CustomMapBlueprintKit`, `SiteLldpTopologyService`, `sites/show.blade.php`):**
+  - Redesigned all **15 standardized MIT-licensed `64×64` vector SVG icons** (`Firewall`, `Firewall HA`, `Router`, `Core Switch`, `Distribution Switch`, `Access Switch`, `Industrial Switch`, `Switch Stack`, `Access Point`, `Server`, `Storage / NAS`, `Printer`, `UPS / Power`, `Site / Building`, `Cloud / External`) with crisp modern geometric line-art glyphs (`#1685fc` duotone) and transparent backgrounds — eliminating chunky dark rectangles and clunky `"WAN"` cloud text.
+  - Switched LibreNMS Custom Map synced nodes to native **`circularImage`** (`size = 24`, `border_width = 2`, white `#ffffff` disc + subtle role-tinted sky-blue circular ring when UP) so LibreNMS natively renders **DOWN** devices in an unmistakable red circular medallion (`#ffdddd` fill / `#ff5555` crimson ring) and **WARNING/rebooted** devices in amber (`#ffeecc` / `#ff6644`) with zero square box artifacts.
+  - Updated Site 360° inline SVG topology cards (`sites/show.blade.php`) to display the exact same `64×64` circular medallion icons.
+
 ## v0.18.4 (2026-12-09)
 
 - **Zero-Overlap Dense Topology Layout Engine, L2 CDP Flood Filtering & Down-Device Visual Highlight (`SiteLldpTopologyService`, `CustomMapBlueprintKit`):**

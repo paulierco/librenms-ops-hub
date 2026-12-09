@@ -302,11 +302,13 @@ final class CustomMapLayoutTest extends TestCase
 
     public function testEnterpriseBlueprintBackgroundAndStandardizedIconKit(): void
     {
-        $roles = ['firewall', 'router', 'core', 'distribution', 'access', 'industrial', 'stack', 'wireless', 'server', 'storage', 'printer', 'power', 'external'];
+        $roles = ['firewall', 'firewall_ha', 'router', 'core', 'distribution', 'access', 'industrial', 'stack', 'wireless', 'server', 'storage', 'printer', 'power', 'site', 'external'];
         foreach ($roles as $role) {
             $svg = CustomMapBlueprintKit::iconSvgForRole($role);
-            $this->assertStringStartsWith('<svg xmlns="http://www.w3.org/2000/svg" width="96" height="64"', $svg);
+            $this->assertStringStartsWith('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">', $svg);
             $this->assertStringEndsWith('</svg>', $svg);
+            $this->assertStringNotContainsString('#22c55e', $svg, 'Static icons must not embed green status LEDs');
+            $this->assertMatchesRegularExpression('/^#[0-9a-f]{6}$/i', CustomMapBlueprintKit::ringColorForRole($role));
         }
 
         // Industrial switch & switch-stack detection

@@ -432,12 +432,12 @@
                             <rect x="{{ $n['x'] }}" y="{{ $n['y'] }}" width="{{ $n['w'] }}" height="{{ $n['h'] }}" rx="10"
                                   fill="#ffffff" stroke="{{ $strokeCol }}" stroke-width="{{ $n['status'] === 'critical' ? 2.5 : 1.5 }}"
                                   @if(!empty($n['external'])) stroke-dasharray="5,3" @endif />
-                            <svg x="{{ (int) $n['x'] + 6 }}" y="{{ (int) $n['cy'] - 16 }}" width="48" height="32" viewBox="0 0 96 64">
+                            <svg x="{{ (int) $n['x'] + 8 }}" y="{{ (int) $n['cy'] - 19 }}" width="38" height="38" viewBox="0 0 64 64">
                                 {!! \LibreNMS\Plugins\OpsHub\Services\CustomMapBlueprintKit::iconInnerForRole($role) !!}
                             </svg>
                             <circle cx="{{ $n['x'] + $n['w'] - 11 }}" cy="{{ $n['y'] + 11 }}" r="4" fill="{{ $stDot }}" stroke="#ffffff" stroke-width="1.2" />
-                            <text x="{{ $n['x'] + 58 }}" y="{{ $n['y'] + 24 }}" text-anchor="start" fill="{{ $n['status'] === 'critical' ? '#b91c1c' : '#0f172a' }}" font-size="11.5" font-weight="700">{{ $n['label'] }}</text>
-                            <text x="{{ $n['x'] + 58 }}" y="{{ $n['y'] + 40 }}" text-anchor="start" fill="#64748b" font-size="9.5" font-weight="600">{{ $rs['badge'] }}</text>
+                            <text x="{{ $n['x'] + 54 }}" y="{{ $n['y'] + 24 }}" text-anchor="start" fill="{{ $n['status'] === 'critical' ? '#b91c1c' : '#0f172a' }}" font-size="11.5" font-weight="700">{{ $n['label'] }}</text>
+                            <text x="{{ $n['x'] + 54 }}" y="{{ $n['y'] + 40 }}" text-anchor="start" fill="#64748b" font-size="9.5" font-weight="600">{{ $rs['badge'] }}</text>
                         </g>
                     @endforeach
                 </svg>
