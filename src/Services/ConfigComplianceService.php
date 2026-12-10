@@ -496,11 +496,17 @@ final class ConfigComplianceService
     private function loadScopedDevices(?array $allowedLocationIds, ?array $allowedDeviceIds, ?int $filterLocationId): array
     {
         try {
+            $hasLegacySnmp = SiteAggregatorService::hasDevicesSnmpVerColumn();
+            $cols = ['d.device_id', 'd.hostname', 'd.sysName', 'd.os', 'd.hardware', 'd.version', 'd.location_id', 'l.location'];
+            if ($hasLegacySnmp) {
+                $cols[] = 'd.snmpver';
+            }
+
             $q = DB::table('devices as d')
                 ->leftJoin('locations as l', 'l.id', '=', 'd.location_id')
                 ->where('d.disabled', 0)
                 ->where('d.ignore', 0)
-                ->select(['d.device_id', 'd.hostname', 'd.sysName', 'd.os', 'd.hardware', 'd.version', 'd.snmpver', 'd.location_id', 'l.location']);
+                ->select($cols);
 
             if ($filterLocationId !== null && $filterLocationId > 0) {
                 if ($allowedLocationIds !== null && ! in_array($filterLocationId, $allowedLocationIds, true)) {
@@ -516,18 +522,37 @@ final class ConfigComplianceService
             }
 
             $out = [];
+            $deviceIds = [];
+            $legacySnmpMap = [];
             foreach ($q->limit(5000)->get() as $r) {
+                $did = (int) $r->device_id;
+                $deviceIds[] = $did;
+                $ver = $hasLegacySnmp ? (string) ($r->snmpver ?? '') : '';
+                if ($ver !== '') {
+                    $legacySnmpMap[$did] = $ver;
+                }
                 $out[] = [
-                    'device_id' => (int) $r->device_id,
+                    'device_id' => $did,
                     'hostname' => (string) $r->hostname,
                     'sysName' => (string) ($r->sysName ?? ''),
                     'os' => (string) ($r->os ?? ''),
                     'hardware' => (string) ($r->hardware ?? ''),
                     'version' => (string) ($r->version ?? ''),
-                    'snmpver' => (string) ($r->snmpver ?? ''),
+                    'snmpver' => $ver,
                     'location_id' => (int) ($r->location_id ?? 0),
                     'site' => (string) ($r->location ?? 'Unassigned'),
                 ];
+            }
+
+            if ($deviceIds !== []) {
+                $resolvedSnmp = SiteAggregatorService::resolveSnmpVersions($deviceIds, $legacySnmpMap)['versions'];
+                foreach ($out as &$dev) {
+                    $did = (int) $dev['device_id'];
+                    if (isset($resolvedSnmp[$did])) {
+                        $dev['snmpver'] = $resolvedSnmp[$did];
+                    }
+                }
+                unset($dev);
             }
 
             return $out;

@@ -1122,17 +1122,27 @@ final class SiteAggregatorService
     /** @param array<int, int> $deviceIds @return array<string, mixed> */
     private function loadChangesSection(array $deviceIds): array
     {
-        $since = gmdate('Y-m-d H:i:s', time() - 7 * 86400);
-        $events = DB::table('eventlog as e')
-            ->leftJoin('devices as d', 'd.device_id', '=', 'e.device_id')
-            ->whereIn('e.device_id', $deviceIds)
-            ->where('e.datetime', '>=', $since)
-            ->orderByDesc('e.datetime')
-            ->limit(50)
-            ->get(['e.datetime', 'e.type', 'e.message', 'e.username', 'd.device_id', 'd.hostname'])
-            ->map(static fn ($r): array => (array) $r)->all();
+        $events = [];
+        try {
+            $since = gmdate('Y-m-d H:i:s', time() - 7 * 86400);
+            $events = DB::table('eventlog as e')
+                ->leftJoin('devices as d', 'd.device_id', '=', 'e.device_id')
+                ->whereIn('e.device_id', $deviceIds)
+                ->where('e.datetime', '>=', $since)
+                ->orderByDesc('e.datetime')
+                ->limit(50)
+                ->get(['e.datetime', 'e.type', 'e.message', 'e.username', 'd.device_id', 'd.hostname'])
+                ->map(static fn ($r): array => (array) $r)->all();
+        } catch (Throwable) {
+            $events = [];
+        }
 
-        $changeIntel = (new ChangeIntelligenceService($this->oxidized))->getSiteChangeIntelligence($deviceIds, 72);
+        $changeIntel = [];
+        try {
+            $changeIntel = (new ChangeIntelligenceService($this->oxidized))->getSiteChangeIntelligence($deviceIds, 72);
+        } catch (Throwable) {
+            $changeIntel = [];
+        }
 
         return [
             'section' => 'changes',
@@ -1144,33 +1154,141 @@ final class SiteAggregatorService
     /** @param array<int, int> $deviceIds @return array<string, mixed> */
     private function loadIncidentsSection(array $deviceIds): array
     {
-        $alerts = DB::table('alerts as a')
-            ->join('devices as d', 'd.device_id', '=', 'a.device_id')
-            ->leftJoin('alert_rules as r', 'r.id', '=', 'a.rule_id')
-            ->whereIn('a.device_id', $deviceIds)
-            ->where('d.disabled', 0)
-            ->where('d.ignore', 0)
-            ->where('a.state', '>', 0)
-            ->orderByDesc('a.timestamp')
-            ->limit(50)
-            ->get(['a.id', 'a.timestamp', 'a.state', 'd.device_id', 'd.hostname', 'r.name as rule_name', 'r.severity'])
-            ->map(static fn ($r): array => (array) $r)->all();
+        $alerts = [];
+        try {
+            $alerts = DB::table('alerts as a')
+                ->join('devices as d', 'd.device_id', '=', 'a.device_id')
+                ->leftJoin('alert_rules as r', 'r.id', '=', 'a.rule_id')
+                ->whereIn('a.device_id', $deviceIds)
+                ->where('d.disabled', 0)
+                ->where('d.ignore', 0)
+                ->where('a.state', '>', 0)
+                ->orderByDesc('a.timestamp')
+                ->limit(50)
+                ->get(['a.id', 'a.timestamp', 'a.state', 'd.device_id', 'd.hostname', 'r.name as rule_name', 'r.severity'])
+                ->map(static fn ($r): array => (array) $r)->all();
+        } catch (Throwable) {
+            $alerts = [];
+        }
 
         return ['section' => 'incidents', 'active_alerts' => $alerts];
     }
 
-    /** @param array<int, int> $deviceIds @return array<string, mixed> */
-    private function loadSecurityLifecycleSection(array $deviceIds): array
+    /** @var bool|null */
+    private static ?bool $hasDevicesSnmpVerCol = null;
+
+    public static function hasDevicesSnmpVerColumn(): bool
     {
-        $devices = DB::table('devices')->whereIn('device_id', $deviceIds)->where('disabled', 0)->get(['device_id', 'hostname', 'os', 'version', 'snmpver']);
+        if (self::$hasDevicesSnmpVerCol !== null) {
+            return self::$hasDevicesSnmpVerCol;
+        }
+        try {
+            return self::$hasDevicesSnmpVerCol = Schema::hasTable('devices') && Schema::hasColumn('devices', 'snmpver');
+        } catch (Throwable) {
+            return self::$hasDevicesSnmpVerCol = false;
+        }
+    }
+
+    /**
+     * Resolve per-device SNMP version ('v1', 'v2c', 'v3') across BOTH modern LibreNMS 2026+
+     * (`device_polling_methods` + encrypted `App\Models\Secret`) and legacy `devices.snmpver`.
+     * Never exposes community strings or auth/priv passphrases.
+     *
+     * @param array<int, int> $deviceIds
+     * @param array<int, string> $legacyByDevice
+     * @return array{versions: array<int, string>, available: bool}
+     */
+    public static function resolveSnmpVersions(array $deviceIds, array $legacyByDevice = []): array
+    {
+        $versions = [];
+        $available = false;
+
+        foreach ($legacyByDevice as $did => $ver) {
+            $v = strtolower(trim($ver));
+            if ($v !== '') {
+                $versions[(int) $did] = $v;
+                $available = true;
+            }
+        }
+
+        if ($deviceIds === []) {
+            return ['versions' => $versions, 'available' => $available];
+        }
+
+        try {
+            if (
+                Schema::hasTable('device_polling_methods')
+                && Schema::hasTable('secrets')
+                && class_exists(\App\Models\Secret::class)
+            ) {
+                $methods = DB::table('device_polling_methods')
+                    ->whereIn('device_id', $deviceIds)
+                    ->where('method_type', 'snmp')
+                    ->where('enabled', 1)
+                    ->whereNotNull('secret_id')
+                    ->get(['device_id', 'secret_id']);
+
+                $secretIds = array_values(array_unique(array_filter(
+                    $methods->pluck('secret_id')->map(static fn ($id): int => (int) $id)->all(),
+                    static fn (int $id): bool => $id > 0
+                )));
+
+                if ($secretIds !== []) {
+                    $verBySecret = [];
+                    foreach (\App\Models\Secret::query()->whereIn('id', $secretIds)->get(['id', 'data']) as $sec) {
+                        $data = is_array($sec->data) ? $sec->data : [];
+                        $v = strtolower(trim((string) ($data['version'] ?? '')));
+                        if ($v !== '') {
+                            $verBySecret[(int) $sec->id] = $v;
+                        }
+                    }
+                    foreach ($methods as $m) {
+                        $sid = (int) $m->secret_id;
+                        if (isset($verBySecret[$sid])) {
+                            $versions[(int) $m->device_id] = $verBySecret[$sid];
+                            $available = true;
+                        }
+                    }
+                } else {
+                    // Modern schema present; site devices simply have no enabled SNMP methods (e.g. ICMP-only)
+                    $available = true;
+                }
+            }
+        } catch (Throwable) {
+            // Fall back cleanly to any legacy column values
+        }
+
+        return ['versions' => $versions, 'available' => $available];
+    }
+
+    /**
+     * Pure evaluator for the Site 360° Firmware & Security section (unit-testable).
+     *
+     * @param array<int, array{device_id:int, hostname:string, os:?string, version:?string, snmpver?:?string}> $devices
+     * @param array<int, string> $snmpVersions
+     * @return array<string, mixed>
+     */
+    public static function buildSecurityLifecyclePayload(
+        array $devices,
+        array $snmpVersions,
+        bool $snmpAvailable,
+        string $firmwareSot = 'nautobot',
+    ): array {
         $snmpLegacy = [];
         $osMatrix = [];
         foreach ($devices as $d) {
-            $ver = strtolower((string) ($d->snmpver ?? ''));
+            $did = (int) ($d['device_id'] ?? 0);
+            $ver = strtolower(trim((string) ($snmpVersions[$did] ?? ($d['snmpver'] ?? ''))));
             if ($ver === 'v1' || $ver === 'v2c') {
-                $snmpLegacy[] = ['device_id' => (int) $d->device_id, 'hostname' => (string) $d->hostname, 'snmpver' => $ver];
+                $snmpLegacy[] = [
+                    'device_id' => $did,
+                    'hostname' => (string) ($d['hostname'] ?? ''),
+                    'snmpver' => $ver,
+                ];
             }
-            $osKey = trim((string) ($d->os ?? 'unknown')).' '.trim((string) ($d->version ?? 'unknown'));
+            $os = trim((string) ($d['os'] ?? '')) ?: 'unknown';
+            $fw = trim((string) ($d['version'] ?? '')) ?: 'unknown';
+            $osKey = mb_substr($os.' '.$fw, 0, 120);
             $osMatrix[$osKey] = ($osMatrix[$osKey] ?? 0) + 1;
         }
         arsort($osMatrix);
@@ -1179,9 +1297,56 @@ final class SiteAggregatorService
             'section' => 'security',
             'legacy_snmp_count' => count($snmpLegacy),
             'legacy_snmp_devices' => array_slice($snmpLegacy, 0, 20),
+            'snmp_telemetry_available' => $snmpAvailable,
             'firmware_matrix' => array_slice($osMatrix, 0, 20, true),
-            'authoritative_firmware_sot' => (string) (SettingsStore::all()['sot_firmware'] ?? 'nautobot'),
+            'authoritative_firmware_sot' => $firmwareSot,
         ];
+    }
+
+    /** @param array<int, int> $deviceIds @return array<string, mixed> */
+    private function loadSecurityLifecycleSection(array $deviceIds): array
+    {
+        $firmwareSot = (string) (SettingsStore::all()['sot_firmware'] ?? 'nautobot');
+        try {
+            $hasLegacySnmp = self::hasDevicesSnmpVerColumn();
+            $cols = ['device_id', 'hostname', 'os', 'version'];
+            if ($hasLegacySnmp) {
+                $cols[] = 'snmpver';
+            }
+
+            $rows = DB::table('devices')
+                ->whereIn('device_id', $deviceIds)
+                ->where('disabled', 0)
+                ->get($cols);
+
+            $devices = [];
+            $legacyMap = [];
+            foreach ($rows as $r) {
+                $did = (int) $r->device_id;
+                $ver = $hasLegacySnmp ? (string) ($r->snmpver ?? '') : '';
+                if ($ver !== '') {
+                    $legacyMap[$did] = $ver;
+                }
+                $devices[] = [
+                    'device_id' => $did,
+                    'hostname' => (string) $r->hostname,
+                    'os' => (string) ($r->os ?? ''),
+                    'version' => (string) ($r->version ?? ''),
+                    'snmpver' => $ver,
+                ];
+            }
+
+            $resolved = self::resolveSnmpVersions($deviceIds, $legacyMap);
+
+            return self::buildSecurityLifecyclePayload(
+                $devices,
+                $resolved['versions'],
+                $resolved['available'] || $hasLegacySnmp,
+                $firmwareSot,
+            );
+        } catch (Throwable) {
+            return self::buildSecurityLifecyclePayload([], [], false, $firmwareSot);
+        }
     }
 
     /** @param array<int, int> $deviceIds @return array<string, mixed> */

@@ -8,6 +8,7 @@ use LibreNMS\Plugins\OpsHub\Services\AccessGuard;
 use LibreNMS\Plugins\OpsHub\Services\Adapters\ExternalHttpProber;
 use LibreNMS\Plugins\OpsHub\Services\EndpointFinderService;
 use LibreNMS\Plugins\OpsHub\Services\IntegrationHealthService;
+use LibreNMS\Plugins\OpsHub\Services\SiteAggregatorService;
 use LibreNMS\Plugins\OpsHub\Services\SiteLldpTopologyService;
 use LibreNMS\Plugins\OpsHub\Services\SnapshotStore;
 use PHPUnit\Framework\TestCase;
@@ -174,5 +175,38 @@ final class SecurityAndReliabilityV06Test extends TestCase
 
         // Dedicated Ops Hub permission definitions
         self::assertCount(6, AccessGuard::ALL_PERMISSIONS);
+    }
+
+    public function testSecurityLifecycleSectionSupportsModernSnmpSecretsAndMissingLegacyColumn(): void
+    {
+        $devices = [
+            ['device_id' => 1, 'hostname' => 'core-sw-01', 'os' => 'aos8', 'version' => '8.9.221.R03'],
+            ['device_id' => 2, 'hostname' => 'acc-sw-01', 'os' => 'aos8', 'version' => '8.9.221.R03'],
+            ['device_id' => 3, 'hostname' => 'old-ups-01', 'os' => 'apc', 'version' => '6.8.2'],
+        ];
+
+        // Modern LibreNMS 2026: devices.snmpver dropped, SNMP versions resolved from device_polling_methods + secrets
+        $payload = SiteAggregatorService::buildSecurityLifecyclePayload(
+            $devices,
+            [1 => 'v3', 2 => 'v2c', 3 => 'v1'],
+            true,
+            'nautobot',
+        );
+
+        self::assertSame('security', $payload['section']);
+        self::assertTrue($payload['snmp_telemetry_available']);
+        self::assertSame(2, $payload['legacy_snmp_count']);
+        self::assertCount(2, $payload['legacy_snmp_devices']);
+        self::assertSame('acc-sw-01', $payload['legacy_snmp_devices'][0]['hostname']);
+        self::assertSame('v2c', $payload['legacy_snmp_devices'][0]['snmpver']);
+        self::assertSame('old-ups-01', $payload['legacy_snmp_devices'][1]['hostname']);
+        self::assertSame('v1', $payload['legacy_snmp_devices'][1]['snmpver']);
+        self::assertSame(['aos8 8.9.221.R03' => 2, 'apc 6.8.2' => 1], $payload['firmware_matrix']);
+
+        // When SNMP telemetry cannot be read, mark unavailable instead of falsely reporting SNMPv3-only
+        $unavailable = SiteAggregatorService::buildSecurityLifecyclePayload($devices, [], false, 'nautobot');
+        self::assertFalse($unavailable['snmp_telemetry_available']);
+        self::assertSame(0, $unavailable['legacy_snmp_count']);
+        self::assertSame(['aos8 8.9.221.R03' => 2, 'apc 6.8.2' => 1], $unavailable['firmware_matrix']);
     }
 }

@@ -1162,7 +1162,9 @@
                 html += `<tr><td><code>${esc(k)}</code></td><td style="text-align:right"><strong>${Number(cnt)}</strong></td></tr>`;
             });
             html += `</tbody></table></div><div class="col-md-6"><h5 style="font-weight:700;margin:0 0 8px">Legacy SNMP (v1/v2c) Exposure (${Number(data.legacy_snmp_count || 0)})</h5>`;
-            if (!snmp.length) {
+            if (data.snmp_telemetry_available === false) {
+                html += '<div class="oh-sub oh-muted"><i class="fa fa-info-circle"></i> SNMP version metadata could not be read from LibreNMS polling credentials.</div>';
+            } else if (!snmp.length) {
                 html += '<div class="oh-sub text-success"><i class="fa fa-shield"></i> All monitored devices in this site use SNMPv3 or no legacy SNMPv1/v2c detected.</div>';
             } else {
                 html += '<table class="table table-condensed" style="margin:0;font-size:12.5px"><thead><tr class="oh-muted"><th>Device</th><th>SNMP Version</th></tr></thead><tbody>';

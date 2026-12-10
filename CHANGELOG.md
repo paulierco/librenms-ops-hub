@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.19.3 (2026-12-10)
+
+- **Fix Site 360° "Firmware & Security" Tab `Server Error` on LibreNMS 2026+ (`SiteAggregatorService`, `ConfigComplianceService`, `sites/show.blade.php`):**
+  - LibreNMS 2026 migrated SNMP credentials out of `devices.snmpver` into `device_polling_methods` + encrypted `secrets` (`App\Models\Secret`) and dropped the legacy `devices.snmpver` column, causing `Unknown column 'snmpver'` HTTP 500 errors on the Site 360° **Firmware & Security** tab (and failing SNMP compliance queries in `ConfigComplianceService`).
+  - Added cached schema check `SiteAggregatorService::hasDevicesSnmpVerColumn()` and dual-schema `SiteAggregatorService::resolveSnmpVersions()` that reads SNMP versions (`v1`/`v2c`/`v3`, never exposing secrets) from `device_polling_methods` + `App\Models\Secret` on modern LibreNMS and falls back seamlessly to `devices.snmpver` on older installations.
+  - Updated `sites/show.blade.php` to display a clear notice when SNMP version telemetry is unavailable instead of falsely reporting SNMPv3-only, and added defensive `try/catch` guards across all Site 360° async section loaders.
+
 ## v0.19.2 (2026-12-10)
 
 - **Large-Site Ghost Node Cleanup, Zombie Duplicate Edge Fix & Dense Parallel Bus Separation (`SiteLldpTopologyService`, `CustomMapBlueprintKit`):**
