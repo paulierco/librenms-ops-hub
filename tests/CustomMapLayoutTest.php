@@ -902,4 +902,114 @@ final class CustomMapLayoutTest extends TestCase
             }
         }
     }
+
+    public function test_large_site_single_port_dedup_mixed_speed_compact_nic_and_ghost_cleanup(): void
+    {
+        $devices = [
+            1 => ['device_id' => 1, 'hostname' => 'fw-01', 'sysName' => 'fw-01', 'status' => 1, 'type' => 'firewall', 'os' => 'fortigate'],
+            2 => ['device_id' => 2, 'hostname' => 'core-01', 'sysName' => 'core-01', 'status' => 1, 'type' => 'network', 'os' => 'aos8'],
+            3 => ['device_id' => 3, 'hostname' => 'sw-acc-01', 'sysName' => 'sw-acc-01', 'status' => 1, 'type' => 'network', 'os' => 'aos6'],
+            4 => ['device_id' => 4, 'hostname' => 'sw-edge-02', 'sysName' => 'sw-edge-02', 'status' => 1, 'type' => 'network', 'os' => 'aos6'],
+            5 => ['device_id' => 5, 'hostname' => 'host-01', 'sysName' => 'host-01', 'status' => 1, 'type' => 'server', 'os' => 'linux'],
+        ];
+        $links = [
+            // Single local firewall port (pid=301) seeing 2 stack ports -> must condense to 1 clean edge (zero duplicate signatures!)
+            ['local_device_id' => 1, 'local_port_id' => 301, 'remote_device_id' => 2, 'remote_hostname' => 'core-01', 'local_ifName' => 'port1', 'remote_port' => '1/1/24', 'ifSpeed' => 10e9, 'ifOperStatus' => 'up'],
+            ['local_device_id' => 1, 'local_port_id' => 301, 'remote_device_id' => 2, 'remote_hostname' => 'core-01', 'local_ifName' => 'port1', 'remote_port' => '2/1/24', 'ifSpeed' => 10e9, 'ifOperStatus' => 'up'],
+            // Two-tier access switch cascade
+            ['local_device_id' => 2, 'local_port_id' => 201, 'remote_device_id' => 3, 'remote_hostname' => 'sw-acc-01', 'local_ifName' => '1/1/1', 'remote_port' => '1/5', 'ifSpeed' => 1e9, 'ifOperStatus' => 'up'],
+            ['local_device_id' => 3, 'local_port_id' => 305, 'remote_device_id' => 4, 'remote_hostname' => 'sw-edge-02', 'local_ifName' => '1/4', 'remote_port' => '1/10', 'ifSpeed' => 1e9, 'ifOperStatus' => 'up'],
+            // Mixed-speed 4-NIC server (2x 10G + 2x 2.5G = 25G) with long Linux predictable NIC names
+            ['local_device_id' => 2, 'local_port_id' => 211, 'remote_device_id' => 5, 'remote_hostname' => 'host-01', 'local_ifName' => '1/1/20', 'remote_port' => 'enp2s0f0np0', 'ifSpeed' => 10e9, 'ifOperStatus' => 'up'],
+            ['local_device_id' => 2, 'local_port_id' => 212, 'remote_device_id' => 5, 'remote_hostname' => 'host-01', 'local_ifName' => '2/1/20', 'remote_port' => 'enp2s0f1np1', 'ifSpeed' => 10e9, 'ifOperStatus' => 'up'],
+            ['local_device_id' => 2, 'local_port_id' => 213, 'remote_device_id' => 5, 'remote_hostname' => 'host-01', 'local_ifName' => '1/1/12', 'remote_port' => 'enp87s0', 'ifSpeed' => 2.5e9, 'ifOperStatus' => 'up'],
+            ['local_device_id' => 2, 'local_port_id' => 214, 'remote_device_id' => 5, 'remote_hostname' => 'host-01', 'local_ifName' => '2/1/14', 'remote_port' => 'enp90s0', 'ifSpeed' => 2.5e9, 'ifOperStatus' => 'up'],
+        ];
+
+        $graph = SiteLldpTopologyService::layoutGraph($devices, $links);
+
+        // Zero duplicate (source, target, port_id) edge signatures
+        $seenSigs = [];
+        $fwCoreEdges = [];
+        $hostEdge = null;
+        foreach ($graph['edges'] as $e) {
+            $a = min($e['source'], $e['target']);
+            $b = max($e['source'], $e['target']);
+            $sig = $a.':'.$b.':'.((int) ($e['port_id'] ?? 0));
+            $this->assertArrayNotHasKey($sig, $seenSigs, "Duplicate edge signature detected: {$sig}");
+            $seenSigs[$sig] = true;
+            if ($a === 'd:1' && $b === 'd:2') {
+                $fwCoreEdges[] = $e;
+            }
+            if ($b === 'd:5') {
+                $hostEdge = $e;
+            }
+        }
+        $this->assertCount(1, $fwCoreEdges, 'Single firewall port seeing 2 stack ports must render as 1 condensed edge');
+        $this->assertSame('port1', $fwCoreEdges[0]['source_port_label']);
+        $this->assertSame('1/1/24,2/1/24', $fwCoreEdges[0]['target_port_label']);
+
+        // Mixed-speed 4-NIC server shows aggregate "4x (25G)" instead of averaged "4x 6.3G" and compact "enp2s0f0np0 +3"
+        $this->assertNotNull($hostEdge);
+        $this->assertSame('4x (25G)', $hostEdge['speed_label']);
+        $this->assertSame('enp2s0f0np0 +3', $hostEdge['target_port_label']);
+
+        // Consecutive access tiers distinguish EDGE / CASCADE SWITCHES instead of repeating ACCESS & SWITCHING twice
+        $laneLabels = array_column($graph['swimlanes'], 'label');
+        $this->assertContains('03 ACCESS & SWITCHING', $laneLabels);
+        $this->assertContains('04 EDGE / CASCADE SWITCHES', $laneLabels);
+
+        // planCustomMapDiff: unmonitored ghosts & zombie duplicate edges deleted immediately, manual nodes 100% preserved
+        $diff = SiteLldpTopologyService::planCustomMapDiff(
+            existingNodes: [
+                ['id' => 10, 'device_id' => 1, 'label' => 'fw-01'],
+                ['id' => 20, 'device_id' => 2, 'label' => 'core-01'],
+                ['id' => 30, 'device_id' => null, 'label' => 'GhostLeaf1'],   // Old auto-managed unmonitored ghost
+                ['id' => 40, 'device_id' => 99, 'label' => 'temp-offline'],   // Monitored switch temporarily missing
+                ['id' => 50, 'device_id' => null, 'label' => 'Manual WAN'],   // Manually added by user (NOT in managed_node_ids)
+            ],
+            existingEdges: [
+                ['id' => 100, 'node1_id' => 10, 'node2_id' => 20, 'port_id' => 301], // Active matched edge
+                ['id' => 101, 'node1_id' => 10, 'node2_id' => 20, 'port_id' => 301], // Stale duplicate-signature zombie edge!
+                ['id' => 102, 'node1_id' => 10, 'node2_id' => 50, 'port_id' => null], // Manual edge (NOT in managed_edge_ids)
+            ],
+            activeDiscoveredNodeIds: [10, 20],
+            activeEdgeSignatures: ['10:20:301'],
+            manifest: [
+                'managed_node_ids' => [10, 20, 30, 40],
+                'managed_edge_ids' => [100, 101],
+            ],
+            retentionDays: 7,
+            now: 1700000000,
+            downPortIds: [],
+            activeManagedEdgeIds: [100],
+            pruneMissingNodes: false,
+        );
+        $this->assertSame([50], $diff['preserved_manual_node_ids']);
+        $this->assertSame([102], $diff['preserved_manual_edge_ids']);
+        $this->assertSame([30], $diff['delete_node_ids'], 'Unmonitored auto-managed ghost nodes must be deleted immediately');
+        $this->assertSame([40], $diff['mark_missing_node_ids'], 'Monitored missing switch still uses 7-day retention on gentle sync');
+        $this->assertSame([101], $diff['delete_edge_ids'], 'Duplicate-signature zombie managed edge must be deleted');
+
+        // On explicit Re-Layout (pruneMissingNodes=true), even stale missing managed nodes are pruned (manual node 50 still untouched!)
+        $diffReset = SiteLldpTopologyService::planCustomMapDiff(
+            existingNodes: [
+                ['id' => 10, 'device_id' => 1, 'label' => 'fw-01'],
+                ['id' => 40, 'device_id' => 99, 'label' => 'temp-offline'],
+                ['id' => 50, 'device_id' => null, 'label' => 'Manual WAN'],
+            ],
+            existingEdges: [],
+            activeDiscoveredNodeIds: [10],
+            activeEdgeSignatures: ['10:20:301'],
+            manifest: ['managed_node_ids' => [10, 40], 'managed_edge_ids' => []],
+            retentionDays: 7,
+            now: 1700000000,
+            downPortIds: [],
+            activeManagedEdgeIds: [],
+            pruneMissingNodes: true,
+        );
+        $this->assertSame([50], $diffReset['preserved_manual_node_ids']);
+        $this->assertSame([40], $diffReset['delete_node_ids']);
+        $this->assertSame([], $diffReset['mark_missing_node_ids']);
+    }
 }

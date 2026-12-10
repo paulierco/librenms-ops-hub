@@ -281,6 +281,7 @@ SVG,
             '#eff6ff' => ['#12233d', '#1e3a5f', '#93c5fd'], // Core / Office IT LAN
             '#ecfeff' => ['#0f2936', '#155e75', '#67e8f9'], // Distribution
             '#f0fdf4' => ['#0f2920', '#166534', '#86efac'], // Access / Production
+            '#ecfdf5' => ['#0d261f', '#065f46', '#6ee7b7'], // Edge / Cascade Switches
             '#fff7ed' => ['#2b1d12', '#9a3412', '#fdba74'], // OT / Industrial / DMZ
             '#fefce8' => ['#272210', '#854d0e', '#fde047'], // Wireless Access
             '#faf5ff' => ['#201633', '#581c87', '#d8b4fe'], // Servers & Endpoints

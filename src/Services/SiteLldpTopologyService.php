@@ -468,9 +468,17 @@ final class SiteLldpTopologyService
             $hasDownMember = in_array('down', array_column($members, 'status'), true);
 
             $memberCnt = count($members);
+            // If multiple LLDP/CDP sightings share ONE single local port_id (e.g. a VM firewall port1 seeing 2 stack ports,
+            // or a router trunk carrying both VLAN + VXLAN to the same peer), condense into 1 link instead of duplicate edges!
+            $distinctMemberPids = array_values(array_unique(array_filter(
+                array_map(static fn (array $m): int => (int) ($m['port_id'] ?? 0), $members),
+                static fn (int $p): bool => $p > 0
+            )));
+            $sameLocalPort = $memberCnt > 1 && count($distinctMemberPids) === 1;
+
             // Logical LAG mode (`--lacp-mode=logical`): condense 2+ member LACP bundle into 1 clean logical LAG edge
             // bound directly to the parent Port-channel / LAG `port_id` (when available from `ports_stack`)
-            if ($lacpMode === 'logical' && $memberCnt >= 2) {
+            if ($lacpMode === 'logical' && $memberCnt >= 2 && ! $sameLocalPort) {
                 $matchedLag = null;
                 foreach ($members as $m) {
                     $mpid = (int) ($m['port_id'] ?? 0);
@@ -523,7 +531,7 @@ final class SiteLldpTopologyService
                 continue;
             }
 
-            if ($memberCnt >= 2 && $memberCnt <= 4 && (! $isHostBundle || $hasDownMember)) {
+            if ($memberCnt >= 2 && $memberCnt <= 4 && (! $isHostBundle || $hasDownMember) && ! $sameLocalPort) {
                 // Separate parallel physical member cables (each bound to its own port_id for independent up/down & traffic %)
                 usort($members, static fn (array $a, array $b): int => strnatcasecmp($a['src'].'|'.$a['dst'], $b['src'].'|'.$b['dst']));
                 foreach ($members as $mIdx => $m) {
@@ -556,9 +564,18 @@ final class SiteLldpTopologyService
                 continue;
             }
 
-            $perLinkSpd = self::formatSpeed($eb['total_speed_bps'] / max(1, $eb['link_count']));
-            $cntPrefix = $eb['link_count'] > 1 ? ($eb['link_count'].'x ') : '';
-            $speedLabel = trim($cntPrefix.$perLinkSpd);
+            $memberSpeeds = array_values(array_unique(array_filter(
+                array_map(static fn (array $m): float => (float) ($m['speed_bps'] ?? 0), $members),
+                static fn (float $spd): bool => $spd > 0
+            )));
+            if ($eb['link_count'] > 1 && count($memberSpeeds) > 1 && $eb['total_speed_bps'] > 0) {
+                // Mixed-speed host/trunk bundle (e.g. 2x 10G + 2x 2.5G = 25G) -> show clean total instead of bogus average (6.3G)
+                $speedLabel = $eb['link_count'].'x ('.self::formatSpeed($eb['total_speed_bps']).')';
+            } else {
+                $perLinkSpd = self::formatSpeed($eb['total_speed_bps'] / max(1, $eb['link_count']));
+                $cntPrefix = $eb['link_count'] > 1 && ! $sameLocalPort ? ($eb['link_count'].'x ') : '';
+                $speedLabel = trim($cntPrefix.$perLinkSpd);
+            }
             $isDown = $eb['status'] === 'down';
             $utilTxt = $isDown
                 ? ($speedLabel !== '' ? ' · DOWN' : 'DOWN')
@@ -841,6 +858,7 @@ final class SiteLldpTopologyService
         // Build numbered architectural swimlane metadata aligned 1:1 with each tier (including side-by-side IT/OT zone columns & OT Purdue mode!)
         $swimlanes = [];
         $laneNum = 1;
+        $prevLaneTitle = '';
         foreach ($tierBounds as $tIdx => $tb) {
             $roles = $tb['roles'];
             $roleCounts = array_count_values($roles);
@@ -914,8 +932,13 @@ final class SiteLldpTopologyService
             } elseif (array_diff(array_keys($roleCounts), ['server', 'storage', 'printer', 'power']) === []) {
                 [$title, $fill, $stroke, $lblCol] = ['SERVERS & ENDPOINTS', '#faf5ff', '#e9d5ff', '#6b21a8'];
             } else {
-                [$title, $fill, $stroke, $lblCol] = ['ACCESS & SWITCHING', '#f0fdf4', '#bbf7d0', '#166534'];
+                if ($prevLaneTitle === 'ACCESS & SWITCHING') {
+                    [$title, $fill, $stroke, $lblCol] = ['EDGE / CASCADE SWITCHES', '#ecfdf5', '#a7f3d0', '#065f46'];
+                } else {
+                    [$title, $fill, $stroke, $lblCol] = ['ACCESS & SWITCHING', '#f0fdf4', '#bbf7d0', '#166534'];
+                }
             }
+            $prevLaneTitle = $title;
 
             $swimlanes[] = [
                 'index' => $laneNum,
@@ -1039,6 +1062,7 @@ final class SiteLldpTopologyService
             }
         }
 
+        $skipPlacedMidYs = ['left' => [], 'right' => []];
         $finalEdges = [];
         foreach ($oriented as $idx => $entry) {
             $e = $entry['edge'];
@@ -1119,8 +1143,21 @@ final class SiteLldpTopologyService
                     : max(24, ($leftGutterReserve - 22) - ($skipLane * 24));
                 $y1Clear = (int) ($s['y'] + $s['h'] + 86 + ($exitSlot * 24));
                 $y2Clear = (int) ($t['y'] - 60 - ($entrySlot * 24));
-                $staggerMidY = (int) round($midY + (($skipLane - (($skipSideCnt - 1) / 2.0)) * 34));
+                $staggerMidY = (int) round($midY + (($skipLane - (($skipSideCnt - 1) / 2.0)) * 36));
                 $staggerMidY = max($y1Clear + 22, min($y2Clear - 22, $staggerMidY));
+                $sideName = $side > 0 ? 'right' : 'left';
+                foreach ($skipPlacedMidYs[$sideName] as $prevMidY) {
+                    if (abs($staggerMidY - $prevMidY) < 34) {
+                        $candDown = $prevMidY + 38;
+                        $candUp = $prevMidY - 38;
+                        if ($candDown <= $y2Clear - 22) {
+                            $staggerMidY = $candDown;
+                        } elseif ($candUp >= $y1Clear + 22) {
+                            $staggerMidY = $candUp;
+                        }
+                    }
+                }
+                $skipPlacedMidYs[$sideName][] = $staggerMidY;
                 $e['mx'] = $midX + $offsetX;
                 $e['my'] = $staggerMidY;
                 $e['edge_style'] = 'curvedCW';
@@ -1157,7 +1194,7 @@ final class SiteLldpTopologyService
                     $skipEntriesHere = $skipEntryCountByRow[$t['row_idx']] ?? 0;
                     // Reserve top band for circularImage hostname + LibreNMS live showpct % clearance + skip-link exits so labels never touch node text!
                     $topClear = $y1Edge + 84 + ($skipExitsHere > 0 ? (($skipExitsHere * 24) + 14) : 0);
-                    $botBase = $mixedGap ? ($defaultMidY + 8) : ($y2Edge - 48);
+                    $botBase = $mixedGap ? ($y2Edge - 72) : ($y2Edge - 48);
                     $botClear = $botBase - ($skipEntriesHere > 0 ? (($skipEntriesHere * 24) + 28) : 0);
                     if ($botClear < $topClear) {
                         $botClear = $topClear;
@@ -1619,6 +1656,8 @@ final class SiteLldpTopologyService
         int $retentionDays = 7,
         ?int $now = null,
         array $downPortIds = [],
+        array $activeManagedEdgeIds = [],
+        bool $pruneMissingNodes = false,
     ): array {
         $nowTs = $now ?? time();
         $nowIso = gmdate('c', $nowTs);
@@ -1629,6 +1668,7 @@ final class SiteLldpTopologyService
         $missingSince = is_array($manifest['missing_since'] ?? null) ? $manifest['missing_since'] : [];
         $activeNodeSet = array_fill_keys($activeDiscoveredNodeIds, true);
         $activeEdgeSet = array_fill_keys($activeEdgeSignatures, true);
+        $activeEdgeIdSet = array_fill_keys(array_map('intval', $activeManagedEdgeIds), true);
         $downPortSet = array_fill_keys(array_map('intval', $downPortIds), true);
 
         $manualNodes = [];
@@ -1643,6 +1683,12 @@ final class SiteLldpTopologyService
             }
             if (! isset($managedNodeSet[$nid])) {
                 $manualNodes[] = $nid; // Manually created node (WAN cloud, unmanaged switch, OT) -> NEVER touch!
+                continue;
+            }
+
+            // Unmonitored auto-managed nodes (device_id === null, e.g. old flooded CDP leaves) or explicit Re-Layout prune cleanly
+            if ($pruneMissingNodes || empty($en['device_id'])) {
+                $deleteNodes[] = $nid;
                 continue;
             }
 
@@ -1676,7 +1722,11 @@ final class SiteLldpTopologyService
             $b = max((int) $ee['node1_id'], (int) $ee['node2_id']);
             $portId = (int) ($ee['port_id'] ?? 0);
             $sig = $a.':'.$b.':'.$portId;
-            if (! isset($activeEdgeSet[$sig])) {
+            // When exact matched edge IDs are supplied, remove leftover duplicate-signature zombie edges too!
+            $isActiveEdge = $activeEdgeIdSet !== []
+                ? isset($activeEdgeIdSet[$eid])
+                : isset($activeEdgeSet[$sig]);
+            if (! $isActiveEdge) {
                 $endpointsAlive = ! isset($deletedNodeSet[$a]) && ! isset($deletedNodeSet[$b]);
                 if ($endpointsAlive && $portId > 0 && isset($downPortSet[$portId])) {
                     // Operationally DOWN link (e.g. broken LACP fiber after LLDP purged it) -> preserve so LibreNMS shows it RED!
@@ -2236,14 +2286,14 @@ final class SiteLldpTopologyService
                 $activeManagedNodeIds[] = $nid;
             }
 
-            // Index existing edges so manually drawn edges are NEVER deleted and active edges are reused
-            $existingEdgeBySig = [];
+            // Index existing edges in FIFO queues per signature so duplicate-signature zombie rows from older syncs are cleanly detected & pruned
+            $existingEdgePoolBySig = [];
             $existingEdgeSummary = [];
             foreach ($existingEdgeModels as $ee) {
                 $a = min((int) $ee->custom_map_node1_id, (int) $ee->custom_map_node2_id);
                 $b = max((int) $ee->custom_map_node1_id, (int) $ee->custom_map_node2_id);
                 $sig = $a.':'.$b.':'.((int) ($ee->port_id ?? 0));
-                $existingEdgeBySig[$sig] = $ee;
+                $existingEdgePoolBySig[$sig][] = $ee;
                 $existingEdgeSummary[] = [
                     'id' => (int) $ee->custom_map_edge_id,
                     'node1_id' => (int) $ee->custom_map_node1_id,
@@ -2316,8 +2366,9 @@ final class SiteLldpTopologyService
                     }
                 };
 
-                if (isset($existingEdgeBySig[$sig])) {
-                    $cmEdge = $existingEdgeBySig[$sig];
+                if (! empty($existingEdgePoolBySig[$sig])) {
+                    /** @var CustomMapEdge $cmEdge */
+                    $cmEdge = array_shift($existingEdgePoolBySig[$sig]);
                     if (! $preserveLayout) {
                         $applyEdgeStyle($cmEdge);
                         $cmEdge->save();
@@ -2421,6 +2472,7 @@ final class SiteLldpTopologyService
             $downPortIds = $this->queryDownPortIds($existingManagedPortIds);
 
             // Apply non-destructive diff: NEVER remove manual nodes/edges or operationally-DOWN links!
+            // On explicit Re-Layout (`! $preserveLayout`), prune stale missing managed nodes & leftover duplicate edges cleanly.
             $diff = self::planCustomMapDiff(
                 $existingNodeSummary,
                 $existingEdgeSummary,
@@ -2430,6 +2482,8 @@ final class SiteLldpTopologyService
                 $retentionDays,
                 null,
                 $downPortIds,
+                $activeManagedEdgeIds,
+                ! $preserveLayout,
             );
 
             // Preserve operationally-DOWN managed edges (mark red `· DOWN` label and retain their port-tag nodes)
@@ -2489,6 +2543,14 @@ final class SiteLldpTopologyService
                     ->update(['colour_bdr' => '#f59e0b']);
             }
             if ($diff['delete_node_ids'] !== []) {
+                // Clean any edges still attached to deleted managed ghost nodes before deleting the nodes
+                CustomMapEdge::query()
+                    ->where('custom_map_id', $map->custom_map_id)
+                    ->where(static function ($q) use ($diff): void {
+                        $q->whereIn('custom_map_node1_id', $diff['delete_node_ids'])
+                            ->orWhereIn('custom_map_node2_id', $diff['delete_node_ids']);
+                    })
+                    ->delete();
                 CustomMapNode::query()->whereIn('custom_map_node_id', $diff['delete_node_ids'])->delete();
             }
 
@@ -3579,6 +3641,10 @@ final class SiteLldpTopologyService
         $clean = array_values($clean);
         if ($count === 2) {
             return $clean[0].','.$clean[1];
+        }
+        // Keep long Linux predictable NIC labels compact (e.g. "enp2s0f0np0 +3" instead of 28-char "enp2s0f0np0,enp2s0f1np1 +2")
+        if (mb_strlen($clean[0].','.$clean[1]) > 16) {
+            return $clean[0].' +'.($count - 1);
         }
 
         return $clean[0].','.$clean[1].' +'.($count - 2);

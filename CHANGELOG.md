@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.19.2 (2026-12-10)
+
+- **Large-Site Ghost Node Cleanup, Zombie Duplicate Edge Fix & Dense Parallel Bus Separation (`SiteLldpTopologyService`, `CustomMapBlueprintKit`):**
+  - **Automatic Ghost Node Pruning (`planCustomMapDiff`, `syncLibreNmsCustomMap`):** Auto-managed unmonitored leaf nodes (`device_id === null`, e.g. legacy CDP-flooded endpoints suppressed since `v0.18.4`) are now cleanly removed instead of lingering for 7 days as orange-bordered `Missing` boxes floating over the diagram; explicit `--reset-layout` / **Re-Layout Map** also prunes stale missing managed nodes and any attached edges while **100% preserving manually created user nodes and manual edges**.
+  - **Single-Port Fan-Out Deduplication & Zero Zombie Edges:** Multiple LLDP/CDP sightings sharing a single local `port_id` on the same device pair (e.g. a VM firewall `port1` seeing two switch-stack ports `1/1/24` & `2/1/24`, or a router trunk carrying both `vlan` + `vxlan`) now condense into 1 clean link (`port1` ↔ `1/1/24,2/1/24`) with unique signatures. `syncLibreNmsCustomMap()` now matches existing DB edges via per-signature FIFO pools and passes exact `$activeManagedEdgeIds` into `planCustomMapDiff()`, eliminating leftover duplicate-signature zombie wires shooting outside the canvas.
+  - **Zero-Overlap Parallel Diagonal Buses & Outer Gutter Labels:** Freed the lower band of mixed-gap tiers (`$botBase = $y2Edge - 72`) so 2-member parallel diagonal LACP cables (`core -> switch`) always render on distinct staggered horizontal buses (`+19px` label separation), and added collision avoidance between adjacent outer-gutter skip-link midpoint labels (`>= 34px` vertical separation).
+  - **Cleaner Large-Site Server Trunks & Tier Labels:** Mixed-speed condensed server bundles (e.g. 2× 10G + 2× 2.5G) display aggregate capacity (`4x (25G)`) instead of averaged speed (`4x 6.3G`), long predictable Linux NIC lists compact cleanly (`enp2s0f0np0 +3`), and cascaded access tiers distinguish `03 ACCESS & SWITCHING` → `04 EDGE / CASCADE SWITCHES` (with dark emerald palette support).
+
 ## v0.19.1 (2026-12-10)
 
 - **Topology Layout Polish, Live `showpct` Clearance, Brighter Dark-Mode Port Tags & Clean PDF Page Breaks (`SiteLldpTopologyService`, `sites/show.blade.php`, `sites/topology_fullscreen.blade.php`):**
