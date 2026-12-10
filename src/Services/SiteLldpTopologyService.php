@@ -632,7 +632,7 @@ final class SiteLldpTopologyService
         $nodeW = 190;
         $nodeH = 54;
         $gapX = 96;
-        $rowGapY = 215;
+        $rowGapY = 235;
         $isolatedRowGapY = 92;
         $botMargin = 114;
 
@@ -718,7 +718,7 @@ final class SiteLldpTopologyService
                     $diagCnt = $diagInGap[$rIdx] ?? 0;
                     $nextArch = $maxArchByRow[$rIdx + 1] ?? 0;
                     $archExtra = $nextArch > 58 ? ($nextArch - 42) : 0;
-                    $gap = max($rowGapY, min(460, 134 + ($diagCnt * 28) + $archExtra));
+                    $gap = max($rowGapY, min(480, 156 + ($diagCnt * 30) + $archExtra));
                 }
                 $curY += $nodeH + $gap;
             }
@@ -844,7 +844,7 @@ final class SiteLldpTopologyService
         foreach ($tierBounds as $tIdx => $tb) {
             $roles = $tb['roles'];
             $roleCounts = array_count_values($roles);
-            $topPad = $tIdx === 0 ? max(52, $maxTopArchLift + 32) : 42;
+            $topPad = $tIdx === 0 ? max(52, $maxTopArchLift + 32) : 56;
             $sy = max(86, $tb['min_y'] - $topPad);
             $sh = max(110, min($svgH - 64 - $sy, ($tb['max_y'] + 34) - $sy));
 
@@ -1004,7 +1004,9 @@ final class SiteLldpTopologyService
         $skipExitCountByRow = [];
         $skipEntrySlotByEdgeIdx = [];
         $skipEntryCountByRow = [];
-        foreach ($skipSideGroups as $sideIndices) {
+        foreach ($skipSideGroups as $sideKey => $sideIndices) {
+            // Sort skip links per side so the leftmost target node (closest to swimlane title) receives entrySlot 0 (lowest wire, farthest below title)
+            usort($sideIndices, static fn (int $a, int $b): int => ((int) $oriented[$a]['t']['cx']) <=> ((int) $oriented[$b]['t']['cx']) ?: ($a <=> $b));
             $sideCnt = count($sideIndices);
             foreach ($sideIndices as $lane => $edgeIdx) {
                 $skipLaneByEdgeIdx[$edgeIdx] = $lane;
@@ -1115,8 +1117,8 @@ final class SiteLldpTopologyService
                 $corridorX = $side > 0
                     ? min($svgW - 24, ($svgW - $rightGutterReserve + 22) + ($skipLane * 24))
                     : max(24, ($leftGutterReserve - 22) - ($skipLane * 24));
-                $y1Clear = (int) ($s['y'] + $s['h'] + 44 + ($exitSlot * 24));
-                $y2Clear = (int) ($t['y'] - 54 - ($entrySlot * 24));
+                $y1Clear = (int) ($s['y'] + $s['h'] + 86 + ($exitSlot * 24));
+                $y2Clear = (int) ($t['y'] - 60 - ($entrySlot * 24));
                 $staggerMidY = (int) round($midY + (($skipLane - (($skipSideCnt - 1) / 2.0)) * 34));
                 $staggerMidY = max($y1Clear + 22, min($y2Clear - 22, $staggerMidY));
                 $e['mx'] = $midX + $offsetX;
@@ -1129,7 +1131,7 @@ final class SiteLldpTopologyService
                     'to' => [[(int) $t['cx'], $y2Clear], [$corridorX, $y2Clear]],
                 ];
                 $e['source_port_pos'] = ['x' => (int) ($s['cx'] + ($side * min(160, 44 + ($exitSlot * 22)))), 'y' => (int) ($y1Clear - 11)];
-                $e['target_port_pos'] = ['x' => (int) ($t['cx'] + ($side * 34)), 'y' => (int) ($y2Clear + 11)];
+                $e['target_port_pos'] = ['x' => (int) ($t['cx'] + ($side * 38)), 'y' => (int) ($t['y'] - 18)];
                 $y1Edge = $s['y'] + $s['h'];
                 $y2Edge = $t['y'];
                 $e['svg_path'] = sprintf('M %d %d Q %d %d %d %d', $s['cx'], $y1Edge, $e['mx'], $staggerMidY, $t['cx'], $y2Edge);
@@ -1153,9 +1155,9 @@ final class SiteLldpTopologyService
                     $laneIdx = $busLaneByEdgeIdx[$idx] ?? 0;
                     $skipExitsHere = $skipExitCountByRow[$s['row_idx']] ?? 0;
                     $skipEntriesHere = $skipEntryCountByRow[$t['row_idx']] ?? 0;
-                    // Reserve top band for skip-link horizontal exits and bottom band for skip-link entries so dy >= 24px everywhere!
-                    $topClear = $y1Edge + 52 + ($skipExitsHere > 0 ? (($skipExitsHere * 24) + 12) : 0);
-                    $botBase = $mixedGap ? ($defaultMidY + 8) : ($y2Edge - 40);
+                    // Reserve top band for circularImage hostname + LibreNMS live showpct % clearance + skip-link exits so labels never touch node text!
+                    $topClear = $y1Edge + 84 + ($skipExitsHere > 0 ? (($skipExitsHere * 24) + 14) : 0);
+                    $botBase = $mixedGap ? ($defaultMidY + 8) : ($y2Edge - 48);
                     $botClear = $botBase - ($skipEntriesHere > 0 ? (($skipEntriesHere * 24) + 28) : 0);
                     if ($botClear < $topClear) {
                         $botClear = $topClear;
@@ -1214,9 +1216,9 @@ final class SiteLldpTopologyService
                     $busY = $mixedGap ? ($y2Edge - 48) : $defaultMidY;
                     $e['my'] = $busY;
                     $e['waypoints'] = null;
-                    $srcPortY = $mixedGap ? ($defaultMidY + 24) : ($y1Edge + 44);
-                    $e['source_port_pos'] = ['x' => (int) ($s['cx'] + 30), 'y' => (int) $srcPortY];
-                    $e['target_port_pos'] = ['x' => (int) ($t['cx'] + 30), 'y' => (int) ($t['y'] - 16)];
+                    $srcPortY = $mixedGap ? ($defaultMidY + 24) : ($y1Edge + 46);
+                    $e['source_port_pos'] = ['x' => (int) ($s['cx'] + 34), 'y' => (int) $srcPortY];
+                    $e['target_port_pos'] = ['x' => (int) ($t['cx'] + 34), 'y' => (int) ($t['y'] - 16)];
                     $e['svg_path'] = sprintf('M %d %d C %d %d, %d %d, %d %d', $s['cx'], $y1Edge, $s['cx'], $busY, $t['cx'], $busY, $t['cx'], $y2Edge);
                     $e['label_x'] = $e['mx'];
                     $e['label_y'] = $busY;
@@ -2047,7 +2049,7 @@ final class SiteLldpTopologyService
 
             $upEdgeTxtCol = $isDark ? '#e2e8f0' : '#334155';
             $downEdgeTxtCol = $isDark ? '#f87171' : '#dc2626';
-            $portTagTxtCol = $isDark ? '#94a3b8' : '#475569';
+            $portTagTxtCol = $isDark ? '#cbd5e1' : '#475569';
 
             if ($existing === null || ! $preserveLayout) {
                 $map->name = $mapName;
@@ -2403,6 +2405,8 @@ final class SiteLldpTopologyService
                         }
                         $tagNode->x_pos = (int) $ep['pos']['x'];
                         $tagNode->y_pos = (int) $ep['pos']['y'];
+                    } elseif ((string) $tagNode->text_colour !== $portTagTxtCol) {
+                        $tagNode->text_colour = $portTagTxtCol;
                     }
                     $tagNode->save();
                     $nextPortLabelMap[$tagKey] = (int) $tagNode->custom_map_node_id;
@@ -3019,29 +3023,36 @@ final class SiteLldpTopologyService
         }
         ksort($buckets);
 
-        // Consolidate leaf endpoints (Wireless APs / Servers) into unified bottom tiers on multi-tier sites
-        // so all APs sit together in ONE bottom WIRELESS ACCESS swimlane instead of splitting across tiers
+        // Consolidate endpoints (ALL Wireless APs + leaf Servers/Storage/Printers/UPS) into unified bottom tiers
+        // whenever network infrastructure exists so APs never split into two WIRELESS ACCESS bands or sit above switches
+        // (even if a bridged AP hears LLDP from both an upstream router and a downstream switch on the same port).
         $endpointRoles = ['wireless', 'server', 'storage', 'printer', 'power'];
         $deferredServers = [];
         $deferredWireless = [];
         $totalConnected = count($tierOf);
+        $hasInfraNode = false;
+        foreach (array_keys($tierOf) as $tk) {
+            if (! in_array((string) ($activeNodes[$tk]['role'] ?? 'access'), $endpointRoles, true)) {
+                $hasInfraNode = true;
+                break;
+            }
+        }
         $hasMultiSwitchLayers = count($buckets) >= 3 || $totalConnected > 8;
         foreach ($buckets as $t => $keys) {
-            if (! $hasMultiSwitchLayers && count($keys) <= 7) {
-                continue;
-            }
             $switchesInTier = [];
             $leavesInTier = [];
             foreach ($keys as $k) {
                 $r = (string) ($activeNodes[$k]['role'] ?? 'access');
                 $deg = (int) ($activeNodes[$k]['degree'] ?? 0);
-                if (in_array($r, $endpointRoles, true) && $deg <= 1) {
+                $deferWireless = $r === 'wireless' && $hasInfraNode;
+                $deferOtherLeaf = ($hasMultiSwitchLayers || count($keys) > 7) && in_array($r, ['server', 'storage', 'printer', 'power'], true) && $deg <= 1;
+                if ($deferWireless || $deferOtherLeaf) {
                     $leavesInTier[] = $k;
                 } else {
                     $switchesInTier[] = $k;
                 }
             }
-            if ($leavesInTier !== [] && ($switchesInTier !== [] || $hasMultiSwitchLayers)) {
+            if ($leavesInTier !== [] && ($switchesInTier !== [] || $hasMultiSwitchLayers || $hasInfraNode)) {
                 if ($switchesInTier !== []) {
                     $buckets[$t] = $switchesInTier;
                 } else {
@@ -3197,12 +3208,12 @@ final class SiteLldpTopologyService
     {
         $boxes = [];
 
-        // 1. Register fixed obstacle boxes for every device node (icon + hostname text) and swimlane title
+        // 1. Register fixed obstacle boxes for every device node (circularImage icon + hostname label below) and swimlane title
         foreach ($nodes as $n) {
             $cx = (int) ($n['cx'] ?? 0);
             $y = (int) ($n['y'] ?? 0);
             $h = (int) ($n['h'] ?? 54);
-            $boxes[] = [$cx - 58, $y - 4, $cx + 58, $y + $h + 16];
+            $boxes[] = [$cx - 58, $y - 4, $cx + 58, $y + $h + 24];
         }
         foreach ($swimlanes as $sl) {
             $sx = (int) ($sl['x'] ?? 28);
@@ -3212,16 +3223,53 @@ final class SiteLldpTopologyService
             $boxes[] = [$sx + 8, $sy + 4, $sx + 16 + $slW, $sy + 28];
         }
 
-        // 2. Register obstacle boxes for edge midpoint speed/DOWN pills
+        // 2. Register obstacle boxes for edge midpoint speed/DOWN pills AND LibreNMS native showpct % segment labels
         foreach ($edges as $e) {
             $lbl = trim((string) ($e['label'] ?? ''));
-            if ($lbl === '') {
-                continue;
+            if ($lbl !== '') {
+                $lx = (int) ($e['label_x'] ?? ($e['mx'] ?? 0));
+                $ly = (int) ($e['label_y'] ?? ($e['my'] ?? 0));
+                $halfW = (int) ceil(max(54, min(132, mb_strlen($lbl) * 6.6 + 18)) / 2) + 2;
+                $boxes[] = [$lx - $halfW, $ly - 12, $lx + $halfW, $ly + 12];
             }
-            $lx = (int) ($e['label_x'] ?? ($e['mx'] ?? 0));
-            $ly = (int) ($e['label_y'] ?? ($e['my'] ?? 0));
-            $halfW = (int) ceil(max(54, min(132, mb_strlen($lbl) * 6.6 + 18)) / 2) + 2;
-            $boxes[] = [$lx - $halfW, $ly - 12, $lx + $halfW, $ly + 12];
+
+            // Reserve space for LibreNMS Custom Map live `showpct` ("xx.x%") half-edge labels so port tags never touch them
+            if (($e['status'] ?? 'up') !== 'down') {
+                $sx = (int) ($e['x1'] ?? 0);
+                $sy = (int) ($e['y1'] ?? 0);
+                $tx = (int) ($e['x2'] ?? 0);
+                $ty = (int) ($e['y2'] ?? 0);
+                $mx = (int) ($e['via_mx'] ?? ($e['mx'] ?? 0));
+                $my = (int) ($e['via_my'] ?? ($e['my'] ?? 0));
+                $wp = is_array($e['waypoints'] ?? null) ? $e['waypoints'] : null;
+
+                $pctCenters = [];
+                if ($wp !== null && ! empty($wp['from'][0])) {
+                    $f0 = $wp['from'][0];
+                    $pctCenters[] = [(int) round(($sx + (int) $f0[0]) / 2), (int) round(($sy + (int) $f0[1]) / 2)];
+                    if (! empty($wp['from'][1])) {
+                        $f1 = $wp['from'][1];
+                        $pctCenters[] = [(int) round(((int) $f0[0] + (int) $f1[0]) / 2), (int) round(((int) $f0[1] + (int) $f1[1]) / 2)];
+                    }
+                } else {
+                    $pctCenters[] = [(int) round(($sx + $mx) / 2), (int) round(($sy + $my) / 2)];
+                }
+
+                if ($wp !== null && ! empty($wp['to'][0])) {
+                    $t0 = $wp['to'][0];
+                    $pctCenters[] = [(int) round(($tx + (int) $t0[0]) / 2), (int) round(($ty + (int) $t0[1]) / 2)];
+                    if (! empty($wp['to'][1])) {
+                        $t1 = $wp['to'][1];
+                        $pctCenters[] = [(int) round(((int) $t0[0] + (int) $t1[0]) / 2), (int) round(((int) $t0[1] + (int) $t1[1]) / 2)];
+                    }
+                } else {
+                    $pctCenters[] = [(int) round(($tx + $mx) / 2), (int) round(($ty + $my) / 2)];
+                }
+
+                foreach ($pctCenters as [$px, $py]) {
+                    $boxes[] = [$px - 24, $py - 11, $px + 24, $py + 11];
+                }
+            }
         }
 
         $overlapsAny = static function (int $x, int $y, int $halfW, int $halfH) use (&$boxes): bool {

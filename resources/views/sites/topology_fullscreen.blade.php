@@ -174,9 +174,10 @@
                     .canvas-box { text-align: center; }
                     .canvas-box img { max-width: 100%; max-height: 88vh; height: auto; }
                     .meta { text-align: right; font-size: 10px; color: #64748b; margin-top: 4px; }
-                    .adj { margin-top: 16px; page-break-before: always; }
+                    .adj { margin-top: 16px; page-break-before: always; break-before: page; }
                     .adj h3 { font-size: 13px; margin: 0 0 6px; }
                     table { width: 100%; border-collapse: collapse; font-size: 10.5px; }
+                    tr { break-inside: avoid; page-break-inside: avoid; }
                     th, td { text-align: left; padding: 4px 7px; border-bottom: 1px solid #e2e8f0; }
                     th { background: #f8fafc; color: #475569; font-weight: 600; }
                     @media print { body { padding: 0; } }

@@ -833,4 +833,73 @@ final class CustomMapLayoutTest extends TestCase
             $layout['swimlanes'][1]['y']
         );
     }
+
+    public function test_bridged_degree_two_ap_consolidates_into_single_wireless_lane_and_clears_showpct_labels(): void
+    {
+        $devices = [
+            1 => ['device_id' => 1, 'hostname' => 'gw-rtr-01', 'sysName' => 'gw-rtr-01', 'status' => 1, 'type' => 'router', 'os' => 'routeros'],
+            2 => ['device_id' => 2, 'hostname' => 'peer-rtr-02', 'sysName' => 'peer-rtr-02', 'status' => 1, 'type' => 'router', 'os' => 'routeros'],
+            3 => ['device_id' => 3, 'hostname' => 'sw-floor-01', 'sysName' => 'sw-floor-01', 'status' => 1, 'type' => 'network', 'os' => 'aos6'],
+            4 => ['device_id' => 4, 'hostname' => 'ap-bridge-01', 'sysName' => 'ap-bridge-01', 'status' => 1, 'type' => 'wireless', 'os' => 'unifi'],
+            5 => ['device_id' => 5, 'hostname' => 'ap-west-01', 'sysName' => 'ap-west-01', 'status' => 1, 'type' => 'wireless', 'os' => 'unifi'],
+            6 => ['device_id' => 6, 'hostname' => 'ap-east-01', 'sysName' => 'ap-east-01', 'status' => 1, 'type' => 'wireless', 'os' => 'unifi'],
+            7 => ['device_id' => 7, 'hostname' => 'ap-north-01', 'sysName' => 'ap-north-01', 'status' => 1, 'type' => 'wireless', 'os' => 'unifi'],
+            8 => ['device_id' => 8, 'hostname' => 'ap-south-01', 'sysName' => 'ap-south-01', 'status' => 1, 'type' => 'wireless', 'os' => 'unifi'],
+            9 => ['device_id' => 9, 'hostname' => 'srv-box-01', 'sysName' => 'srv-box-01', 'status' => 1, 'type' => 'server', 'os' => 'linux'],
+        ];
+        // ap-bridge-01 hears LLDP from BOTH gw-rtr-01 and sw-floor-01 on eth0 (degree 2 AP)
+        $links = [
+            ['local_device_id' => 1, 'local_port_id' => 10, 'remote_device_id' => 2, 'remote_hostname' => 'peer-rtr-02', 'local_ifName' => 'vxlan2', 'remote_port' => 'vxlan-1200', 'ifSpeed' => 0, 'ifOperStatus' => 'up'],
+            ['local_device_id' => 1, 'local_port_id' => 11, 'remote_device_id' => 4, 'remote_hostname' => 'ap-bridge-01', 'local_ifName' => 'ether7', 'remote_port' => 'eth0', 'ifSpeed' => 100e6, 'util_pct' => 29.4, 'ifOperStatus' => 'up'],
+            ['local_device_id' => 1, 'local_port_id' => 12, 'remote_device_id' => 5, 'remote_hostname' => 'ap-west-01', 'local_ifName' => 'ether4', 'remote_port' => 'eth0', 'ifSpeed' => 100e6, 'util_pct' => 0.3, 'ifOperStatus' => 'up'],
+            ['local_device_id' => 1, 'local_port_id' => 13, 'remote_device_id' => 6, 'remote_hostname' => 'ap-east-01', 'local_ifName' => 'ether2', 'remote_port' => 'eth0', 'ifSpeed' => 1e9, 'util_pct' => 0.1, 'ifOperStatus' => 'up'],
+            ['local_device_id' => 1, 'local_port_id' => 14, 'remote_device_id' => 7, 'remote_hostname' => 'ap-north-01', 'local_ifName' => 'ether1', 'remote_port' => 'eth0', 'ifSpeed' => 1e9, 'util_pct' => 2.5, 'ifOperStatus' => 'up'],
+            ['local_device_id' => 3, 'local_port_id' => 31, 'remote_device_id' => 4, 'remote_hostname' => 'ap-bridge-01', 'local_ifName' => '1/1', 'remote_port' => 'eth0', 'ifSpeed' => 1e9, 'util_pct' => 2.7, 'ifOperStatus' => 'up'],
+            ['local_device_id' => 3, 'local_port_id' => 35, 'remote_device_id' => 8, 'remote_hostname' => 'ap-south-01', 'local_ifName' => '1/5', 'remote_port' => 'eth0', 'ifSpeed' => 1e9, 'util_pct' => 0.1, 'ifOperStatus' => 'up'],
+        ];
+
+        $graph = SiteLldpTopologyService::layoutGraph($devices, $links);
+
+        // Must have strictly ONE WIRELESS ACCESS swimlane (never 02 + 04 split!)
+        $wirelessLanes = array_values(array_filter(
+            $graph['swimlanes'],
+            static fn (array $sl): bool => str_contains($sl['label'], 'WIRELESS ACCESS')
+        ));
+        $this->assertCount(1, $wirelessLanes, 'All APs (including degree-2 bridged APs) must consolidate into ONE WIRELESS ACCESS band');
+
+        $byHost = [];
+        foreach ($graph['nodes'] as $n) {
+            $byHost[$n['hostname']] = $n;
+        }
+        // Switch sits strictly ABOVE all 5 APs, and all 5 APs share the exact same Y row
+        foreach (['ap-bridge-01', 'ap-west-01', 'ap-east-01', 'ap-north-01', 'ap-south-01'] as $apHost) {
+            $this->assertGreaterThan($byHost['sw-floor-01']['y'], $byHost[$apHost]['y'], "{$apHost} must sit below switch");
+            $this->assertSame($byHost['ap-bridge-01']['y'], $byHost[$apHost]['y'], 'All 5 APs must share the unified WIRELESS ACCESS row');
+        }
+
+        // Verify LibreNMS live showpct % label positions clear switch hostname (cy + 44) AND every port tag
+        foreach ($graph['edges'] as $e) {
+            $wp = is_array($e['waypoints'] ?? null) ? $e['waypoints'] : null;
+            if ($wp !== null && ! empty($wp['from'][0]) && (int) $e['x1'] === (int) $wp['from'][0][0] && (int) $wp['from'][0][1] > (int) $e['y1']) {
+                $pctY = (int) round(((int) $e['y1'] + (int) $wp['from'][0][1]) / 2);
+                $this->assertGreaterThanOrEqual((int) $e['y1'] + 45, $pctY, 'Downward showpct label must clear circularImage hostname below node');
+            }
+            foreach (['source_port_pos', 'target_port_pos'] as $pf) {
+                $pos = $e[$pf] ?? null;
+                if (! is_array($pos)) {
+                    continue;
+                }
+                if ($wp !== null && ! empty($wp['from'][0])) {
+                    $pctX = (int) round(((int) $e['x1'] + (int) $wp['from'][0][0]) / 2);
+                    $pctY = (int) round(((int) $e['y1'] + (int) $wp['from'][0][1]) / 2);
+                    $this->assertTrue(abs((int) $pos['x'] - $pctX) >= 24 || abs((int) $pos['y'] - $pctY) >= 11, 'Port tag must not overlap from-side showpct label');
+                }
+                if ($wp !== null && ! empty($wp['to'][0])) {
+                    $pctX = (int) round(((int) $e['x2'] + (int) $wp['to'][0][0]) / 2);
+                    $pctY = (int) round(((int) $e['y2'] + (int) $wp['to'][0][1]) / 2);
+                    $this->assertTrue(abs((int) $pos['x'] - $pctX) >= 24 || abs((int) $pos['y'] - $pctY) >= 11, 'Port tag must not overlap to-side showpct label');
+                }
+            }
+        }
+    }
 }

@@ -372,7 +372,7 @@
                 $pillDownTxt = $isDarkMap ? '#fca5a5' : '#dc2626';
                 $portBg = $isDarkMap ? '#0f172a' : '#ffffff';
                 $portStroke = $isDarkMap ? '#475569' : '#cbd5e1';
-                $portTxt = $isDarkMap ? '#cbd5e1' : '#334155';
+                $portTxt = $isDarkMap ? '#e2e8f0' : '#334155';
                 $cardBg = $isDarkMap ? '#1e293b' : '#ffffff';
                 $cardDefaultStroke = $isDarkMap ? '#334155' : '#cbd5e1';
                 $cardTitleTxt = $isDarkMap ? '#f1f5f9' : '#0f172a';
@@ -817,9 +817,10 @@
             .hdr .meta { font-size: 11px; color: #64748b; }
             .canvas-box { text-align: center; border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px; background: #fff; }
             .canvas-box img, .canvas-box svg { max-width: 100%; max-height: 76vh; height: auto; }
-            .adj-section { margin-top: 16px; page-break-before: auto; }
+            .adj-section { margin-top: 16px; page-break-before: always; break-before: page; }
             .adj-section h3 { font-size: 13px; margin: 0 0 6px; color: #1e293b; }
             table { width: 100%; border-collapse: collapse; font-size: 10.5px; }
+            tr { break-inside: avoid; page-break-inside: avoid; }
             th, td { text-align: left; padding: 4px 7px; border-bottom: 1px solid #e2e8f0; }
             th { background: #f8fafc; color: #475569; font-weight: 600; }
             @media print { body { padding: 0; } }

@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.19.1 (2026-12-10)
+
+- **Topology Layout Polish, Live `showpct` Clearance, Brighter Dark-Mode Port Tags & Clean PDF Page Breaks (`SiteLldpTopologyService`, `sites/show.blade.php`, `sites/topology_fullscreen.blade.php`):**
+  - **Unified `WIRELESS ACCESS` Band (`assignTopologicalTiers`):** Consolidates all Wireless APs below switches/routers into strictly ONE unified `WIRELESS ACCESS` swimlane — even when a bridged AP hears LLDP from both an upstream router and a downstream switch on the same interface (eliminating split `02 WIRELESS ACCESS` / `04 WIRELESS ACCESS` bands sandwiching switches).
+  - **Zero Collisions With LibreNMS Live `showpct` `%` Labels:** Expands adjacent-tier & skip-link vertical clearance below `circularImage` hostnames (`$topClear = $y1Edge + 84`, `$y1Clear = $s['y'] + $s['h'] + 86`, `$rowGapY = 235`), increases non-Tier-0 swimlane top padding (`56px`) and sorts leftmost skip-link entries into slot 0 so `%` labels never graze swimlane titles, and registers every LibreNMS `showpct` segment midpoint as a fixed obstacle box inside `resolvePortLabelCollisions()` so port tags never touch live traffic percentages.
+  - **Crisper Dark-Mode Port Tags:** Brightens Dark NOC Custom Map port-tag text from `#94a3b8` to `#cbd5e1` (also updated automatically on existing port-tag nodes during sync) and Site 360° dark inline SVG port tags to `#e2e8f0`.
+  - **Clean PDF Table Pagination:** Forces `Discovered Links & Ports` to start cleanly at the top of Page 2 (`page-break-before: always; break-before: page;` with `tr { break-inside: avoid; }`) in Site 360° and Fullscreen PDF exports instead of orphaning 1–2 rows at the bottom of Page 1.
+
 ## v0.19.0 (2026-12-09)
 
 - **Nautobot Header Subtitles, Light & Dark NOC Themes, Regional Folders & Nested 600-Site Hierarchy Maps (`CustomMapBlueprintKit`, `SiteLldpTopologyService`, `SyncCustomMapsCommand`, `SiteController`, `SettingsStore`):**
