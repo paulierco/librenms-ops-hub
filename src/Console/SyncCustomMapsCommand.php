@@ -29,6 +29,7 @@ final class SyncCustomMapsCommand extends Command
         {--theme= : Blueprint theme: light or dark (defaults to Settings -> custom_map_theme)}
         {--lacp-mode= : LACP display mode: physical or logical (defaults to Settings -> custom_map_lacp_mode)}
         {--template= : Layout template: auto or ot-purdue (defaults to Settings -> custom_map_template)}
+        {--no-fdb-fallback : Disable Switch MAC (FDB) & ARP fallback linking for devices without LLDP/CDP}
         {--build-hierarchy : Also generate Global -> Region -> Site linked Custom Maps for 600-site navigation}
         {--dry-run : Preview sites that would be synced without writing to custom_maps}';
 
@@ -52,6 +53,7 @@ final class SyncCustomMapsCommand extends Command
         $lacpMode = $rawLacp === 'logical' ? 'logical' : 'physical';
         $rawTemplate = strtolower(trim((string) ($this->option('template') ?: ($settings['custom_map_template'] ?? 'auto'))));
         $template = $rawTemplate === 'ot-purdue' ? 'ot-purdue' : 'auto';
+        $fdbFallback = ! (bool) $this->option('no-fdb-fallback') && (bool) ($settings['custom_map_fdb_fallback'] ?? true);
 
         $lock = null;
         if (! $dryRun && class_exists(Cache::class)) {
@@ -106,6 +108,7 @@ final class SyncCustomMapsCommand extends Command
                     $graph = $lldp->buildForSite($devices, null, [
                         'lacp_mode' => $lacpMode,
                         'template' => $template,
+                        'fdb_fallback' => $fdbFallback,
                     ]);
                     if (count($graph['edges']) >= $minLinks && count($graph['nodes']) > 0) {
                         $this->line("[DRY-RUN] {$locName} (id={$locId}, group=\"{$menuGroup}\", theme={$theme}, lacp={$lacpMode}, tpl={$template}): ".count($graph['nodes']).' nodes, '.count($graph['edges']).' links');
@@ -120,6 +123,7 @@ final class SyncCustomMapsCommand extends Command
                     'theme' => $theme,
                     'lacp_mode' => $lacpMode,
                     'template' => $template,
+                    'fdb_fallback' => $fdbFallback,
                     'site_meta' => $siteMeta,
                 ]);
                 if ($res['action'] === 'created') {

@@ -1012,4 +1012,119 @@ final class CustomMapLayoutTest extends TestCase
         $this->assertSame([40], $diffReset['delete_node_ids']);
         $this->assertSame([], $diffReset['mark_missing_node_ids']);
     }
+
+    public function test_fdb_and_arp_fallback_links_non_lldp_devices_while_blocking_trunks_and_virtual_macs(): void
+    {
+        // MAC validation guards
+        $this->assertTrue(SiteLldpTopologyService::isValidUnicastEndpointMac('aabbccddeef1'));
+        $this->assertFalse(SiteLldpTopologyService::isValidUnicastEndpointMac('000000000000'));
+        $this->assertFalse(SiteLldpTopologyService::isValidUnicastEndpointMac('ffffffffffff'));
+        $this->assertFalse(SiteLldpTopologyService::isValidUnicastEndpointMac('01005e000001')); // Multicast
+        $this->assertFalse(SiteLldpTopologyService::isValidUnicastEndpointMac('00005e00010a')); // VRRP
+        $this->assertFalse(SiteLldpTopologyService::isValidUnicastEndpointMac('00000c07ac01')); // HSRP
+
+        // Virtual switch port guards
+        $this->assertTrue(SiteLldpTopologyService::isVirtualSwitchPortName('Vlan10'));
+        $this->assertTrue(SiteLldpTopologyService::isVirtualSwitchPortName('bridge-lan'));
+        $this->assertFalse(SiteLldpTopologyService::isVirtualSwitchPortName('1/1/14'));
+        $this->assertFalse(SiteLldpTopologyService::isVirtualSwitchPortName('ether5'));
+
+        $devices = [
+            1 => ['device_id' => 1, 'hostname' => 'rtr-01', 'sysName' => 'rtr-01', 'status' => 1, 'type' => 'router', 'os' => 'routeros'],
+            2 => ['device_id' => 2, 'hostname' => 'sw-access-01', 'sysName' => 'sw-access-01', 'status' => 1, 'type' => 'network', 'os' => 'aos6'],
+            3 => ['device_id' => 3, 'hostname' => 'srv-workstation', 'sysName' => 'srv-workstation', 'status' => 1, 'type' => 'server', 'os' => 'macosx'],
+            4 => ['device_id' => 4, 'hostname' => 'prt-office', 'sysName' => 'prt-office', 'status' => 1, 'type' => 'printer', 'os' => 'jetdirect'],
+            5 => ['device_id' => 5, 'hostname' => 'ups-rack', 'sysName' => 'ups-rack', 'status' => 1, 'type' => 'power', 'os' => 'apc'],
+            6 => ['device_id' => 6, 'hostname' => 'trunk-only-box', 'sysName' => 'trunk-only-box', 'status' => 1, 'type' => 'server', 'os' => 'linux'],
+        ];
+
+        // Only rtr-01 <-> sw-access-01 has LLDP (devices 3, 4, 5, 6 have NO LLDP!)
+        $existingLinks = [
+            [
+                'local_device_id' => 1,
+                'local_port_id' => 101,
+                'remote_device_id' => 2,
+                'remote_port_id' => 249,
+                'remote_hostname' => 'sw-access-01',
+                'local_ifName' => 'ether1',
+                'remote_port' => '1/1/49',
+                'protocol' => 'LLDP',
+                'ifSpeed' => 10e9,
+                'ifOperStatus' => 'up',
+            ],
+        ];
+
+        $unlinkedMacs = [
+            3 => [
+                'aabbccddeef1' => ['source' => 'FDB', 'remote_port' => 'en0'],
+                '00005e000105' => ['source' => 'FDB', 'remote_port' => 'vrrp0'], // Must be ignored
+            ],
+            4 => ['aa:bb:cc:dd:ee:f2' => ['source' => 'ARP+FDB', 'remote_port' => '']],
+            6 => ['aabbccddeef6' => ['source' => 'FDB', 'remote_port' => 'eth0']],
+        ];
+
+        $fdbRows = [
+            // srv-workstation seen on LLDP trunk (pid=101), bridge0 (virtual), AND true access port 1/1/14 (pid=214)
+            ['device_id' => 1, 'port_id' => 101, 'mac_address' => 'aabbccddeef1', 'ifName' => 'ether1', 'ifDescr' => 'ether1', 'ifOperStatus' => 'up', 'ifSpeed' => 10e9, 'util_pct' => 5.0],
+            ['device_id' => 2, 'port_id' => 299, 'mac_address' => 'aabbccddeef1', 'ifName' => 'bridge0', 'ifDescr' => 'bridge0', 'ifOperStatus' => 'up', 'ifSpeed' => 1e9, 'util_pct' => 0.0],
+            ['device_id' => 2, 'port_id' => 214, 'mac_address' => 'aabbccddeef1', 'ifName' => '1/1/14', 'ifDescr' => '1/1/14', 'ifOperStatus' => 'up', 'ifSpeed' => 1e9, 'util_pct' => 4.2],
+            // prt-office seen on access port 1/1/8 (pid=208) via ARP+FDB
+            ['device_id' => 2, 'port_id' => 208, 'mac_address' => 'aa:bb:cc:dd:ee:f2', 'ifName' => '1/1/8', 'ifDescr' => '1/1/8', 'ifOperStatus' => 'up', 'ifSpeed' => 100e6, 'util_pct' => 0.1],
+            // trunk-only-box ONLY seen on LLDP trunk port pid=101 -> MUST NOT create a bogus uplink attachment!
+            ['device_id' => 1, 'port_id' => 101, 'mac_address' => 'aabbccddeef6', 'ifName' => 'ether1', 'ifDescr' => 'ether1', 'ifOperStatus' => 'up', 'ifSpeed' => 10e9, 'util_pct' => 5.0],
+        ];
+        $portMacCounts = [101 => 35, 299 => 1, 214 => 1, 208 => 2];
+
+        // ups-rack has no FDB match: seen on shared Vlan10 SVI (40 hosts, rejected) AND direct physical rtr-01:ether5 (1 host, accepted!)
+        $directArpRows = [
+            ['device_id' => 1, 'port_id' => 110, 'mac_address' => 'aabbccddeef5', 'unlinked_device_id' => 5, 'ifName' => 'Vlan10', 'ifDescr' => 'Vlan10', 'ifOperStatus' => 'up', 'ifSpeed' => 1e9, 'util_pct' => 0.0],
+            ['device_id' => 1, 'port_id' => 105, 'mac_address' => 'aabbccddeef5', 'unlinked_device_id' => 5, 'ifName' => 'ether5', 'ifDescr' => 'ether5', 'ifOperStatus' => 'up', 'ifSpeed' => 1e9, 'util_pct' => 0.2],
+        ];
+        $arpPortCounts = [110 => 40, 105 => 1];
+
+        $inferred = SiteLldpTopologyService::inferFdbArpFallbackLinks(
+            $devices,
+            $existingLinks,
+            $unlinkedMacs,
+            $fdbRows,
+            $portMacCounts,
+            $directArpRows,
+            $arpPortCounts,
+        );
+
+        $this->assertCount(3, $inferred, 'Devices 3 (FDB), 4 (ARP+FDB), and 5 (direct ARP) must link; device 6 (trunk-only) must stay unlinked');
+
+        $byRemote = [];
+        foreach ($inferred as $il) {
+            $byRemote[$il['remote_device_id']] = $il;
+        }
+        $this->assertSame(2, $byRemote[3]['local_device_id']);
+        $this->assertSame(214, $byRemote[3]['local_port_id']);
+        $this->assertSame('FDB', $byRemote[3]['protocol']);
+        $this->assertSame('en0', $byRemote[3]['remote_port']);
+        $this->assertTrue($byRemote[3]['inferred']);
+
+        $this->assertSame(2, $byRemote[4]['local_device_id']);
+        $this->assertSame(208, $byRemote[4]['local_port_id']);
+        $this->assertSame('ARP+FDB', $byRemote[4]['protocol']);
+
+        $this->assertSame(1, $byRemote[5]['local_device_id']);
+        $this->assertSame(105, $byRemote[5]['local_port_id']);
+        $this->assertSame('ARP', $byRemote[5]['protocol']);
+        $this->assertArrayNotHasKey(6, $byRemote, 'Device only seen on LLDP inter-switch trunk must NOT be misattached');
+
+        // Verify layoutGraph preserves inferred flags, clean `· FDB` / `· ARP` labels, and moves devices out of STANDALONE
+        $graph = SiteLldpTopologyService::layoutGraph($devices, array_merge($existingLinks, $inferred));
+        $inferredEdges = array_values(array_filter($graph['edges'], static fn (array $e): bool => ! empty($e['inferred'])));
+        $this->assertCount(3, $inferredEdges);
+        $inferredLabels = array_column($inferredEdges, 'speed_label');
+        $this->assertContains('1G · FDB', $inferredLabels);
+        $this->assertContains('100M · FDB', $inferredLabels);
+        $this->assertContains('1G · ARP', $inferredLabels);
+
+        // Only device 6 (trunk-only-box) remains isolated (degree 0)
+        $isolated = array_values(array_filter($graph['nodes'], static fn (array $n): bool => (int) $n['degree'] === 0));
+        $this->assertCount(1, $isolated);
+        $this->assertSame('trunk-only-box', $isolated[0]['hostname']);
+    }
 }

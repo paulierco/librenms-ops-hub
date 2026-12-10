@@ -67,6 +67,7 @@ final class SettingsController extends Controller
                 ? (string) $request->input('custom_map_lacp_mode') : 'physical',
             'custom_map_template' => in_array($request->input('custom_map_template'), ['auto', 'ot-purdue'], true)
                 ? (string) $request->input('custom_map_template') : 'auto',
+            'custom_map_fdb_fallback' => $request->boolean('custom_map_fdb_fallback', false),
             'mcp_gateway_url' => trim((string) $request->input('mcp_gateway_url', '')),
             'local_llm_url' => trim((string) $request->input('local_llm_url', '')),
             'oxidized_url' => trim((string) $request->input('oxidized_url', '')),

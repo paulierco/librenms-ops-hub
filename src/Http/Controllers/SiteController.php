@@ -94,11 +94,13 @@ final class SiteController extends Controller
         $mapTemplate = in_array($request->query('template'), ['auto', 'ot-purdue'], true)
             ? (string) $request->query('template')
             : ((($settings['custom_map_template'] ?? 'auto') === 'ot-purdue') ? 'ot-purdue' : 'auto');
+        $mapFdbFallback = (bool) ($settings['custom_map_fdb_fallback'] ?? true);
 
         $topoStart = microtime(true);
         $lldpGraph = $lldpService->buildForSite($site['devices'] ?? [], $allowedDeviceIds, [
             'lacp_mode' => $mapLacpMode,
             'template' => $mapTemplate,
+            'fdb_fallback' => $mapFdbFallback,
         ]);
         PerformanceMonitorService::record(
             'topology_load',
@@ -163,11 +165,13 @@ final class SiteController extends Controller
         $mapTheme = (($settings['custom_map_theme'] ?? 'light') === 'dark') ? 'dark' : 'light';
         $mapLacpMode = (($settings['custom_map_lacp_mode'] ?? 'physical') === 'logical') ? 'logical' : 'physical';
         $mapTemplate = (($settings['custom_map_template'] ?? 'auto') === 'ot-purdue') ? 'ot-purdue' : 'auto';
+        $mapFdbFallback = (bool) ($settings['custom_map_fdb_fallback'] ?? true);
 
         $scope = AccessGuard::scopeFor($user);
         $lldpGraph = $lldpService->buildForSite($site['devices'] ?? [], $scope->deviceIds, [
             'lacp_mode' => $mapLacpMode,
             'template' => $mapTemplate,
+            'fdb_fallback' => $mapFdbFallback,
         ]);
         $siteMeta = $metadataService->metadataForSite((string) $site['location_name']);
         $siteSubtitle = CustomMapBlueprintKit::formatSiteSubtitle($siteMeta);
@@ -221,6 +225,7 @@ final class SiteController extends Controller
         $template = in_array($request->input('template'), ['auto', 'ot-purdue'], true)
             ? (string) $request->input('template')
             : ((($settings['custom_map_template'] ?? 'auto') === 'ot-purdue') ? 'ot-purdue' : 'auto');
+        $fdbFallback = (bool) ($settings['custom_map_fdb_fallback'] ?? true);
         $siteMeta = $metadataService->metadataForSite((string) $site['location_name']);
 
         $resetLayout = $request->boolean('reset_layout', false);
@@ -235,6 +240,7 @@ final class SiteController extends Controller
                 'theme' => $theme,
                 'lacp_mode' => $lacpMode,
                 'template' => $template,
+                'fdb_fallback' => $fdbFallback,
                 'site_meta' => $siteMeta,
             ]
         );

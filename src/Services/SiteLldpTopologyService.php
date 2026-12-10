@@ -107,11 +107,11 @@ final class SiteLldpTopologyService
     }
 
     /**
-     * Build the site-scoped LLDP/CDP graph + searchable adjacency list.
+     * Build the site-scoped LLDP/CDP (+ optional FDB/ARP fallback) graph + searchable adjacency list.
      *
      * @param array<int, array<string, mixed>> $siteDevices
      * @param array<int, int>|null $authorizedDeviceIds
-     * @param array{lacp_mode?:string, template?:string} $options
+     * @param array{lacp_mode?:string, template?:string, fdb_fallback?:bool} $options
      * @return array{
      *   width: int,
      *   height: int,
@@ -142,6 +142,13 @@ final class SiteLldpTopologyService
         $lacpBundles = $this->queryLacpMemberGroups($deviceIds);
         if ($lacpBundles !== []) {
             $rawLinks = self::augmentDownLacpMembers($rawLinks, $lacpBundles, $deviceMap);
+        }
+        $fdbFallbackEnabled = array_key_exists('fdb_fallback', $options) ? (bool) $options['fdb_fallback'] : true;
+        if ($fdbFallbackEnabled) {
+            $fallbackLinks = $this->queryFdbArpFallbackLinks($deviceMap, $rawLinks, $lacpBundles);
+            if ($fallbackLinks !== []) {
+                $rawLinks = array_merge($rawLinks, $fallbackLinks);
+            }
         }
         $deps = $this->querySiteDependencies($deviceIds);
         $options['lacp_bundles'] = $lacpBundles;
@@ -357,7 +364,13 @@ final class SiteLldpTopologyService
                     'errors' => 0,
                     'status' => 'up',
                     'pairs' => [],
+                    'inferred' => ! empty($l['inferred']),
+                    'inferred_protocol' => ! empty($l['inferred']) ? strtoupper((string) ($l['protocol'] ?? 'FDB')) : '',
+                    'inferred_mac' => (string) ($l['inferred_mac'] ?? ''),
                 ];
+            } elseif (empty($l['inferred'])) {
+                $edgeBuckets[$bucketKey]['inferred'] = false;
+                $edgeBuckets[$bucketKey]['inferred_protocol'] = '';
             }
 
             // Merge asymmetric LLDP duplicate (e.g. one side sent MAC as remote_port, reverse side sent real port name)
@@ -576,15 +589,26 @@ final class SiteLldpTopologyService
                 $cntPrefix = $eb['link_count'] > 1 && ! $sameLocalPort ? ($eb['link_count'].'x ') : '';
                 $speedLabel = trim($cntPrefix.$perLinkSpd);
             }
+            $isInferredEdge = ! empty($eb['inferred']);
+            $inferredProto = (string) ($eb['inferred_protocol'] ?? 'FDB');
+            $inferredBadge = $inferredProto === 'ARP' ? 'ARP' : 'FDB';
+            if ($isInferredEdge) {
+                $speedLabel = $speedLabel !== '' ? ($speedLabel.' · '.$inferredBadge) : $inferredBadge;
+            }
             $isDown = $eb['status'] === 'down';
             $utilTxt = $isDown
                 ? ($speedLabel !== '' ? ' · DOWN' : 'DOWN')
-                : ($eb['max_util'] > 0 ? (' · '.round($eb['max_util'], 0).'%') : '');
-            $edgeWidth = ($eb['total_speed_bps'] >= 10_000_000_000 || $eb['link_count'] > 1)
-                ? 3.5
-                : ($eb['total_speed_bps'] >= 1_000_000_000 ? 2.5 : 1.5);
+                : (round($eb['max_util'], 0) >= 1 ? (' · '.round($eb['max_util'], 0).'%') : '');
+            $edgeWidth = $isInferredEdge
+                ? 2.0
+                : (($eb['total_speed_bps'] >= 10_000_000_000 || $eb['link_count'] > 1)
+                    ? 3.5
+                    : ($eb['total_speed_bps'] >= 1_000_000_000 ? 2.5 : 1.5));
             $srcPorts = array_values(array_unique(array_filter(array_column($eb['port_pairs'], 'src'), static fn (string $p): bool => $p !== '')));
             $dstPorts = array_values(array_unique(array_filter(array_column($eb['port_pairs'], 'dst'), static fn (string $p): bool => $p !== '')));
+            $inferredNote = $isInferredEdge
+                ? (' (Inferred via '.$inferredProto.(! empty($eb['inferred_mac']) ? (' · MAC '.$eb['inferred_mac']) : '').')')
+                : '';
             $edges[] = [
                 'source' => $u,
                 'target' => $v,
@@ -595,12 +619,14 @@ final class SiteLldpTopologyService
                 'lag_member_index' => 0,
                 'lag_member_count' => 1,
                 'lag_group_key' => $bKey,
+                'inferred' => $isInferredEdge,
+                'inferred_protocol' => $isInferredEdge ? $inferredProto : '',
                 'speed_bps' => $eb['total_speed_bps'],
                 'speed_label' => $speedLabel,
                 'util_pct' => round($eb['max_util'], 1),
                 'edge_width' => $edgeWidth,
                 'label' => trim($speedLabel.$utilTxt),
-                'tooltip' => implode("\n", $eb['pairs']),
+                'tooltip' => implode("\n", $eb['pairs']).$inferredNote,
                 'status' => $eb['status'],
                 'errors' => $eb['errors'],
             ];
@@ -1137,7 +1163,7 @@ final class SiteLldpTopologyService
                 $skipSideCnt = max(1, $skipSideCountByEdgeIdx[$idx] ?? 1);
                 $exitSlot = $skipExitSlotByEdgeIdx[$idx] ?? $skipLane;
                 $entrySlot = $skipEntrySlotByEdgeIdx[$idx] ?? $skipLane;
-                $offsetX = $side * (55 + ($rowDelta * 18));
+                $offsetX = $side * (abs($s['cx'] - $t['cx']) < 40 ? (150 + ($rowDelta * 20)) : (55 + ($rowDelta * 18)));
                 $corridorX = $side > 0
                     ? min($svgW - 24, ($svgW - $rightGutterReserve + 22) + ($skipLane * 24))
                     : max(24, ($leftGutterReserve - 22) - ($skipLane * 24));
@@ -1631,6 +1657,331 @@ final class SiteLldpTopologyService
     }
 
     /**
+     * Validate that a normalized 12-hex MAC belongs to a real unicast endpoint interface
+     * (rejects broadcast, multicast, zero, VRRP, HSRP, and GLBP virtual gateway MACs).
+     */
+    public static function isValidUnicastEndpointMac(string $hex12): bool
+    {
+        $m = strtolower(trim($hex12));
+        if (preg_match('/^[0-9a-f]{12}$/', $m) !== 1) {
+            return false;
+        }
+        if ($m === '000000000000' || $m === 'ffffffffffff') {
+            return false;
+        }
+        // Multicast / broadcast bit (LSB of first octet)
+        if ((hexdec(substr($m, 0, 2)) & 1) === 1) {
+            return false;
+        }
+        // VRRP (00:00:5e:00:01:xx / 00:00:5e:00:02:xx), HSRP (00:00:0c:07:ac:xx / 00:00:0c:9f:f*:xx), GLBP (00:07:b4:xx:xx:xx)
+        if (
+            str_starts_with($m, '00005e0001')
+            || str_starts_with($m, '00005e0002')
+            || str_starts_with($m, '00000c07ac')
+            || str_starts_with($m, '00000c9ff')
+            || str_starts_with($m, '0007b4')
+        ) {
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * Detect virtual / logical / SVI / bridge / loopback switch port names that should never
+     * be chosen as a physical attachment port during FDB/ARP fallback inference.
+     */
+    public static function isVirtualSwitchPortName(string $ifName, string $ifDescr = ''): bool
+    {
+        $name = trim($ifName !== '' ? $ifName : $ifDescr);
+        if ($name === '') {
+            return true;
+        }
+
+        return preg_match('/^(vlan|vxlan|bridge|br[-_0-9]|lo\d*|loopback|svi|irb|bvi|null|cpu|inband|docker|veth|virbr|wg\d*|wireguard|tun\d*|tap\d*|gre\d*|ipip|eoip|utun|awdl|llw|gif|stf|vrrp|pppoe)/i', $name) === 1;
+    }
+
+    /**
+     * Pure, unit-testable FDB (MAC table) & ARP fallback attachment engine for devices without LLDP/CDP.
+     *
+     * Rules to guarantee physical accuracy and zero false-positive uplink links:
+     *  1. Targets ONLY monitored site devices with zero existing LLDP/CDP/LACP links.
+     *  2. Strictly EXCLUDES known inter-switch LLDP/CDP trunk ports (and their LAG siblings) so an endpoint
+     *     is never misattached to an upstream core/router trunk just because its MAC traversed that uplink.
+     *  3. Excludes virtual/SVI/bridge/loopback switch ports and VRRP/HSRP/multicast MACs.
+     *  4. Ranks candidate switch ports by: fewest learned MACs (`mac_count === 1` preferred), port UP,
+     *     direct `ports.ifPhysAddress` FDB match over ARP-only, edge/access switch role over core/router,
+     *     and non-LLDP-occupied ports over shared ports.
+     *  5. Priority-2 direct physical router/firewall ARP fallback (only on physical non-SVI ports with <= 4 ARP hosts).
+     *
+     * @param array<int, array<string, mixed>> $deviceMap Monitored site devices keyed by device_id
+     * @param array<int, array<string, mixed>> $existingLinks Already discovered LLDP/CDP/LACP raw links
+     * @param array<int, array<string, array{source:'FDB'|'ARP+FDB', remote_port:string}>> $unlinkedDeviceMacs
+     * @param array<int, array<string, mixed>> $fdbRows
+     * @param array<int, int> $portMacCounts Map of switch port_id => distinct learned MAC count
+     * @param array<int, array<string, mixed>> $directArpRows Direct physical ARP observations on site routers/firewalls
+     * @param array<int, int> $arpPortCounts Map of router/firewall port_id => ARP entry count
+     * @param array<int, array<string, mixed>> $lacpBundles
+     * @return array<int, array<string, mixed>> Synthesized inferred raw link rows
+     */
+    public static function inferFdbArpFallbackLinks(
+        array $deviceMap,
+        array $existingLinks,
+        array $unlinkedDeviceMacs,
+        array $fdbRows,
+        array $portMacCounts,
+        array $directArpRows = [],
+        array $arpPortCounts = [],
+        array $lacpBundles = [],
+    ): array {
+        if ($deviceMap === [] || ($unlinkedDeviceMacs === [] && $directArpRows === [])) {
+            return [];
+        }
+
+        // 1. Identify which monitored site devices are already linked via LLDP/CDP/LACP
+        $linkedIds = [];
+        $lldpInfraPortIds = [];
+        $lldpAnyPortIds = [];
+        $infraRoles = ['firewall', 'firewall_ha', 'router', 'core', 'distribution', 'access', 'industrial', 'stack'];
+
+        $roleByDev = [];
+        foreach ($deviceMap as $did => $d) {
+            $roleByDev[(int) $did] = self::classifyRole($d, 1);
+        }
+
+        foreach ($existingLinks as $l) {
+            $srcId = (int) ($l['local_device_id'] ?? 0);
+            $dstId = (int) ($l['remote_device_id'] ?? 0);
+            $lp = (int) ($l['local_port_id'] ?? 0);
+            $rp = (int) ($l['remote_port_id'] ?? 0);
+            if ($srcId > 0 && isset($deviceMap[$srcId])) {
+                $linkedIds[$srcId] = true;
+            }
+            if ($dstId > 0 && isset($deviceMap[$dstId])) {
+                $linkedIds[$dstId] = true;
+            }
+            if ($lp > 0) {
+                $lldpAnyPortIds[$lp] = true;
+            }
+            if ($rp > 0) {
+                $lldpAnyPortIds[$rp] = true;
+            }
+
+            $srcIsInfra = $srcId > 0 && isset($roleByDev[$srcId]) && in_array($roleByDev[$srcId], $infraRoles, true);
+            $dstIsInfra = false;
+            if ($dstId > 0 && isset($roleByDev[$dstId])) {
+                $dstIsInfra = in_array($roleByDev[$dstId], $infraRoles, true);
+            } elseif ($dstId > 0) {
+                $rType = strtolower(trim((string) ($l['remote_type'] ?? '')));
+                $dstIsInfra = in_array($rType, ['network', 'router', 'firewall', 'upstream'], true);
+            }
+            if ($srcIsInfra && $dstIsInfra) {
+                if ($lp > 0) {
+                    $lldpInfraPortIds[$lp] = true;
+                }
+                if ($rp > 0) {
+                    $lldpInfraPortIds[$rp] = true;
+                }
+            }
+        }
+
+        // Propagate infra trunk exclusion across all sibling members & parent LAGs of an infrastructure LACP bundle
+        foreach ($lacpBundles as $b) {
+            $lagPid = (int) ($b['lag_port_id'] ?? 0);
+            $isInfraBundle = $lagPid > 0 && isset($lldpInfraPortIds[$lagPid]);
+            if (! $isInfraBundle) {
+                foreach ((array) ($b['members'] ?? []) as $m) {
+                    if (isset($lldpInfraPortIds[(int) ($m['port_id'] ?? 0)])) {
+                        $isInfraBundle = true;
+                        break;
+                    }
+                }
+            }
+            if ($isInfraBundle) {
+                if ($lagPid > 0) {
+                    $lldpInfraPortIds[$lagPid] = true;
+                }
+                foreach ((array) ($b['members'] ?? []) as $m) {
+                    $mpid = (int) ($m['port_id'] ?? 0);
+                    if ($mpid > 0) {
+                        $lldpInfraPortIds[$mpid] = true;
+                    }
+                }
+            }
+        }
+
+        // 2. Index valid unicast MACs belonging ONLY to currently unlinked monitored site devices
+        $macOwners = [];
+        foreach ($unlinkedDeviceMacs as $uDevId => $macEntries) {
+            $uId = (int) $uDevId;
+            if (! isset($deviceMap[$uId]) || isset($linkedIds[$uId])) {
+                continue;
+            }
+            foreach ($macEntries as $rawMac => $meta) {
+                $m12 = EndpointFinderService::normalizeMac((string) $rawMac);
+                if ($m12 === null || ! self::isValidUnicastEndpointMac($m12)) {
+                    continue;
+                }
+                $macOwners[$m12][] = [
+                    'device_id' => $uId,
+                    'source' => (string) ($meta['source'] ?? 'FDB'),
+                    'remote_port' => (string) ($meta['remote_port'] ?? ''),
+                ];
+            }
+        }
+
+        // 3. Score FDB observations per unlinked device and select the single highest-confidence physical access port
+        $bestByUnlinked = [];
+        foreach ($fdbRows as $row) {
+            $m12 = EndpointFinderService::normalizeMac((string) ($row['mac_address'] ?? ''));
+            if ($m12 === null || empty($macOwners[$m12])) {
+                continue;
+            }
+            $swDevId = (int) ($row['device_id'] ?? 0);
+            $swPortId = (int) ($row['port_id'] ?? 0);
+            if ($swDevId <= 0 || $swPortId <= 0 || ! isset($deviceMap[$swDevId])) {
+                continue;
+            }
+            if (isset($lldpInfraPortIds[$swPortId])) {
+                continue; // Strict anti-trunk guard: NEVER attach endpoints to inter-switch uplinks!
+            }
+            $ifName = trim((string) ($row['ifName'] ?? ''));
+            $ifDescr = trim((string) ($row['ifDescr'] ?? ''));
+            if (self::isVirtualSwitchPortName($ifName, $ifDescr)) {
+                continue;
+            }
+
+            $mc = max(1, (int) ($portMacCounts[$swPortId] ?? 1));
+            $isUp = strtolower(trim((string) ($row['ifOperStatus'] ?? 'up'))) === 'up';
+            $swRole = $roleByDev[$swDevId] ?? 'access';
+            $roleBonus = match ($swRole) {
+                'access', 'industrial', 'stack' => 12,
+                'distribution' => 6,
+                default => 0,
+            };
+            $baseScore = ($mc === 1 ? 100 : ($mc <= 4 ? 75 : ($mc <= 16 ? 50 : ($mc <= 64 ? 25 : 10))))
+                + ($isUp ? 20 : -30)
+                + $roleBonus
+                - (isset($lldpAnyPortIds[$swPortId]) ? 20 : 0);
+
+            $updatedTs = ! empty($row['updated_at']) ? (int) (strtotime((string) $row['updated_at']) ?: 0) : 0;
+
+            foreach ($macOwners[$m12] as $owner) {
+                $uId = $owner['device_id'];
+                if ($uId === $swDevId) {
+                    continue; // No self-loop
+                }
+                $srcBonus = $owner['source'] === 'FDB' ? 15 : 10;
+                $score = $baseScore + $srcBonus;
+                if ($score < 20) {
+                    continue;
+                }
+
+                $cand = [
+                    'score' => $score,
+                    'mac_count' => $mc,
+                    'updated_ts' => $updatedTs,
+                    'port_id' => $swPortId,
+                    'row' => $row,
+                    'source' => $owner['source'],
+                    'remote_port' => $owner['remote_port'],
+                    'mac12' => $m12,
+                ];
+
+                $prev = $bestByUnlinked[$uId] ?? null;
+                if (
+                    $prev === null
+                    || $cand['score'] > $prev['score']
+                    || ($cand['score'] === $prev['score'] && $cand['mac_count'] < $prev['mac_count'])
+                    || ($cand['score'] === $prev['score'] && $cand['mac_count'] === $prev['mac_count'] && $cand['updated_ts'] > $prev['updated_ts'])
+                    || ($cand['score'] === $prev['score'] && $cand['mac_count'] === $prev['mac_count'] && $cand['updated_ts'] === $prev['updated_ts'] && $cand['port_id'] < $prev['port_id'])
+                ) {
+                    $bestByUnlinked[$uId] = $cand;
+                }
+            }
+        }
+
+        // 4. Priority-2 Direct Physical ARP Fallback (routers/firewalls without FDB tables, strictly non-SVI ports with <= 4 hosts)
+        foreach ($directArpRows as $row) {
+            $uId = (int) ($row['unlinked_device_id'] ?? 0);
+            if ($uId <= 0 || ! isset($deviceMap[$uId]) || isset($linkedIds[$uId]) || isset($bestByUnlinked[$uId])) {
+                continue;
+            }
+            $gwDevId = (int) ($row['device_id'] ?? 0);
+            $gwPortId = (int) ($row['port_id'] ?? 0);
+            if ($gwDevId <= 0 || $gwPortId <= 0 || $gwDevId === $uId || ! isset($deviceMap[$gwDevId])) {
+                continue;
+            }
+            if (isset($lldpInfraPortIds[$gwPortId])) {
+                continue;
+            }
+            $ifName = trim((string) ($row['ifName'] ?? ''));
+            $ifDescr = trim((string) ($row['ifDescr'] ?? ''));
+            if (self::isVirtualSwitchPortName($ifName, $ifDescr)) {
+                continue;
+            }
+            $arpCnt = max(1, (int) ($arpPortCounts[$gwPortId] ?? 1));
+            if ($arpCnt > 4) {
+                continue; // Shared multi-host L3 segment — do not guess direct physical port
+            }
+            $isUp = strtolower(trim((string) ($row['ifOperStatus'] ?? 'up'))) === 'up';
+            if (! $isUp) {
+                continue;
+            }
+            $m12 = EndpointFinderService::normalizeMac((string) ($row['mac_address'] ?? '')) ?? '';
+            if ($m12 !== '' && ! self::isValidUnicastEndpointMac($m12)) {
+                continue;
+            }
+
+            $bestByUnlinked[$uId] = [
+                'score' => 60 - ($arpCnt * 5),
+                'mac_count' => $arpCnt,
+                'updated_ts' => 0,
+                'port_id' => $gwPortId,
+                'row' => $row,
+                'source' => 'ARP',
+                'remote_port' => (string) ($row['remote_port'] ?? ''),
+                'mac12' => $m12,
+            ];
+        }
+
+        // 5. Emit synthesized raw links cleanly matching querySiteLinks() schema
+        ksort($bestByUnlinked);
+        $inferredLinks = [];
+        foreach ($bestByUnlinked as $uId => $win) {
+            $r = $win['row'];
+            $uDev = $deviceMap[$uId];
+            $inferredLinks[] = [
+                'local_device_id' => (int) $r['device_id'],
+                'local_port_id' => (int) $r['port_id'],
+                'remote_device_id' => $uId,
+                'remote_port_id' => null,
+                'remote_hostname' => (string) ($uDev['hostname'] ?? ('device-'.$uId)),
+                'remote_port' => (string) $win['remote_port'],
+                'remote_platform' => '',
+                'protocol' => (string) $win['source'],
+                'inferred' => true,
+                'inferred_mac' => $win['mac12'] !== '' ? EndpointFinderService::formatMac($win['mac12']) : '',
+                'local_ifName' => (string) ($r['ifName'] ?? ''),
+                'local_ifDescr' => (string) ($r['ifDescr'] ?? ''),
+                'remote_ifName' => (string) $win['remote_port'],
+                'remote_ifDescr' => '',
+                'ifOperStatus' => (string) ($r['ifOperStatus'] ?? 'up'),
+                'remote_ifOperStatus' => ((int) ($uDev['status'] ?? 1)) === 1 ? 'up' : 'down',
+                'ifSpeed' => (float) ($r['ifSpeed'] ?? 0),
+                'remote_status' => (int) ($uDev['status'] ?? 1),
+                'remote_type' => (string) ($uDev['type'] ?? ''),
+                'remote_os' => (string) ($uDev['os'] ?? ''),
+                'remote_hardware' => (string) ($uDev['hardware'] ?? ''),
+                'util_pct' => round((float) ($r['util_pct'] ?? 0), 1),
+                'err_discards' => (int) ($r['err_discards'] ?? 0),
+            ];
+        }
+
+        return $inferredLinks;
+    }
+
+    /**
      * @param array<int, array{id:int, device_id:?int, label:string}> $existingNodes
      * @param array<int, array{id:int, node1_id:int, node2_id:int, port_id:?int}> $existingEdges
      * @param array<int, int> $activeDiscoveredNodeIds Existing CustomMapNode IDs matched in current LLDP run.
@@ -2056,6 +2407,7 @@ final class SiteLldpTopologyService
         $graph = $this->buildForSite($siteDevices, null, [
             'lacp_mode' => (string) ($options['lacp_mode'] ?? 'physical'),
             'template' => (string) ($options['template'] ?? 'auto'),
+            'fdb_fallback' => array_key_exists('fdb_fallback', $options) ? (bool) $options['fdb_fallback'] : true,
         ]);
         if ($graph['nodes'] === [] || count($graph['edges']) < $minLinks) {
             return ['map_id' => null, 'action' => 'skipped', 'nodes' => count($graph['nodes']), 'edges' => count($graph['edges'])];
@@ -2739,6 +3091,304 @@ final class SiteLldpTopologyService
             unset($b);
 
             return array_values($bundles);
+        } catch (Throwable) {
+            return [];
+        }
+    }
+
+    /**
+     * Collect MAC addresses (from `ports.ifPhysAddress` + `ipv4_mac` ARP) for monitored site devices
+     * that have zero LLDP/CDP links, match them against site switch FDB (`ports_fdb`) and direct
+     * physical router ARP tables, and return high-confidence fallback attachment links.
+     *
+     * Runs zero extra queries when every monitored site device already has LLDP/CDP links.
+     *
+     * @param array<int, array<string, mixed>> $deviceMap Monitored site devices keyed by device_id
+     * @param array<int, array<string, mixed>> $existingLinks
+     * @param array<int, array<string, mixed>> $lacpBundles
+     * @return array<int, array<string, mixed>>
+     */
+    private function queryFdbArpFallbackLinks(array $deviceMap, array $existingLinks, array $lacpBundles = []): array
+    {
+        $siteDeviceIds = array_keys($deviceMap);
+        if (count($siteDeviceIds) < 2) {
+            return [];
+        }
+
+        $linkedIds = [];
+        foreach ($existingLinks as $l) {
+            $s = (int) ($l['local_device_id'] ?? 0);
+            $d = (int) ($l['remote_device_id'] ?? 0);
+            if ($s > 0 && isset($deviceMap[$s])) {
+                $linkedIds[$s] = true;
+            }
+            if ($d > 0 && isset($deviceMap[$d])) {
+                $linkedIds[$d] = true;
+            }
+        }
+        $unlinkedIds = array_values(array_diff($siteDeviceIds, array_keys($linkedIds)));
+        if ($unlinkedIds === []) {
+            return [];
+        }
+
+        try {
+            if (! Schema::hasTable('ports')) {
+                return [];
+            }
+
+            $unlinkedDeviceMacs = [];
+            $unlinkedIps = []; // ip => [device_id => true]
+            $unlinkedPortNameByMac = []; // "devId:mac12" => ifName
+
+            // 1. Harvest physical NIC MACs directly from `ports.ifPhysAddress` on the unlinked devices
+            $ownPorts = DB::table('ports')
+                ->whereIn('device_id', $unlinkedIds)
+                ->where('deleted', 0)
+                ->whereNotNull('ifPhysAddress')
+                ->where('ifPhysAddress', '!=', '')
+                ->limit(800)
+                ->get(['device_id', 'port_id', 'ifName', 'ifDescr', 'ifType', 'ifPhysAddress']);
+
+            $skipTypes = ['softwareloopback', 'tunnel', 'l2vlan', 'l3ipvlan', 'propvirtual', 'other'];
+            $unlinkedPortIds = [];
+            foreach ($ownPorts as $op) {
+                $uId = (int) $op->device_id;
+                $unlinkedPortIds[(int) $op->port_id] = $uId;
+                $ifType = strtolower(trim((string) ($op->ifType ?? '')));
+                $ifName = trim((string) ($op->ifName ?? ''));
+                $ifDescr = trim((string) ($op->ifDescr ?? ''));
+                if (in_array($ifType, $skipTypes, true) || self::isVirtualSwitchPortName($ifName, $ifDescr)) {
+                    continue;
+                }
+                $m12 = EndpointFinderService::normalizeMac((string) ($op->ifPhysAddress ?? ''));
+                if ($m12 !== null && self::isValidUnicastEndpointMac($m12)) {
+                    $unlinkedDeviceMacs[$uId][$m12] = [
+                        'source' => 'FDB',
+                        'remote_port' => $ifName !== '' ? $ifName : $ifDescr,
+                    ];
+                    $unlinkedPortNameByMac[$uId.':'.$m12] = $ifName !== '' ? $ifName : $ifDescr;
+                }
+            }
+
+            // 2. Collect management & interface IPv4s for ARP lookup (covers ping-only / non-SNMP / MAC-less devices)
+            $hasOverwriteIp = Schema::hasColumn('devices', 'overwrite_ip');
+            $devIpCols = $hasOverwriteIp ? ['device_id', 'hostname', 'ip', 'overwrite_ip'] : ['device_id', 'hostname', 'ip'];
+            foreach (DB::table('devices')->whereIn('device_id', $unlinkedIds)->get($devIpCols) as $dr) {
+                $uId = (int) $dr->device_id;
+                $rawIp = $dr->ip ?? null;
+                $decodedIp = '';
+                if (is_string($rawIp) && $rawIp !== '') {
+                    if (strlen($rawIp) === 4 || strlen($rawIp) === 16) {
+                        $decodedIp = (string) (@inet_ntop($rawIp) ?: '');
+                    } elseif (filter_var($rawIp, FILTER_VALIDATE_IP) !== false) {
+                        $decodedIp = $rawIp;
+                    }
+                }
+                $candIps = array_filter([
+                    $decodedIp,
+                    $hasOverwriteIp ? trim((string) ($dr->overwrite_ip ?? '')) : '',
+                    filter_var(trim((string) ($dr->hostname ?? '')), FILTER_VALIDATE_IP) !== false ? trim((string) $dr->hostname) : '',
+                ], static fn (string $ip): bool => filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false
+                    && ! str_starts_with($ip, '127.')
+                    && ! str_starts_with($ip, '169.254.'));
+                foreach ($candIps as $ip) {
+                    $unlinkedIps[$ip][$uId] = true;
+                }
+            }
+
+            if ($unlinkedPortIds !== [] && Schema::hasTable('ipv4_addresses')) {
+                $addrRows = DB::table('ipv4_addresses')
+                    ->whereIn('port_id', array_slice(array_keys($unlinkedPortIds), 0, 500))
+                    ->limit(500)
+                    ->get(['port_id', 'ipv4_address']);
+                foreach ($addrRows as $ar) {
+                    $ip = trim((string) ($ar->ipv4_address ?? ''));
+                    $uId = $unlinkedPortIds[(int) $ar->port_id] ?? 0;
+                    if (
+                        $uId > 0
+                        && filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false
+                        && ! str_starts_with($ip, '127.')
+                        && ! str_starts_with($ip, '169.254.')
+                    ) {
+                        $unlinkedIps[$ip][$uId] = true;
+                    }
+                }
+            }
+
+            // 3. Resolve IPs -> MACs via `ipv4_mac` (strictly site-scoped first to isolate overlapping RFC1918 subnets)
+            $directArpRows = [];
+            $arpPortCounts = [];
+            if ($unlinkedIps !== [] && Schema::hasTable('ipv4_mac')) {
+                $ipList = array_slice(array_keys($unlinkedIps), 0, 200);
+                $siteArp = DB::table('ipv4_mac as am')
+                    ->join('ports as p', 'p.port_id', '=', 'am.port_id')
+                    ->whereIn('am.device_id', $siteDeviceIds)
+                    ->whereIn('am.ipv4_address', $ipList)
+                    ->where('p.deleted', 0)
+                    ->limit(400)
+                    ->get([
+                        'am.device_id',
+                        'am.port_id',
+                        'am.ipv4_address',
+                        'am.mac_address',
+                        'p.ifName',
+                        'p.ifDescr',
+                        'p.ifOperStatus',
+                        'p.ifSpeed',
+                        DB::raw('CASE WHEN p.ifSpeed > 0 THEN GREATEST(COALESCE(p.ifInOctets_rate,0), COALESCE(p.ifOutOctets_rate,0)) * 8 / p.ifSpeed * 100 ELSE 0 END as util_pct'),
+                    ]);
+
+                $resolvedIpSet = [];
+                $directArpPortIds = [];
+                foreach ($siteArp as $ar) {
+                    $ip = trim((string) ($ar->ipv4_address ?? ''));
+                    $m12 = EndpointFinderService::normalizeMac((string) ($ar->mac_address ?? ''));
+                    if ($ip === '' || empty($unlinkedIps[$ip]) || $m12 === null || ! self::isValidUnicastEndpointMac($m12)) {
+                        continue;
+                    }
+                    $resolvedIpSet[$ip] = true;
+                    foreach (array_keys($unlinkedIps[$ip]) as $uId) {
+                        if (! isset($unlinkedDeviceMacs[$uId][$m12])) {
+                            $unlinkedDeviceMacs[$uId][$m12] = [
+                                'source' => 'ARP+FDB',
+                                'remote_port' => $unlinkedPortNameByMac[$uId.':'.$m12] ?? '',
+                            ];
+                        }
+                        if ((int) $ar->device_id !== $uId) {
+                            $directArpPortIds[(int) $ar->port_id] = true;
+                            $directArpRows[] = [
+                                'device_id' => (int) $ar->device_id,
+                                'port_id' => (int) $ar->port_id,
+                                'mac_address' => $m12,
+                                'unlinked_device_id' => $uId,
+                                'ifName' => (string) ($ar->ifName ?? ''),
+                                'ifDescr' => (string) ($ar->ifDescr ?? ''),
+                                'ifOperStatus' => (string) ($ar->ifOperStatus ?? 'up'),
+                                'ifSpeed' => (float) ($ar->ifSpeed ?? 0),
+                                'util_pct' => (float) ($ar->util_pct ?? 0),
+                                'remote_port' => $unlinkedPortNameByMac[$uId.':'.$m12] ?? '',
+                            ];
+                        }
+                    }
+                }
+
+                // Count ARP entries per matched physical site port so direct ARP fallback never guesses on shared SVIs
+                if ($directArpPortIds !== []) {
+                    $counts = DB::table('ipv4_mac')
+                        ->whereIn('port_id', array_keys($directArpPortIds))
+                        ->groupBy('port_id')
+                        ->selectRaw('port_id, COUNT(DISTINCT mac_address) as cnt')
+                        ->get();
+                    foreach ($counts as $c) {
+                        $arpPortCounts[(int) $c->port_id] = (int) $c->cnt;
+                    }
+                }
+
+                // If an L3 gateway sits in an upstream location, resolve remaining IPs -> MACs from global ARP
+                // (safe because Step 4 strictly binds ONLY to switches inside THIS site's `ports_fdb`!)
+                $unresolvedIps = array_values(array_diff($ipList, array_keys($resolvedIpSet)));
+                if ($unresolvedIps !== []) {
+                    $globalArp = DB::table('ipv4_mac')
+                        ->whereIn('ipv4_address', $unresolvedIps)
+                        ->limit(200)
+                        ->get(['ipv4_address', 'mac_address']);
+                    foreach ($globalArp as $ar) {
+                        $ip = trim((string) ($ar->ipv4_address ?? ''));
+                        $m12 = EndpointFinderService::normalizeMac((string) ($ar->mac_address ?? ''));
+                        if ($ip === '' || empty($unlinkedIps[$ip]) || $m12 === null || ! self::isValidUnicastEndpointMac($m12)) {
+                            continue;
+                        }
+                        foreach (array_keys($unlinkedIps[$ip]) as $uId) {
+                            if (! isset($unlinkedDeviceMacs[$uId][$m12])) {
+                                $unlinkedDeviceMacs[$uId][$m12] = [
+                                    'source' => 'ARP+FDB',
+                                    'remote_port' => $unlinkedPortNameByMac[$uId.':'.$m12] ?? '',
+                                ];
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 4. Match candidate MACs against site switches' `ports_fdb` using index-friendly variant lookup
+            $fdbRows = [];
+            $portMacCounts = [];
+            $allMac12 = [];
+            foreach ($unlinkedDeviceMacs as $mEntries) {
+                foreach (array_keys($mEntries) as $m12) {
+                    $allMac12[$m12] = true;
+                }
+            }
+
+            if ($allMac12 !== [] && Schema::hasTable('ports_fdb')) {
+                $variants = [];
+                foreach (array_slice(array_keys($allMac12), 0, 150) as $m12) {
+                    foreach (EndpointFinderService::macVariants($m12) as $v) {
+                        $variants[$v] = true;
+                    }
+                }
+                $hasFdbUpdated = Schema::hasColumn('ports_fdb', 'updated_at');
+                $fdbCols = [
+                    'f.device_id',
+                    'f.port_id',
+                    'f.mac_address',
+                    'p.ifName',
+                    'p.ifDescr',
+                    'p.ifOperStatus',
+                    'p.ifSpeed',
+                    DB::raw('CASE WHEN p.ifSpeed > 0 THEN GREATEST(COALESCE(p.ifInOctets_rate,0), COALESCE(p.ifOutOctets_rate,0)) * 8 / p.ifSpeed * 100 ELSE 0 END as util_pct'),
+                ];
+                if ($hasFdbUpdated) {
+                    $fdbCols[] = 'f.updated_at';
+                }
+
+                $rows = DB::table('ports_fdb as f')
+                    ->join('ports as p', 'p.port_id', '=', 'f.port_id')
+                    ->whereIn('f.device_id', $siteDeviceIds)
+                    ->whereIn('f.mac_address', array_keys($variants))
+                    ->where('p.deleted', 0)
+                    ->limit(400)
+                    ->get($fdbCols);
+
+                $matchedPortIds = [];
+                foreach ($rows as $r) {
+                    $pid = (int) $r->port_id;
+                    $matchedPortIds[$pid] = true;
+                    $fdbRows[] = [
+                        'device_id' => (int) $r->device_id,
+                        'port_id' => $pid,
+                        'mac_address' => (string) ($r->mac_address ?? ''),
+                        'ifName' => (string) ($r->ifName ?? ''),
+                        'ifDescr' => (string) ($r->ifDescr ?? ''),
+                        'ifOperStatus' => (string) ($r->ifOperStatus ?? 'up'),
+                        'ifSpeed' => (float) ($r->ifSpeed ?? 0),
+                        'util_pct' => (float) ($r->util_pct ?? 0),
+                        'updated_at' => $hasFdbUpdated ? ($r->updated_at ?? null) : null,
+                    ];
+                }
+
+                if ($matchedPortIds !== []) {
+                    $cntRows = DB::table('ports_fdb')
+                        ->whereIn('port_id', array_keys($matchedPortIds))
+                        ->groupBy('port_id')
+                        ->selectRaw('port_id, COUNT(DISTINCT mac_address) as cnt')
+                        ->get();
+                    foreach ($cntRows as $cr) {
+                        $portMacCounts[(int) $cr->port_id] = (int) $cr->cnt;
+                    }
+                }
+            }
+
+            return self::inferFdbArpFallbackLinks(
+                $deviceMap,
+                $existingLinks,
+                $unlinkedDeviceMacs,
+                $fdbRows,
+                $portMacCounts,
+                $directArpRows,
+                $arpPortCounts,
+                $lacpBundles,
+            );
         } catch (Throwable) {
             return [];
         }

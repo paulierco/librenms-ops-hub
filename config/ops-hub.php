@@ -45,6 +45,7 @@ return [
     'custom_map_theme' => (string) env('OPS_HUB_MAP_THEME', 'light'),
     'custom_map_lacp_mode' => (string) env('OPS_HUB_MAP_LACP_MODE', 'physical'),
     'custom_map_template' => (string) env('OPS_HUB_MAP_TEMPLATE', 'auto'),
+    'custom_map_fdb_fallback' => (bool) env('OPS_HUB_MAP_FDB_FALLBACK', true),
 
     // Optional external endpoints monitored on the Integration Health Dashboard
     'mcp_gateway_url' => (string) env('OPS_HUB_MCP_GATEWAY_URL', ''),

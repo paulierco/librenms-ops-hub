@@ -342,8 +342,11 @@
             $lgH = (int) ($lldpGraph['height'] ?? 260);
         @endphp
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+            @php $inferredCnt = count(array_filter($lgEdges, static fn (array $e): bool => ! empty($e['inferred']))); @endphp
             <div class="oh-muted" style="font-size:12px">
-                Site-scoped LLDP/CDP topology: <strong>{{ count($lgNodes) }}</strong> nodes · <strong>{{ count($lgEdges) }}</strong> aggregated links (click any switch for actions)
+                Site-scoped LLDP/CDP topology: <strong>{{ count($lgNodes) }}</strong> nodes · <strong>{{ count($lgEdges) }}</strong> links
+                @if($inferredCnt > 0) · <span class="oh-badge oh-b-info" style="font-size:10px;padding:1px 6px">{{ $inferredCnt }} via MAC/ARP</span>@endif
+                (click any device for actions)
             </div>
             <div style="display:flex;gap:6px;align-items:center">
                 <button type="button" class="btn btn-xs btn-default" onclick="ohZoomLldp(0.15)"><i class="fa fa-search-plus"></i></button>
@@ -389,10 +392,11 @@
                         @php
                             $uPct = (float) ($e['util_pct'] ?? 0);
                             $isDownEdge = ($e['status'] ?? 'up') === 'down';
+                            $isInferred = ! empty($e['inferred']);
                             $eCol = $isDownEdge
                                 ? '#dc2626'
                                 : ($uPct >= 100 ? '#9333ea' : ($uPct >= 90 ? '#e11d48' : ($uPct >= 75 || $e['status'] === 'degraded' ? '#f97316' : ($uPct >= 50 ? '#eab308' : '#16a34a'))));
-                            $dash = $isDownEdge ? 'stroke-dasharray="6,4"' : '';
+                            $dash = $isDownEdge ? 'stroke-dasharray="6,4"' : ($isInferred ? 'stroke-dasharray="4,3"' : '');
                             $lx = (int) ($e['label_x'] ?? $e['mx']);
                             $ly = (int) ($e['label_y'] ?? $e['my']);
                             $spdLine = trim((string) ($e['label'] ?? ''));
@@ -480,7 +484,13 @@
                                     @if(!empty($adj['remote_port'])) : <code>{{ $adj['remote_port'] }}</code> @endif
                                     @if(!empty($adj['external'])) <span class="oh-badge oh-b-muted" style="font-size:10px">Upstream</span> @endif
                                 </td>
-                                <td class="oh-muted">{{ $adj['protocol'] }}</td>
+                                <td class="oh-muted">
+                                    @if(in_array(strtoupper((string) ($adj['protocol'] ?? '')), ['FDB', 'ARP+FDB', 'ARP'], true))
+                                        <span class="oh-badge oh-b-info" style="font-size:10px" title="Inferred from switch MAC/ARP table (no LLDP/CDP)">{{ $adj['protocol'] }}</span>
+                                    @else
+                                        {{ $adj['protocol'] }}
+                                    @endif
+                                </td>
                                 <td>{{ $adj['speed_label'] ?: '—' }}@if($adj['util_pct'] > 0) · {{ $adj['util_pct'] }}%@endif</td>
                                 <td>
                                     <span class="oh-badge {{ $adj['status'] === 'down' ? 'oh-b-crit' : ($adj['status'] === 'degraded' ? 'oh-b-warn' : 'oh-b-ok') }}">{{ ucfirst($adj['status']) }}</span>

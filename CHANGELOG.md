@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.20.0 (2026-12-10)
+
+- **Automatic Switch MAC Table (FDB) & ARP Fallback Linking for Non-LLDP Devices (`SiteLldpTopologyService`, `SyncCustomMapsCommand`, `SiteController`, `SettingsStore`, `sites/show.blade.php`):**
+  - **Zero-LLDP Device Attachment (`queryFdbArpFallbackLinks`, `inferFdbArpFallbackLinks`):** Monitored devices without LLDP/CDP (e.g. macOS/Linux servers, printers, UPSes, industrial PLCs, firewalls, or APs with LLDP disabled) are now automatically matched to their real physical switch/router port instead of sitting isolated in `STANDALONE / UNLINKED`:
+    1. Harvests valid unicast NIC MACs from `ports.ifPhysAddress` (filtering out loopbacks, bridges, VRRP/HSRP/GLBP, and multicast MACs).
+    2. Resolves management and interface IPs via `ipv4_mac` ARP (strictly site-scoped first to isolate overlapping RFC1918 subnets across plants).
+    3. Ranks matching switch ports in `ports_fdb` (index-friendly MAC variant lookup) — **strictly excluding known LLDP/CDP inter-switch trunk ports, LAG uplink siblings, and virtual/SVI/bridge interfaces**, preferring `mac_count = 1` edge access ports (`FDB` / `ARP+FDB`).
+    4. Priority-2 direct physical router/firewall `ARP` fallback (strictly non-SVI physical ports with `<= 4` ARP entries) for routers/firewalls without FDB tables.
+  - **Clear Visual Distinction:** Inferred links bind natively to the switch's real `port_id` in LibreNMS Custom Maps (preserving live bandwidth % and link-down red alerts), display `1G · FDB` / `1G · ARP` labels, render with subtle dashed lines (`stroke-dasharray="4,3"`) on Site 360° inline SVGs, and show `FDB` / `ARP+FDB` / `ARP` badges in the `Discovered Links & Ports` table.
+  - **Configurable Toggle:** Enabled by default (`custom_map_fdb_fallback = true` in **Ops Hub → Settings → Advanced settings**, env `OPS_HUB_MAP_FDB_FALLBACK`), with `--no-fdb-fallback` CLI opt-out on `ops-hub:sync-custom-maps`.
+
 ## v0.19.3 (2026-12-10)
 
 - **Fix Site 360° "Firmware & Security" Tab `Server Error` on LibreNMS 2026+ (`SiteAggregatorService`, `ConfigComplianceService`, `sites/show.blade.php`):**

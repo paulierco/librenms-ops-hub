@@ -177,6 +177,9 @@
                                 </select>
                             </div>
                         </div>
+                        <div class="checkbox" style="margin-top:0;margin-bottom:10px">
+                            <label><input type="checkbox" name="custom_map_fdb_fallback" value="1" {{ !empty($settings['custom_map_fdb_fallback']) ? 'checked' : '' }}> Link non-LLDP devices via Switch MAC (FDB) &amp; ARP tables</label>
+                        </div>
                         <div class="row">
                             <div class="col-sm-6 form-group">
                                 <label>Site Snapshot TTL (s)</label>
