@@ -1,5 +1,25 @@
 # Changelog
 
+## v0.22.0 (2026-12-12)
+
+- **Confidence-Scored FDB/ARP Topology Inference — No Arbitrary `port_id` Tie-Breakers, Explicit Freshness & 3-State Port Status (`SiteLldpTopologyService`, `sites/show.blade.php`):**
+  - **Ambiguity Detection Instead of Arbitrary Tie-Breaking (`analyzeFdbArpFallback`):** Removed the legacy `$cand['port_id'] < $prev['port_id']` tie-breaker. Competing switch ports with equal or near-tied scores (`Δ < 5`, matching MAC count and freshness tier within the same polling cycle) are no longer turned into guessed physical cables; instead they are withheld from drawn edges and returned in `ambiguous_attachments` (with `best`, `second_best`, `score_delta`, `freshness`, `confidence`, and `selection_reason`) and displayed in a dedicated warning table under Site 360° → Discovered LLDP/CDP.
+  - **Age-Based Freshness Weighting & Historical Preservation (`classifyObservationFreshness`):** FDB/ARP observation age now actively drives confidence (`current` `<= 1.25×` poll interval `+15`, `reduced` `<= 3×` poll `0`, `stale` `<= 60m` `-25`, `expired` `> 60m` excluded from active topology and preserved in `historical_fdb_observations` for incident troubleshooting; schemas lacking `updated_at` remain `unknown` with `0` adjustment).
+  - **Explicit 3-State Port Status (`classifyPortOperState`):** Stopped defaulting missing/null `ifOperStatus` to `'up'`. Port state is explicitly scored as `'up'` (`+20`), `'down'` (`-30`), or `'unknown'` (`0`), and direct physical ARP fallback now requires confirmed `'up'` status.
+  - **Zero Pill-vs-Node Overlap on Multi-Tier Skip Links:** Skip-edge midpoint pills now slide cleanly along their quadratic Bezier curve to avoid overlapping intermediate switch cards.
+- **Enterprise Scalability for Async Site 360° Domain Loading (`SiteAggregatorService`, `SiteController`, `sites/show.blade.php`):**
+  - **RBAC-Scoped Shared Section Cache & Stampede Protection (`buildSectionCacheKeys`, `resolveCachedSection`):** Site 360° async sections (`wan`, `traffic`, `compliance`, `changes`, `incidents`, `security`, `contacts`) now share short-TTL snapshots (`45s`–`90s` fresh, `300s` stale-while-revalidate) keyed by `(location_id, section, sha1(sorted_authorized_device_ids))` — preserving strict per-device RBAC isolation while preventing 25+ concurrent engineers from stampeding MySQL / Oxidized / Nautobot / Graylog. Single-flight `Cache::lock` deduplication immediately serves stale snapshots to contending workers without stalling PHP-FPM, with `X-OpsHub-Cache` / `X-OpsHub-Freshness` headers and `?refresh=1` force-refresh support.
+  - **Bounded Browser Concurrency & Freshness Indicator:** Site 360° caps concurrent async tab fetches to `max 2`, deduplicates overlapping in-flight requests per section, and displays a compact cache freshness bar (`Live` / `Shared cache` / `Stale snapshot`) with an on-demand `Refresh` button.
+- **Automated Release Consistency Verification & Docs Sync (`scripts/verify-release.php`, `.github/workflows/release-check.yml`, `README.md`, `docs/INSTALL.md`):**
+  - Synced `README.md` and `docs/INSTALL.md` install versions (`0.22.0`) and current configuration defaults (`600`/`360` TTLs, Custom Map theme/LACP/template/FDB fallback options).
+  - Added automated `verify-release.php` + `release-check.yml` workflow verifying `OpsHubServiceProvider::VERSION`, `composer.json` metadata, `CHANGELOG.md`, `README.md`, `docs/INSTALL.md`, git tags, and Laravel cache-clear instructions on every push, PR, and release tag.
+
+## v0.21.0 (2026-12-12)
+
+- **Integration Dependency Impact Visualization & 4-Monitor NOC Wallboard Mode (`IntegrationHealthService`, `HubController`, `HealthController`, `hub/wallboard.blade.php`, `health/index.blade.php`):**
+  - Added integration dependency impact graph visualization on the Integration Health Center.
+  - Added full-screen 4-monitor NOC Wallboard mode with reload-free polling.
+
 ## v0.20.0 (2026-12-10)
 
 - **Automatic Switch MAC Table (FDB) & ARP Fallback Linking for Non-LLDP Devices (`SiteLldpTopologyService`, `SyncCustomMapsCommand`, `SiteController`, `SettingsStore`, `sites/show.blade.php`):**

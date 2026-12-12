@@ -486,14 +486,25 @@
                                 </td>
                                 <td class="oh-muted">
                                     @if(in_array(strtoupper((string) ($adj['protocol'] ?? '')), ['FDB', 'ARP+FDB', 'ARP'], true))
-                                        <span class="oh-badge oh-b-info" style="font-size:10px" title="Inferred from switch MAC/ARP table (no LLDP/CDP)">{{ $adj['protocol'] }}</span>
+                                        @php
+                                            $infConf = (string) ($adj['inferred_confidence'] ?? '');
+                                            $infFresh = (string) ($adj['inferred_freshness'] ?? '');
+                                            $infReason = (string) ($adj['inferred_reason'] ?? 'Inferred from switch MAC/ARP table (no LLDP/CDP)');
+                                        @endphp
+                                        <span class="oh-badge oh-b-info" style="font-size:10px" title="{{ $infReason }}">{{ $adj['protocol'] }}</span>
+                                        @if($infConf !== '' && $infConf !== 'high')
+                                            <span class="oh-badge {{ $infConf === 'low' ? 'oh-b-warn' : 'oh-b-muted' }}" style="font-size:9.5px" title="{{ $infReason }}">{{ $infConf }}</span>
+                                        @endif
+                                        @if($infFresh === 'stale')
+                                            <span class="oh-badge oh-b-warn" style="font-size:9.5px" title="FDB observation is stale">stale</span>
+                                        @endif
                                     @else
                                         {{ $adj['protocol'] }}
                                     @endif
                                 </td>
                                 <td>{{ $adj['speed_label'] ?: '—' }}@if($adj['util_pct'] > 0) · {{ $adj['util_pct'] }}%@endif</td>
                                 <td>
-                                    <span class="oh-badge {{ $adj['status'] === 'down' ? 'oh-b-crit' : ($adj['status'] === 'degraded' ? 'oh-b-warn' : 'oh-b-ok') }}">{{ ucfirst($adj['status']) }}</span>
+                                    <span class="oh-badge {{ $adj['status'] === 'down' ? 'oh-b-crit' : ($adj['status'] === 'degraded' ? 'oh-b-warn' : ($adj['status'] === 'unknown' ? 'oh-b-muted' : 'oh-b-ok')) }}">{{ ucfirst($adj['status']) }}</span>
                                     @if($adj['errors'] > 0)<span class="text-danger" style="font-size:11px"> {{ (int) $adj['errors'] }} err</span>@endif
                                 </td>
                             </tr>
@@ -501,6 +512,60 @@
                     </tbody>
                 </table>
             </div>
+        @endif
+
+        @php
+            $ambigFdb = $lldpGraph['ambiguous_attachments'] ?? [];
+            $histFdb = $lldpGraph['historical_fdb_observations'] ?? [];
+        @endphp
+        @if(!empty($ambigFdb))
+            <div class="oh-sub" style="margin-top:12px;border-left:3px solid #f59e0b;padding:10px 12px">
+                <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:6px">
+                    <strong style="font-size:12.5px"><i class="fa fa-exclamation-triangle text-warning"></i> Ambiguous FDB/ARP Attachments ({{ count($ambigFdb) }})</strong>
+                    <span class="oh-muted" style="font-size:11.5px">Competing ports tied — physical links withheld rather than guessed</span>
+                </div>
+                <div class="table-responsive">
+                    <table class="table table-condensed" style="margin:0;font-size:12px">
+                        <thead><tr class="oh-muted"><th>Unlinked Device</th><th>Candidate #1 (Best)</th><th>Candidate #2</th><th>Delta</th><th>Freshness</th></tr></thead>
+                        <tbody>
+                            @foreach($ambigFdb as $amb)
+                                @php $b1 = $amb['best'] ?? []; $b2 = $amb['second_best'] ?? []; @endphp
+                                <tr>
+                                    <td><a href="javascript:void(0)" onclick="window.openOpsHubDeviceActions({{ (int) ($amb['device_id'] ?? 0) }})"><strong>{{ $amb['hostname'] ?? '' }}</strong></a></td>
+                                    <td><strong>{{ $b1['hostname'] ?? '' }}</strong> : <code>{{ $b1['port'] ?? '' }}</code> <span class="oh-muted">(score {{ (int) ($b1['score'] ?? 0) }}, {{ (int) ($b1['mac_count'] ?? 0) }} MAC, {{ $b1['port_state'] ?? 'unknown' }})</span></td>
+                                    <td><strong>{{ $b2['hostname'] ?? '' }}</strong> : <code>{{ $b2['port'] ?? '' }}</code> <span class="oh-muted">(score {{ (int) ($b2['score'] ?? 0) }}, {{ (int) ($b2['mac_count'] ?? 0) }} MAC, {{ $b2['port_state'] ?? 'unknown' }})</span></td>
+                                    <td><span class="oh-badge oh-b-warn">&Delta;{{ (int) ($amb['score_delta'] ?? 0) }}</span></td>
+                                    <td class="oh-muted">{{ $amb['freshness'] ?? 'unknown' }}</td>
+                                </tr>
+                            @endforeach
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        @endif
+
+        @if(!empty($histFdb))
+            <details class="oh-sub" style="margin-top:10px;padding:8px 12px">
+                <summary style="cursor:pointer;font-size:12px;font-weight:600" class="oh-muted">
+                    <i class="fa fa-history"></i> Historical FDB Sightings Excluded From Current Topology ({{ count($histFdb) }}) — kept for incident troubleshooting
+                </summary>
+                <div class="table-responsive" style="margin-top:8px">
+                    <table class="table table-condensed" style="margin:0;font-size:11.5px">
+                        <thead><tr class="oh-muted"><th>Device</th><th>Last Seen Switch : Port</th><th>MAC</th><th>Port State</th><th>Observed</th></tr></thead>
+                        <tbody>
+                            @foreach(array_slice($histFdb, 0, 25) as $hf)
+                                <tr>
+                                    <td><a href="javascript:void(0)" onclick="window.openOpsHubDeviceActions({{ (int) ($hf['device_id'] ?? 0) }})"><strong>{{ $hf['hostname'] ?? '' }}</strong></a></td>
+                                    <td><strong>{{ $hf['switch_hostname'] ?? '' }}</strong> : <code>{{ $hf['port'] ?? '' }}</code></td>
+                                    <td><code>{{ $hf['mac'] ?? '' }}</code></td>
+                                    <td><span class="oh-badge {{ ($hf['port_state'] ?? '') === 'up' ? 'oh-b-ok' : (($hf['port_state'] ?? '') === 'down' ? 'oh-b-crit' : 'oh-b-muted') }}">{{ $hf['port_state'] ?? 'unknown' }}</span></td>
+                                    <td class="oh-muted">{{ $hf['updated_at'] ?? '—' }} ({{ (int) round(((int) ($hf['age_seconds'] ?? 0)) / 60) }}m ago)</td>
+                                </tr>
+                            @endforeach
+                        </tbody>
+                    </table>
+                </div>
+            </details>
         @endif
     </div>
 
@@ -763,7 +828,13 @@
         @endforelse
     </div>
 
-    <div id="ohTabAsync" style="display:none"><div id="ohAsyncBody"></div></div>
+    <div id="ohTabAsync" style="display:none">
+        <div id="ohAsyncMetaBar" style="display:none;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;padding:6px 10px;border-radius:7px;background:var(--oh-sub-bg,rgba(148,163,184,0.08));font-size:12px">
+            <span id="ohAsyncFreshness" class="oh-muted"></span>
+            <button type="button" class="btn btn-xs btn-default" data-oh-async-refresh="1"><i class="fa fa-refresh"></i> Refresh</button>
+        </div>
+        <div id="ohAsyncBody"></div>
+    </div>
 </div>
 
 <script>
@@ -994,7 +1065,14 @@
     const aiPane = document.getElementById('ohTabAi');
     const asyncPane = document.getElementById('ohTabAsync');
     const asyncBody = document.getElementById('ohAsyncBody');
+    const asyncMetaBar = document.getElementById('ohAsyncMetaBar');
+    const asyncFreshness = document.getElementById('ohAsyncFreshness');
     const cache = {};
+    const inFlight = {};
+    const sectionQueue = [];
+    const MAX_CONCURRENT_SECTIONS = 2;
+    let activeFetches = 0;
+    let activeAsyncSec = null;
     function esc(s) { const d = document.createElement('div'); d.textContent = s == null ? '' : String(s); return d.innerHTML; }
     function fmtBps(bps) {
         const v = Number(bps) || 0;
@@ -1211,6 +1289,77 @@
         return '<div class="oh-muted">No renderer available.</div>';
     }
 
+    function renderMetaBar(sec, meta) {
+        if (!asyncMetaBar || !asyncFreshness) return;
+        if (!meta) { asyncMetaBar.style.display = 'none'; return; }
+        asyncMetaBar.style.display = 'flex';
+        const age = Number(meta.age_seconds || 0);
+        const ageTxt = age < 5 ? 'just now' : (age < 60 ? (age + 's ago') : (Math.round(age / 60) + 'm ago'));
+        const badge = meta.stale
+            ? '<span class="oh-badge oh-b-warn">Stale snapshot</span>'
+            : (meta.cached ? '<span class="oh-badge oh-b-ok">Shared cache</span>' : '<span class="oh-badge oh-b-info">Live</span>');
+        const note = meta.coalesced ? ' · coalesced under concurrent load' : '';
+        asyncFreshness.innerHTML = badge + ' <span style="margin-left:6px">Updated ' + esc(ageTxt) + note + '</span>';
+    }
+
+    function pumpSectionQueue() {
+        while (activeFetches < MAX_CONCURRENT_SECTIONS && sectionQueue.length > 0) {
+            const job = sectionQueue.shift();
+            activeFetches++;
+            const url = '{{ url('/plugin/ops-hub/sites/'.$site['location_id'].'/section') }}/' + encodeURIComponent(job.sec) + (job.force ? '?refresh=1' : '');
+            fetch(url, { headers: { 'Accept': 'application/json' } })
+                .then(r => r.json().then(data => ({ ok: r.ok, data })))
+                .then(({ ok, data }) => {
+                    const html = renderSection(job.sec, data);
+                    const meta = (data && data._meta) ? data._meta : null;
+                    if (ok && data && data.section) {
+                        cache[job.sec] = { html, meta };
+                    }
+                    job.resolve({ html, meta });
+                })
+                .catch(() => {
+                    job.resolve({ html: '<div class="alert alert-danger" style="margin:0">Failed to load section data.</div>', meta: null });
+                })
+                .finally(() => {
+                    activeFetches--;
+                    delete inFlight[job.sec];
+                    pumpSectionQueue();
+                });
+        }
+    }
+
+    function loadAsyncSection(sec, force) {
+        activeAsyncSec = sec;
+        if (!force && cache[sec]) {
+            renderMetaBar(sec, cache[sec].meta);
+            asyncBody.innerHTML = cache[sec].html;
+            return;
+        }
+        if (asyncMetaBar) asyncMetaBar.style.display = 'none';
+        asyncBody.innerHTML = '<div class="oh-skel" style="width:60%"></div><div class="oh-skel"></div><div class="oh-skel" style="width:80%"></div>';
+
+        let p = (!force && inFlight[sec]) ? inFlight[sec] : null;
+        if (!p) {
+            p = new Promise(resolve => {
+                sectionQueue.push({ sec, force: !!force, resolve });
+                pumpSectionQueue();
+            });
+            inFlight[sec] = p;
+        }
+        p.then(({ html, meta }) => {
+            if (activeAsyncSec !== sec) return;
+            renderMetaBar(sec, meta);
+            asyncBody.innerHTML = html;
+        });
+    }
+
+    asyncPane?.addEventListener('click', function(e) {
+        const btn = e.target.closest('[data-oh-async-refresh]');
+        if (!btn || !activeAsyncSec) return;
+        delete cache[activeAsyncSec];
+        loadAsyncSection(activeAsyncSec, true);
+    });
+
     tabs.forEach(a => a.addEventListener('click', function(e) {
         e.preventDefault();
         tabs.forEach(t => t.parentElement.classList.remove('active'));
@@ -1224,23 +1373,14 @@
         if (pathPane) pathPane.style.display = 'none';
         if (aiPane) aiPane.style.display = 'none';
         asyncPane.style.display = 'none';
-        if (localTab === 'devices' || (!localTab && !sec)) { devPane.style.display = ''; return; }
-        if (localTab === 'lan' && lanPane) { lanPane.style.display = ''; return; }
-        if (localTab === 'redundancy' && redPane) { redPane.style.display = ''; return; }
-        if (localTab === 'endpoints' && epPane) { epPane.style.display = ''; return; }
-        if (localTab === 'path' && pathPane) { pathPane.style.display = ''; return; }
-        if (localTab === 'ai' && aiPane) { aiPane.style.display = ''; return; }
+        if (localTab === 'devices' || (!localTab && !sec)) { activeAsyncSec = null; devPane.style.display = ''; return; }
+        if (localTab === 'lan' && lanPane) { activeAsyncSec = null; lanPane.style.display = ''; return; }
+        if (localTab === 'redundancy' && redPane) { activeAsyncSec = null; redPane.style.display = ''; return; }
+        if (localTab === 'endpoints' && epPane) { activeAsyncSec = null; epPane.style.display = ''; return; }
+        if (localTab === 'path' && pathPane) { activeAsyncSec = null; pathPane.style.display = ''; return; }
+        if (localTab === 'ai' && aiPane) { activeAsyncSec = null; aiPane.style.display = ''; return; }
         asyncPane.style.display = '';
-        if (cache[sec]) { asyncBody.innerHTML = cache[sec]; return; }
-        asyncBody.innerHTML = '<div class="oh-skel" style="width:60%"></div><div class="oh-skel"></div><div class="oh-skel" style="width:80%"></div>';
-        fetch('{{ url('/plugin/ops-hub/sites/'.$site['location_id'].'/section') }}/' + encodeURIComponent(sec), { headers: { 'Accept': 'application/json' } })
-            .then(r => r.json().then(data => ({ ok: r.ok, data })))
-            .then(({ ok, data }) => {
-                const html = renderSection(sec, data);
-                if (ok && data && data.section) cache[sec] = html;
-                asyncBody.innerHTML = html;
-            })
-            .catch(() => { asyncBody.innerHTML = '<div class="alert alert-danger" style="margin:0">Failed to load section data.</div>'; });
+        loadAsyncSection(sec, false);
     }));
 
     // In-Page Site-Locked Endpoint Finder AJAX handler

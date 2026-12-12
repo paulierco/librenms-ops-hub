@@ -22,6 +22,12 @@ use Throwable;
  */
 final class SiteLldpTopologyService
 {
+    public const DEFAULT_FDB_POLLING_INTERVAL_SECONDS = 300;
+
+    public const DEFAULT_FDB_VALIDITY_SECONDS = 3600;
+
+    public const DEFAULT_FDB_AMBIGUITY_MARGIN = 5;
+
     /**
      * Standardized NOC link utilization color palette for native LibreNMS Custom Maps
      * (-2 Link/Device Down in bright red, -1 Unknown Speed in slate grey,
@@ -135,7 +141,16 @@ final class SiteLldpTopologyService
         $deviceIds = array_keys($deviceMap);
 
         if ($deviceIds === []) {
-            return ['width' => 900, 'height' => 200, 'nodes' => [], 'edges' => [], 'adjacencies' => [], 'dependencies' => []];
+            return [
+                'width' => 900,
+                'height' => 200,
+                'nodes' => [],
+                'edges' => [],
+                'adjacencies' => [],
+                'dependencies' => [],
+                'ambiguous_attachments' => [],
+                'historical_fdb_observations' => [],
+            ];
         }
 
         $rawLinks = $this->querySiteLinks($deviceIds);
@@ -144,16 +159,54 @@ final class SiteLldpTopologyService
             $rawLinks = self::augmentDownLacpMembers($rawLinks, $lacpBundles, $deviceMap);
         }
         $fdbFallbackEnabled = array_key_exists('fdb_fallback', $options) ? (bool) $options['fdb_fallback'] : true;
+        $ambiguousAttachments = [];
+        $historicalFdbObservations = [];
         if ($fdbFallbackEnabled) {
-            $fallbackLinks = $this->queryFdbArpFallbackLinks($deviceMap, $rawLinks, $lacpBundles);
-            if ($fallbackLinks !== []) {
-                $rawLinks = array_merge($rawLinks, $fallbackLinks);
+            $fallback = $this->queryFdbArpFallbackAnalysis($deviceMap, $rawLinks, $lacpBundles, $options);
+            if ($fallback['links'] !== []) {
+                $rawLinks = array_merge($rawLinks, $fallback['links']);
             }
+            $ambiguousAttachments = $fallback['ambiguous'];
+            $historicalFdbObservations = $fallback['historical'];
+        }
+        if ($authorizedDeviceIds !== null) {
+            $authLookup = array_fill_keys($authorizedDeviceIds, true);
+            $ambiguousAttachments = array_values(array_filter(
+                array_map(static function (array $item) use ($authLookup): ?array {
+                    if (! isset($authLookup[(int) ($item['device_id'] ?? 0)])) {
+                        return null;
+                    }
+                    $cands = array_values(array_filter(
+                        (array) ($item['candidates'] ?? []),
+                        static fn (array $c): bool => isset($authLookup[(int) ($c['device_id'] ?? 0)])
+                    ));
+                    if (count($cands) < 2) {
+                        return null;
+                    }
+                    $item['candidates'] = $cands;
+                    $item['best'] = $cands[0];
+                    $item['second_best'] = $cands[1];
+
+                    return $item;
+                }, $ambiguousAttachments)
+            ));
+            $historicalFdbObservations = array_values(array_filter(
+                $historicalFdbObservations,
+                static fn (array $h): bool => isset($authLookup[(int) ($h['device_id'] ?? 0)])
+                    && isset($authLookup[(int) ($h['switch_device_id'] ?? 0)])
+            ));
         }
         $deps = $this->querySiteDependencies($deviceIds);
         $options['lacp_bundles'] = $lacpBundles;
 
-        return array_merge(self::layoutGraph($deviceMap, $rawLinks, $authorizedDeviceIds, $options), ['dependencies' => $deps]);
+        return array_merge(
+            self::layoutGraph($deviceMap, $rawLinks, $authorizedDeviceIds, $options),
+            [
+                'dependencies' => $deps,
+                'ambiguous_attachments' => $ambiguousAttachments,
+                'historical_fdb_observations' => $historicalFdbObservations,
+            ]
+        );
     }
 
     /**
@@ -315,10 +368,17 @@ final class SiteLldpTopologyService
             $speedBps = (float) ($l['ifSpeed'] ?? 0);
             $utilPct = (float) ($l['util_pct'] ?? 0);
             $errors = (int) ($l['err_discards'] ?? 0);
-            $operUp = strtolower((string) ($l['ifOperStatus'] ?? 'up')) === 'up'
-                && (empty($l['remote_ifOperStatus']) || strtolower((string) $l['remote_ifOperStatus']) === 'up');
+            $localPortState = array_key_exists('ifOperStatus', $l)
+                ? self::classifyPortOperState($l['ifOperStatus'] !== null ? (string) $l['ifOperStatus'] : null)
+                : 'up';
+            $remotePortState = ! empty($l['remote_ifOperStatus'])
+                ? self::classifyPortOperState((string) $l['remote_ifOperStatus'])
+                : 'up';
+            $operDown = $localPortState === 'down' || $remotePortState === 'down';
 
-            $linkStatus = ! $operUp ? 'down' : ($errors > 0 || $utilPct >= 80.0 ? 'degraded' : 'up');
+            $linkStatus = $operDown
+                ? 'down'
+                : ($errors > 0 || $utilPct >= 80.0 ? 'degraded' : ($localPortState === 'unknown' && ! empty($l['inferred']) ? 'unknown' : 'up'));
 
             $adjacencies[] = [
                 'local_device_id' => $srcId,
@@ -333,6 +393,11 @@ final class SiteLldpTopologyService
                 'errors' => $errors,
                 'status' => $linkStatus,
                 'external' => $dstExternal,
+                'inferred' => ! empty($l['inferred']),
+                'inferred_confidence' => (string) ($l['inferred_confidence'] ?? ''),
+                'inferred_freshness' => (string) ($l['inferred_freshness'] ?? ''),
+                'inferred_port_state' => (string) ($l['inferred_port_state'] ?? ''),
+                'inferred_reason' => (string) ($l['inferred_reason'] ?? ''),
             ];
 
             if ($isFloodedVisual) {
@@ -367,10 +432,18 @@ final class SiteLldpTopologyService
                     'inferred' => ! empty($l['inferred']),
                     'inferred_protocol' => ! empty($l['inferred']) ? strtoupper((string) ($l['protocol'] ?? 'FDB')) : '',
                     'inferred_mac' => (string) ($l['inferred_mac'] ?? ''),
+                    'inferred_confidence' => (string) ($l['inferred_confidence'] ?? ''),
+                    'inferred_freshness' => (string) ($l['inferred_freshness'] ?? ''),
+                    'inferred_port_state' => (string) ($l['inferred_port_state'] ?? ''),
+                    'inferred_reason' => (string) ($l['inferred_reason'] ?? ''),
                 ];
             } elseif (empty($l['inferred'])) {
                 $edgeBuckets[$bucketKey]['inferred'] = false;
                 $edgeBuckets[$bucketKey]['inferred_protocol'] = '';
+                $edgeBuckets[$bucketKey]['inferred_confidence'] = '';
+                $edgeBuckets[$bucketKey]['inferred_freshness'] = '';
+                $edgeBuckets[$bucketKey]['inferred_port_state'] = '';
+                $edgeBuckets[$bucketKey]['inferred_reason'] = '';
             }
 
             // Merge asymmetric LLDP duplicate (e.g. one side sent MAC as remote_port, reverse side sent real port name)
@@ -606,9 +679,23 @@ final class SiteLldpTopologyService
                     : ($eb['total_speed_bps'] >= 1_000_000_000 ? 2.5 : 1.5));
             $srcPorts = array_values(array_unique(array_filter(array_column($eb['port_pairs'], 'src'), static fn (string $p): bool => $p !== '')));
             $dstPorts = array_values(array_unique(array_filter(array_column($eb['port_pairs'], 'dst'), static fn (string $p): bool => $p !== '')));
-            $inferredNote = $isInferredEdge
-                ? (' (Inferred via '.$inferredProto.(! empty($eb['inferred_mac']) ? (' · MAC '.$eb['inferred_mac']) : '').')')
-                : '';
+            $inferredMetaParts = [];
+            if ($isInferredEdge) {
+                $inferredMetaParts[] = 'Inferred via '.$inferredProto;
+                if (! empty($eb['inferred_mac'])) {
+                    $inferredMetaParts[] = 'MAC '.$eb['inferred_mac'];
+                }
+                if (! empty($eb['inferred_confidence'])) {
+                    $inferredMetaParts[] = 'confidence: '.$eb['inferred_confidence'];
+                }
+                if (! empty($eb['inferred_freshness']) && $eb['inferred_freshness'] !== 'unknown') {
+                    $inferredMetaParts[] = 'freshness: '.$eb['inferred_freshness'];
+                }
+                if (! empty($eb['inferred_port_state']) && $eb['inferred_port_state'] === 'unknown') {
+                    $inferredMetaParts[] = 'port state: unknown';
+                }
+            }
+            $inferredNote = $inferredMetaParts !== [] ? (' ('.implode(' · ', $inferredMetaParts).')') : '';
             $edges[] = [
                 'source' => $u,
                 'target' => $v,
@@ -621,6 +708,10 @@ final class SiteLldpTopologyService
                 'lag_group_key' => $bKey,
                 'inferred' => $isInferredEdge,
                 'inferred_protocol' => $isInferredEdge ? $inferredProto : '',
+                'inferred_confidence' => $isInferredEdge ? (string) ($eb['inferred_confidence'] ?? '') : '',
+                'inferred_freshness' => $isInferredEdge ? (string) ($eb['inferred_freshness'] ?? '') : '',
+                'inferred_port_state' => $isInferredEdge ? (string) ($eb['inferred_port_state'] ?? '') : '',
+                'inferred_reason' => $isInferredEdge ? (string) ($eb['inferred_reason'] ?? '') : '',
                 'speed_bps' => $eb['total_speed_bps'],
                 'speed_label' => $speedLabel,
                 'util_pct' => round($eb['max_util'], 1),
@@ -1198,8 +1289,34 @@ final class SiteLldpTopologyService
                 $y1Edge = $s['y'] + $s['h'];
                 $y2Edge = $t['y'];
                 $e['svg_path'] = sprintf('M %d %d Q %d %d %d %d', $s['cx'], $y1Edge, $e['mx'], $staggerMidY, $t['cx'], $y2Edge);
-                $e['label_x'] = (int) round(($s['cx'] + (2 * $e['mx']) + $t['cx']) / 4);
-                $e['label_y'] = $staggerMidY;
+                $lblHalfW = (int) ceil(max(54, min(138, mb_strlen(trim((string) ($e['label'] ?? ''))) * 6.6 + 18)) / 2) + 6;
+                $lblHalfH = 14;
+                $bestLx = (int) round(($s['cx'] + (2 * $e['mx']) + $t['cx']) / 4);
+                $bestLy = (int) round(($y1Edge + (2 * $staggerMidY) + $y2Edge) / 4);
+                foreach ([0.5, 0.66, 0.34, 0.74, 0.26, 0.80, 0.20] as $u) {
+                    $inv = 1.0 - $u;
+                    $cx = (int) round(($inv * $inv * $s['cx']) + (2 * $inv * $u * $e['mx']) + ($u * $u * $t['cx']));
+                    $cy = (int) round(($inv * $inv * $y1Edge) + (2 * $inv * $u * $staggerMidY) + ($u * $u * $y2Edge));
+                    $hitsNode = false;
+                    foreach ($positionedNodes as $pn) {
+                        if (
+                            ($cx - $lblHalfW) < ($pn['x'] + $pn['w'] + 6)
+                            && ($cx + $lblHalfW) > ($pn['x'] - 6)
+                            && ($cy - $lblHalfH) < ($pn['y'] + $pn['h'] + 6)
+                            && ($cy + $lblHalfH) > ($pn['y'] - 6)
+                        ) {
+                            $hitsNode = true;
+                            break;
+                        }
+                    }
+                    if (! $hitsNode) {
+                        $bestLx = $cx;
+                        $bestLy = $cy;
+                        break;
+                    }
+                }
+                $e['label_x'] = $bestLx;
+                $e['label_y'] = $bestLy;
             } else {
                 // Adjacent tier link: staggered orthogonal bus-elbow VIA waypoints + parallel LACP cables + near-device port positions
                 $e['mx'] = (int) round(($s['cx'] + $t['cx']) / 2);
@@ -1702,17 +1819,133 @@ final class SiteLldpTopologyService
     }
 
     /**
-     * Pure, unit-testable FDB (MAC table) & ARP fallback attachment engine for devices without LLDP/CDP.
+     * Classify an interface's operational status into explicit 3-state semantics:
+     * `'up'`, `'down'`, or `'unknown'` (never assumes missing/empty status is `'up'`).
      *
-     * Rules to guarantee physical accuracy and zero false-positive uplink links:
+     * @return 'up'|'down'|'unknown'
+     */
+    public static function classifyPortOperState(?string $raw): string
+    {
+        $s = strtolower(trim((string) $raw));
+        if ($s === 'up') {
+            return 'up';
+        }
+        if (in_array($s, ['down', 'lowerlayerdown', 'notpresent', 'dormant'], true)) {
+            return 'down';
+        }
+
+        return 'unknown';
+    }
+
+    /**
+     * Classify an FDB/ARP observation's age relative to the polling interval and configured validity window.
+     *
+     * Tiers:
+     *  - `current` (<= 1.25 × polling interval): +15 confidence bonus
+     *  - `reduced` (<= 3 × polling interval): 0 adjustment
+     *  - `stale` (<= validity window): -25 penalty (lowered confidence)
+     *  - `expired` (> validity window): excluded from active topology (kept in historical observations)
+     *  - `unknown` (missing/unparseable timestamp on older schemas): 0 adjustment, not discarded
+     *
+     * @return array{
+     *   tier:'current'|'reduced'|'stale'|'expired'|'unknown',
+     *   rank:int,
+     *   score_delta:int,
+     *   age_seconds:?int,
+     *   timestamp:int,
+     *   excluded:bool
+     * }
+     */
+    public static function classifyObservationFreshness(
+        ?string $updatedAt,
+        int $nowTs,
+        int $pollingIntervalSec = self::DEFAULT_FDB_POLLING_INTERVAL_SECONDS,
+        int $validitySec = self::DEFAULT_FDB_VALIDITY_SECONDS,
+    ): array {
+        $poll = max(60, $pollingIntervalSec);
+        $valid = max($poll * 3, $validitySec);
+        $raw = trim((string) $updatedAt);
+        if ($raw === '') {
+            return [
+                'tier' => 'unknown',
+                'rank' => 2,
+                'score_delta' => 0,
+                'age_seconds' => null,
+                'timestamp' => 0,
+                'excluded' => false,
+            ];
+        }
+
+        $ts = strtotime($raw);
+        if ($ts === false || $ts <= 0) {
+            return [
+                'tier' => 'unknown',
+                'rank' => 2,
+                'score_delta' => 0,
+                'age_seconds' => null,
+                'timestamp' => 0,
+                'excluded' => false,
+            ];
+        }
+
+        $age = max(0, $nowTs - $ts);
+        $currentMax = (int) round($poll * 1.25);
+        $reducedMax = $poll * 3;
+
+        if ($age <= $currentMax) {
+            return [
+                'tier' => 'current',
+                'rank' => 3,
+                'score_delta' => 15,
+                'age_seconds' => $age,
+                'timestamp' => $ts,
+                'excluded' => false,
+            ];
+        }
+        if ($age <= $reducedMax) {
+            return [
+                'tier' => 'reduced',
+                'rank' => 2,
+                'score_delta' => 0,
+                'age_seconds' => $age,
+                'timestamp' => $ts,
+                'excluded' => false,
+            ];
+        }
+        if ($age <= $valid) {
+            return [
+                'tier' => 'stale',
+                'rank' => 1,
+                'score_delta' => -25,
+                'age_seconds' => $age,
+                'timestamp' => $ts,
+                'excluded' => false,
+            ];
+        }
+
+        return [
+            'tier' => 'expired',
+            'rank' => 0,
+            'score_delta' => -100,
+            'age_seconds' => $age,
+            'timestamp' => $ts,
+            'excluded' => true,
+        ];
+    }
+
+    /**
+     * Pure, unit-testable FDB (MAC table) & ARP fallback attachment analyzer for devices without LLDP/CDP.
+     *
+     * Rules to guarantee physical accuracy and zero arbitrary tie-breakers:
      *  1. Targets ONLY monitored site devices with zero existing LLDP/CDP/LACP links.
-     *  2. Strictly EXCLUDES known inter-switch LLDP/CDP trunk ports (and their LAG siblings) so an endpoint
-     *     is never misattached to an upstream core/router trunk just because its MAC traversed that uplink.
+     *  2. Strictly EXCLUDES known inter-switch LLDP/CDP trunk ports (and their LAG siblings).
      *  3. Excludes virtual/SVI/bridge/loopback switch ports and VRRP/HSRP/multicast MACs.
-     *  4. Ranks candidate switch ports by: fewest learned MACs (`mac_count === 1` preferred), port UP,
-     *     direct `ports.ifPhysAddress` FDB match over ARP-only, edge/access switch role over core/router,
-     *     and non-LLDP-occupied ports over shared ports.
-     *  5. Priority-2 direct physical router/firewall ARP fallback (only on physical non-SVI ports with <= 4 ARP hosts).
+     *  4. Scores operational port state explicitly (`up` +20, `down` -30, `unknown` 0 — never defaults missing to `up`).
+     *  5. Weights observation freshness explicitly (`current` +15, `reduced` 0, `stale` -25, `expired` excluded
+     *     from current topology and retained in `historical` for incident troubleshooting).
+     *  6. NEVER breaks ties by database `port_id`: equal or near-tied competing candidates are withheld from
+     *     drawn physical links and returned in `ambiguous` with `best`, `second_best`, `score_delta`,
+     *     `freshness`, `confidence`, and `selection_reason`.
      *
      * @param array<int, array<string, mixed>> $deviceMap Monitored site devices keyed by device_id
      * @param array<int, array<string, mixed>> $existingLinks Already discovered LLDP/CDP/LACP raw links
@@ -1722,9 +1955,15 @@ final class SiteLldpTopologyService
      * @param array<int, array<string, mixed>> $directArpRows Direct physical ARP observations on site routers/firewalls
      * @param array<int, int> $arpPortCounts Map of router/firewall port_id => ARP entry count
      * @param array<int, array<string, mixed>> $lacpBundles
-     * @return array<int, array<string, mixed>> Synthesized inferred raw link rows
+     * @param array{now?:int, polling_interval_seconds?:int, validity_seconds?:int, ambiguity_margin?:int} $options
+     * @return array{
+     *   links: array<int, array<string, mixed>>,
+     *   ambiguous: array<int, array<string, mixed>>,
+     *   historical: array<int, array<string, mixed>>,
+     *   evaluations: array<int, array<string, mixed>>
+     * }
      */
-    public static function inferFdbArpFallbackLinks(
+    public static function analyzeFdbArpFallback(
         array $deviceMap,
         array $existingLinks,
         array $unlinkedDeviceMacs,
@@ -1733,10 +1972,16 @@ final class SiteLldpTopologyService
         array $directArpRows = [],
         array $arpPortCounts = [],
         array $lacpBundles = [],
+        array $options = [],
     ): array {
         if ($deviceMap === [] || ($unlinkedDeviceMacs === [] && $directArpRows === [])) {
-            return [];
+            return ['links' => [], 'ambiguous' => [], 'historical' => [], 'evaluations' => []];
         }
+
+        $nowTs = isset($options['now']) && is_numeric($options['now']) ? (int) $options['now'] : time();
+        $pollingIntervalSec = max(60, (int) ($options['polling_interval_seconds'] ?? self::DEFAULT_FDB_POLLING_INTERVAL_SECONDS));
+        $validitySec = max($pollingIntervalSec * 3, (int) ($options['validity_seconds'] ?? self::DEFAULT_FDB_VALIDITY_SECONDS));
+        $ambiguityMargin = max(1, (int) ($options['ambiguity_margin'] ?? self::DEFAULT_FDB_AMBIGUITY_MARGIN));
 
         // 1. Identify which monitored site devices are already linked via LLDP/CDP/LACP
         $linkedIds = [];
@@ -1830,8 +2075,43 @@ final class SiteLldpTopologyService
             }
         }
 
-        // 3. Score FDB observations per unlinked device and select the single highest-confidence physical access port
-        $bestByUnlinked = [];
+        // Helper to collapse duplicate observations on the same (switch_device_id, switch_port_id)
+        $formatCandidate = static function (array $c) use ($deviceMap): array {
+            $swId = (int) $c['row']['device_id'];
+            $ifName = trim((string) ($c['row']['ifName'] ?? ''));
+            $ifDescr = trim((string) ($c['row']['ifDescr'] ?? ''));
+
+            return [
+                'device_id' => $swId,
+                'hostname' => (string) ($deviceMap[$swId]['hostname'] ?? ('device-'.$swId)),
+                'port_id' => (int) $c['port_id'],
+                'port' => $ifName !== '' ? $ifName : $ifDescr,
+                'score' => (int) $c['score'],
+                'mac_count' => (int) $c['mac_count'],
+                'mac' => $c['mac12'] !== '' ? EndpointFinderService::formatMac((string) $c['mac12']) : '',
+                'source' => (string) $c['source'],
+                'port_state' => (string) $c['port_state'],
+                'freshness' => (string) $c['freshness']['tier'],
+                'age_seconds' => $c['freshness']['age_seconds'],
+                'updated_at' => $c['row']['updated_at'] ?? null,
+            ];
+        };
+
+        $sortCandidates = static function (array $list): array {
+            usort($list, static function (array $a, array $b): int {
+                return ($b['score'] <=> $a['score'])
+                    ?: ($b['freshness']['rank'] <=> $a['freshness']['rank'])
+                    ?: ($a['mac_count'] <=> $b['mac_count'])
+                    ?: ($b['updated_ts'] <=> $a['updated_ts']);
+            });
+
+            return $list;
+        };
+
+        // 3. Score ALL FDB candidates per unlinked device (separating expired observations into historical list)
+        $fdbCandidatesByUnlinked = []; // uId => [portKey => bestCandidateOnThatPort]
+        $historicalObservations = [];
+
         foreach ($fdbRows as $row) {
             $m12 = EndpointFinderService::normalizeMac((string) ($row['mac_address'] ?? ''));
             if ($m12 === null || empty($macOwners[$m12])) {
@@ -1851,26 +2131,65 @@ final class SiteLldpTopologyService
                 continue;
             }
 
+            $portState = self::classifyPortOperState(
+                array_key_exists('ifOperStatus', $row) && $row['ifOperStatus'] !== null
+                    ? (string) $row['ifOperStatus']
+                    : null
+            );
+            $portStateScore = match ($portState) {
+                'up' => 20,
+                'down' => -30,
+                default => 0,
+            };
+
+            $freshness = self::classifyObservationFreshness(
+                isset($row['updated_at']) ? (string) $row['updated_at'] : null,
+                $nowTs,
+                $pollingIntervalSec,
+                $validitySec,
+            );
+
             $mc = max(1, (int) ($portMacCounts[$swPortId] ?? 1));
-            $isUp = strtolower(trim((string) ($row['ifOperStatus'] ?? 'up'))) === 'up';
             $swRole = $roleByDev[$swDevId] ?? 'access';
             $roleBonus = match ($swRole) {
                 'access', 'industrial', 'stack' => 12,
                 'distribution' => 6,
                 default => 0,
             };
+
             $baseScore = ($mc === 1 ? 100 : ($mc <= 4 ? 75 : ($mc <= 16 ? 50 : ($mc <= 64 ? 25 : 10))))
-                + ($isUp ? 20 : -30)
+                + $portStateScore
+                + $freshness['score_delta']
                 + $roleBonus
                 - (isset($lldpAnyPortIds[$swPortId]) ? 20 : 0);
-
-            $updatedTs = ! empty($row['updated_at']) ? (int) (strtotime((string) $row['updated_at']) ?: 0) : 0;
 
             foreach ($macOwners[$m12] as $owner) {
                 $uId = $owner['device_id'];
                 if ($uId === $swDevId) {
                     continue; // No self-loop
                 }
+
+                // Beyond configured validity -> exclude from current topology, retain for incident troubleshooting!
+                if ($freshness['excluded']) {
+                    $historicalObservations[] = [
+                        'device_id' => $uId,
+                        'hostname' => (string) ($deviceMap[$uId]['hostname'] ?? ('device-'.$uId)),
+                        'switch_device_id' => $swDevId,
+                        'switch_hostname' => (string) ($deviceMap[$swDevId]['hostname'] ?? ('device-'.$swDevId)),
+                        'port_id' => $swPortId,
+                        'port' => $ifName !== '' ? $ifName : $ifDescr,
+                        'mac' => EndpointFinderService::formatMac($m12),
+                        'mac_count' => $mc,
+                        'source' => $owner['source'],
+                        'port_state' => $portState,
+                        'freshness' => 'expired',
+                        'age_seconds' => $freshness['age_seconds'],
+                        'updated_at' => $row['updated_at'] ?? null,
+                        'reason' => 'Observation age ('.(int) ($freshness['age_seconds'] ?? 0).'s) exceeded configured validity window ('.$validitySec.'s)',
+                    ];
+                    continue;
+                }
+
                 $srcBonus = $owner['source'] === 'FDB' ? 15 : 10;
                 $score = $baseScore + $srcBonus;
                 if ($score < 20) {
@@ -1880,7 +2199,9 @@ final class SiteLldpTopologyService
                 $cand = [
                     'score' => $score,
                     'mac_count' => $mc,
-                    'updated_ts' => $updatedTs,
+                    'updated_ts' => $freshness['timestamp'],
+                    'freshness' => $freshness,
+                    'port_state' => $portState,
                     'port_id' => $swPortId,
                     'row' => $row,
                     'source' => $owner['source'],
@@ -1888,23 +2209,23 @@ final class SiteLldpTopologyService
                     'mac12' => $m12,
                 ];
 
-                $prev = $bestByUnlinked[$uId] ?? null;
+                $portKey = $swDevId.':'.$swPortId;
+                $prevSamePort = $fdbCandidatesByUnlinked[$uId][$portKey] ?? null;
                 if (
-                    $prev === null
-                    || $cand['score'] > $prev['score']
-                    || ($cand['score'] === $prev['score'] && $cand['mac_count'] < $prev['mac_count'])
-                    || ($cand['score'] === $prev['score'] && $cand['mac_count'] === $prev['mac_count'] && $cand['updated_ts'] > $prev['updated_ts'])
-                    || ($cand['score'] === $prev['score'] && $cand['mac_count'] === $prev['mac_count'] && $cand['updated_ts'] === $prev['updated_ts'] && $cand['port_id'] < $prev['port_id'])
+                    $prevSamePort === null
+                    || $cand['score'] > $prevSamePort['score']
+                    || ($cand['score'] === $prevSamePort['score'] && $cand['updated_ts'] > $prevSamePort['updated_ts'])
                 ) {
-                    $bestByUnlinked[$uId] = $cand;
+                    $fdbCandidatesByUnlinked[$uId][$portKey] = $cand;
                 }
             }
         }
 
-        // 4. Priority-2 Direct Physical ARP Fallback (routers/firewalls without FDB tables, strictly non-SVI ports with <= 4 hosts)
+        // 4. Priority-2 Direct Physical ARP Fallback candidates (strictly confirmed UP non-SVI ports with <= 4 hosts)
+        $arpCandidatesByUnlinked = [];
         foreach ($directArpRows as $row) {
             $uId = (int) ($row['unlinked_device_id'] ?? 0);
-            if ($uId <= 0 || ! isset($deviceMap[$uId]) || isset($linkedIds[$uId]) || isset($bestByUnlinked[$uId])) {
+            if ($uId <= 0 || ! isset($deviceMap[$uId]) || isset($linkedIds[$uId]) || ! empty($fdbCandidatesByUnlinked[$uId])) {
                 continue;
             }
             $gwDevId = (int) ($row['device_id'] ?? 0);
@@ -1924,8 +2245,21 @@ final class SiteLldpTopologyService
             if ($arpCnt > 4) {
                 continue; // Shared multi-host L3 segment — do not guess direct physical port
             }
-            $isUp = strtolower(trim((string) ($row['ifOperStatus'] ?? 'up'))) === 'up';
-            if (! $isUp) {
+            $portState = self::classifyPortOperState(
+                array_key_exists('ifOperStatus', $row) && $row['ifOperStatus'] !== null
+                    ? (string) $row['ifOperStatus']
+                    : null
+            );
+            if ($portState !== 'up') {
+                continue; // Direct physical ARP requires confirmed operational UP (never unknown/down)
+            }
+            $freshness = self::classifyObservationFreshness(
+                isset($row['updated_at']) ? (string) $row['updated_at'] : null,
+                $nowTs,
+                $pollingIntervalSec,
+                $validitySec,
+            );
+            if ($freshness['excluded']) {
                 continue;
             }
             $m12 = EndpointFinderService::normalizeMac((string) ($row['mac_address'] ?? '')) ?? '';
@@ -1933,10 +2267,13 @@ final class SiteLldpTopologyService
                 continue;
             }
 
-            $bestByUnlinked[$uId] = [
-                'score' => 60 - ($arpCnt * 5),
+            $portKey = $gwDevId.':'.$gwPortId;
+            $arpCandidatesByUnlinked[$uId][$portKey] = [
+                'score' => 60 - ($arpCnt * 5) + $freshness['score_delta'],
                 'mac_count' => $arpCnt,
-                'updated_ts' => 0,
+                'updated_ts' => $freshness['timestamp'],
+                'freshness' => $freshness,
+                'port_state' => $portState,
                 'port_id' => $gwPortId,
                 'row' => $row,
                 'source' => 'ARP',
@@ -1945,28 +2282,161 @@ final class SiteLldpTopologyService
             ];
         }
 
-        // 5. Emit synthesized raw links cleanly matching querySiteLinks() schema
-        ksort($bestByUnlinked);
+        // 5. Evaluate ranked candidates per unlinked device — emit confident links OR explicit ambiguous records
+        $allCandidateMaps = $fdbCandidatesByUnlinked;
+        foreach ($arpCandidatesByUnlinked as $uId => $pMap) {
+            if (! isset($allCandidateMaps[$uId])) {
+                $allCandidateMaps[$uId] = $pMap;
+            }
+        }
+        ksort($allCandidateMaps);
+
         $inferredLinks = [];
-        foreach ($bestByUnlinked as $uId => $win) {
-            $r = $win['row'];
+        $ambiguousAttachments = [];
+        $evaluations = [];
+
+        foreach ($allCandidateMaps as $uId => $byPort) {
+            $ranked = $sortCandidates(array_values($byPort));
+            if ($ranked === []) {
+                continue;
+            }
+
+            $best = $ranked[0];
+            $second = $ranked[1] ?? null;
+            $scoreDelta = $second !== null ? ($best['score'] - $second['score']) : null;
+            $bestSummary = $formatCandidate($best);
+            $secondSummary = $second !== null ? $formatCandidate($second) : null;
             $uDev = $deviceMap[$uId];
+            $uHost = (string) ($uDev['hostname'] ?? ('device-'.$uId));
+
+            // Determine ambiguity: never arbitrarily break ties via database port_id!
+            $isAmbiguous = false;
+            if ($second !== null && $scoreDelta !== null) {
+                $sameFreshnessRank = $best['freshness']['rank'] === $second['freshness']['rank'];
+                $sameMacCount = $best['mac_count'] === $second['mac_count'];
+                $withinSamePollCycle = $best['updated_ts'] === $second['updated_ts']
+                    || ($best['updated_ts'] > 0 && $second['updated_ts'] > 0 && abs($best['updated_ts'] - $second['updated_ts']) < $pollingIntervalSec);
+
+                if ($scoreDelta === 0 && $sameFreshnessRank && $sameMacCount && $withinSamePollCycle) {
+                    $isAmbiguous = true;
+                } elseif ($scoreDelta < $ambiguityMargin && $sameFreshnessRank && $sameMacCount) {
+                    $isAmbiguous = true;
+                }
+            }
+
+            if ($isAmbiguous && $secondSummary !== null) {
+                $reason = sprintf(
+                    'Ambiguous attachment: %s:%s (score %d, %d MAC, %s) tied closely with %s:%s (score %d, Δ%d, %d MAC, %s) — physical link withheld',
+                    $bestSummary['hostname'],
+                    $bestSummary['port'],
+                    $bestSummary['score'],
+                    $bestSummary['mac_count'],
+                    $bestSummary['freshness'],
+                    $secondSummary['hostname'],
+                    $secondSummary['port'],
+                    $secondSummary['score'],
+                    (int) $scoreDelta,
+                    $secondSummary['mac_count'],
+                    $secondSummary['freshness'],
+                );
+
+                $evalRecord = [
+                    'device_id' => $uId,
+                    'hostname' => $uHost,
+                    'ambiguous' => true,
+                    'best' => $bestSummary,
+                    'second_best' => $secondSummary,
+                    'score_delta' => $scoreDelta,
+                    'freshness' => $bestSummary['freshness'],
+                    'confidence' => 'ambiguous',
+                    'selection_reason' => $reason,
+                    'candidates' => array_map($formatCandidate, array_slice($ranked, 0, 5)),
+                ];
+                $ambiguousAttachments[] = $evalRecord;
+                $evaluations[$uId] = $evalRecord;
+                continue;
+            }
+
+            // Classify confidence for a clear physical winner
+            $freshTier = $best['freshness']['tier'];
+            $pState = $best['port_state'];
+            if (
+                $best['score'] >= 120
+                && $pState === 'up'
+                && $freshTier !== 'stale'
+                && ($scoreDelta === null || $scoreDelta >= 15)
+            ) {
+                $confidence = 'high';
+            } elseif (
+                $best['score'] >= 70
+                && $freshTier !== 'stale'
+                && ($scoreDelta === null || $scoreDelta >= $ambiguityMargin)
+            ) {
+                $confidence = 'medium';
+            } else {
+                $confidence = 'low';
+            }
+
+            $reason = $secondSummary === null
+                ? sprintf(
+                    'Unique candidate %s:%s (score %d, %d MAC, port %s, freshness %s)',
+                    $bestSummary['hostname'],
+                    $bestSummary['port'],
+                    $bestSummary['score'],
+                    $bestSummary['mac_count'],
+                    $pState,
+                    $freshTier,
+                )
+                : sprintf(
+                    'Selected %s:%s over %s:%s (+%d pts; %d vs %d MAC, port %s, freshness %s)',
+                    $bestSummary['hostname'],
+                    $bestSummary['port'],
+                    $secondSummary['hostname'],
+                    $secondSummary['port'],
+                    (int) $scoreDelta,
+                    $bestSummary['mac_count'],
+                    $secondSummary['mac_count'],
+                    $pState,
+                    $freshTier,
+                );
+
+            $evaluations[$uId] = [
+                'device_id' => $uId,
+                'hostname' => $uHost,
+                'ambiguous' => false,
+                'best' => $bestSummary,
+                'second_best' => $secondSummary,
+                'score_delta' => $scoreDelta,
+                'freshness' => $freshTier,
+                'confidence' => $confidence,
+                'selection_reason' => $reason,
+            ];
+
+            $r = $best['row'];
             $inferredLinks[] = [
                 'local_device_id' => (int) $r['device_id'],
                 'local_port_id' => (int) $r['port_id'],
                 'remote_device_id' => $uId,
                 'remote_port_id' => null,
-                'remote_hostname' => (string) ($uDev['hostname'] ?? ('device-'.$uId)),
-                'remote_port' => (string) $win['remote_port'],
+                'remote_hostname' => $uHost,
+                'remote_port' => (string) $best['remote_port'],
                 'remote_platform' => '',
-                'protocol' => (string) $win['source'],
+                'protocol' => (string) $best['source'],
                 'inferred' => true,
-                'inferred_mac' => $win['mac12'] !== '' ? EndpointFinderService::formatMac($win['mac12']) : '',
+                'inferred_mac' => $best['mac12'] !== '' ? EndpointFinderService::formatMac($best['mac12']) : '',
+                'inferred_confidence' => $confidence,
+                'inferred_freshness' => $freshTier,
+                'inferred_age_seconds' => $best['freshness']['age_seconds'],
+                'inferred_port_state' => $pState,
+                'inferred_score' => $best['score'],
+                'inferred_score_delta' => $scoreDelta,
+                'inferred_reason' => $reason,
+                'inferred_second_best' => $secondSummary,
                 'local_ifName' => (string) ($r['ifName'] ?? ''),
                 'local_ifDescr' => (string) ($r['ifDescr'] ?? ''),
-                'remote_ifName' => (string) $win['remote_port'],
+                'remote_ifName' => (string) $best['remote_port'],
                 'remote_ifDescr' => '',
-                'ifOperStatus' => (string) ($r['ifOperStatus'] ?? 'up'),
+                'ifOperStatus' => $pState,
                 'remote_ifOperStatus' => ((int) ($uDev['status'] ?? 1)) === 1 ? 'up' : 'down',
                 'ifSpeed' => (float) ($r['ifSpeed'] ?? 0),
                 'remote_status' => (int) ($uDev['status'] ?? 1),
@@ -1978,7 +2448,53 @@ final class SiteLldpTopologyService
             ];
         }
 
-        return $inferredLinks;
+        // Order historical observations newest-first for incident troubleshooting
+        usort($historicalObservations, static fn (array $a, array $b): int => ((int) ($a['age_seconds'] ?? PHP_INT_MAX)) <=> ((int) ($b['age_seconds'] ?? PHP_INT_MAX)));
+
+        return [
+            'links' => $inferredLinks,
+            'ambiguous' => $ambiguousAttachments,
+            'historical' => $historicalObservations,
+            'evaluations' => $evaluations,
+        ];
+    }
+
+    /**
+     * Backward-compatible wrapper returning only the confident synthesized FDB/ARP fallback links.
+     *
+     * @param array<int, array<string, mixed>> $deviceMap
+     * @param array<int, array<string, mixed>> $existingLinks
+     * @param array<int, array<string, array{source:'FDB'|'ARP+FDB', remote_port:string}>> $unlinkedDeviceMacs
+     * @param array<int, array<string, mixed>> $fdbRows
+     * @param array<int, int> $portMacCounts
+     * @param array<int, array<string, mixed>> $directArpRows
+     * @param array<int, int> $arpPortCounts
+     * @param array<int, array<string, mixed>> $lacpBundles
+     * @param array{now?:int, polling_interval_seconds?:int, validity_seconds?:int, ambiguity_margin?:int} $options
+     * @return array<int, array<string, mixed>>
+     */
+    public static function inferFdbArpFallbackLinks(
+        array $deviceMap,
+        array $existingLinks,
+        array $unlinkedDeviceMacs,
+        array $fdbRows,
+        array $portMacCounts,
+        array $directArpRows = [],
+        array $arpPortCounts = [],
+        array $lacpBundles = [],
+        array $options = [],
+    ): array {
+        return self::analyzeFdbArpFallback(
+            $deviceMap,
+            $existingLinks,
+            $unlinkedDeviceMacs,
+            $fdbRows,
+            $portMacCounts,
+            $directArpRows,
+            $arpPortCounts,
+            $lacpBundles,
+            $options,
+        )['links'];
     }
 
     /**
@@ -3099,20 +3615,32 @@ final class SiteLldpTopologyService
     /**
      * Collect MAC addresses (from `ports.ifPhysAddress` + `ipv4_mac` ARP) for monitored site devices
      * that have zero LLDP/CDP links, match them against site switch FDB (`ports_fdb`) and direct
-     * physical router ARP tables, and return high-confidence fallback attachment links.
+     * physical router ARP tables, and return confident fallback links alongside explicit ambiguous
+     * attachment warnings and historical (expired) sightings.
      *
      * Runs zero extra queries when every monitored site device already has LLDP/CDP links.
      *
      * @param array<int, array<string, mixed>> $deviceMap Monitored site devices keyed by device_id
      * @param array<int, array<string, mixed>> $existingLinks
      * @param array<int, array<string, mixed>> $lacpBundles
-     * @return array<int, array<string, mixed>>
+     * @param array<string, mixed> $options
+     * @return array{
+     *   links: array<int, array<string, mixed>>,
+     *   ambiguous: array<int, array<string, mixed>>,
+     *   historical: array<int, array<string, mixed>>,
+     *   evaluations: array<int, array<string, mixed>>
+     * }
      */
-    private function queryFdbArpFallbackLinks(array $deviceMap, array $existingLinks, array $lacpBundles = []): array
-    {
+    private function queryFdbArpFallbackAnalysis(
+        array $deviceMap,
+        array $existingLinks,
+        array $lacpBundles = [],
+        array $options = [],
+    ): array {
+        $empty = ['links' => [], 'ambiguous' => [], 'historical' => [], 'evaluations' => []];
         $siteDeviceIds = array_keys($deviceMap);
         if (count($siteDeviceIds) < 2) {
-            return [];
+            return $empty;
         }
 
         $linkedIds = [];
@@ -3128,12 +3656,12 @@ final class SiteLldpTopologyService
         }
         $unlinkedIds = array_values(array_diff($siteDeviceIds, array_keys($linkedIds)));
         if ($unlinkedIds === []) {
-            return [];
+            return $empty;
         }
 
         try {
             if (! Schema::hasTable('ports')) {
-                return [];
+                return $empty;
             }
 
             $unlinkedDeviceMacs = [];
@@ -3220,23 +3748,28 @@ final class SiteLldpTopologyService
             $arpPortCounts = [];
             if ($unlinkedIps !== [] && Schema::hasTable('ipv4_mac')) {
                 $ipList = array_slice(array_keys($unlinkedIps), 0, 200);
+                $hasArpUpdated = Schema::hasColumn('ipv4_mac', 'updated_at');
+                $arpCols = [
+                    'am.device_id',
+                    'am.port_id',
+                    'am.ipv4_address',
+                    'am.mac_address',
+                    'p.ifName',
+                    'p.ifDescr',
+                    'p.ifOperStatus',
+                    'p.ifSpeed',
+                    DB::raw('CASE WHEN p.ifSpeed > 0 THEN GREATEST(COALESCE(p.ifInOctets_rate,0), COALESCE(p.ifOutOctets_rate,0)) * 8 / p.ifSpeed * 100 ELSE 0 END as util_pct'),
+                ];
+                if ($hasArpUpdated) {
+                    $arpCols[] = 'am.updated_at';
+                }
                 $siteArp = DB::table('ipv4_mac as am')
                     ->join('ports as p', 'p.port_id', '=', 'am.port_id')
                     ->whereIn('am.device_id', $siteDeviceIds)
                     ->whereIn('am.ipv4_address', $ipList)
                     ->where('p.deleted', 0)
                     ->limit(400)
-                    ->get([
-                        'am.device_id',
-                        'am.port_id',
-                        'am.ipv4_address',
-                        'am.mac_address',
-                        'p.ifName',
-                        'p.ifDescr',
-                        'p.ifOperStatus',
-                        'p.ifSpeed',
-                        DB::raw('CASE WHEN p.ifSpeed > 0 THEN GREATEST(COALESCE(p.ifInOctets_rate,0), COALESCE(p.ifOutOctets_rate,0)) * 8 / p.ifSpeed * 100 ELSE 0 END as util_pct'),
-                    ]);
+                    ->get($arpCols);
 
                 $resolvedIpSet = [];
                 $directArpPortIds = [];
@@ -3256,6 +3789,7 @@ final class SiteLldpTopologyService
                         }
                         if ((int) $ar->device_id !== $uId) {
                             $directArpPortIds[(int) $ar->port_id] = true;
+                            $rawOper = isset($ar->ifOperStatus) && trim((string) $ar->ifOperStatus) !== '' ? (string) $ar->ifOperStatus : null;
                             $directArpRows[] = [
                                 'device_id' => (int) $ar->device_id,
                                 'port_id' => (int) $ar->port_id,
@@ -3263,9 +3797,10 @@ final class SiteLldpTopologyService
                                 'unlinked_device_id' => $uId,
                                 'ifName' => (string) ($ar->ifName ?? ''),
                                 'ifDescr' => (string) ($ar->ifDescr ?? ''),
-                                'ifOperStatus' => (string) ($ar->ifOperStatus ?? 'up'),
+                                'ifOperStatus' => $rawOper,
                                 'ifSpeed' => (float) ($ar->ifSpeed ?? 0),
                                 'util_pct' => (float) ($ar->util_pct ?? 0),
+                                'updated_at' => $hasArpUpdated ? ($ar->updated_at ?? null) : null,
                                 'remote_port' => $unlinkedPortNameByMac[$uId.':'.$m12] ?? '',
                             ];
                         }
@@ -3354,13 +3889,14 @@ final class SiteLldpTopologyService
                 foreach ($rows as $r) {
                     $pid = (int) $r->port_id;
                     $matchedPortIds[$pid] = true;
+                    $rawOper = isset($r->ifOperStatus) && trim((string) $r->ifOperStatus) !== '' ? (string) $r->ifOperStatus : null;
                     $fdbRows[] = [
                         'device_id' => (int) $r->device_id,
                         'port_id' => $pid,
                         'mac_address' => (string) ($r->mac_address ?? ''),
                         'ifName' => (string) ($r->ifName ?? ''),
                         'ifDescr' => (string) ($r->ifDescr ?? ''),
-                        'ifOperStatus' => (string) ($r->ifOperStatus ?? 'up'),
+                        'ifOperStatus' => $rawOper,
                         'ifSpeed' => (float) ($r->ifSpeed ?? 0),
                         'util_pct' => (float) ($r->util_pct ?? 0),
                         'updated_at' => $hasFdbUpdated ? ($r->updated_at ?? null) : null,
@@ -3379,7 +3915,7 @@ final class SiteLldpTopologyService
                 }
             }
 
-            return self::inferFdbArpFallbackLinks(
+            return self::analyzeFdbArpFallback(
                 $deviceMap,
                 $existingLinks,
                 $unlinkedDeviceMacs,
@@ -3388,9 +3924,10 @@ final class SiteLldpTopologyService
                 $directArpRows,
                 $arpPortCounts,
                 $lacpBundles,
+                $options,
             );
         } catch (Throwable) {
-            return [];
+            return $empty;
         }
     }
 

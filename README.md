@@ -19,7 +19,8 @@ Zero hard dependencies on other plugins, zero modifications to LibreNMS core, ze
 ### 2. Unified Site Operations Dashboard (`/plugin/ops-hub/sites` & `/plugin/ops-hub/sites/{id}`)
 - **600-Site Fleet Directory:** Instant searchable/filterable table sorted worst-first by deterministic **0–100 Site Health Score**.
 - **Site Overview:** Hero KPI strip (Network devices, Active alerts, WAN circuits, Documentation %, Golden Config Compliance %, Recent changes 24h) + **Logical Role & Area Topology SVG** (`WAN / Internet → Core Switches → Office / Production / Warehouse`) + **AI Site Summary**.
-- **Progressive Async 12-Domain Tabs:** WAN & BGP, Traffic Utilization, Compliance & Docs, Recent Changes, Active Incidents, Firmware & Security, Application Experience & Local Contacts — loaded asynchronously so no slow upstream API can ever block PHP-FPM.
+- **Progressive Async Site 360° Tabs:** WAN & BGP, Traffic Utilization, Compliance & Docs, Recent Changes, Active Incidents, Firmware & Security, Application Experience & Local Contacts — backed by RBAC-scoped shared caching, single-flight stampede locking (`Cache::lock`), stale-while-revalidate fallback, and bounded browser concurrency (`max 2` concurrent section requests with in-flight deduplication) so 25+ simultaneous engineers never overload PHP-FPM or upstream APIs.
+- **Auto-Synced LibreNMS Custom Maps & FDB/ARP Fallback:** Generates clean Light/Dark NOC blueprint Custom Maps with regional menu groups, nested Global → Region → Site hierarchy, and confidence-scored FDB/ARP fallback linking for non-LLDP devices (with explicit ambiguity withholding, freshness weighting, and historical sighting preservation).
 
 ### 3. Integration Health Center (`/plugin/ops-hub/health`)
 - Centralized status of all 7 LibreNMS plugins, **Local LLM**, **MCP Gateway**, **Oxidized**, **LibreNMS Core DB/Pollers**, and probed Launchpad tools.
@@ -44,7 +45,7 @@ cd /opt/librenms
 composer config --global repositories.librenms-ops-hub '{"type":"vcs","url":"https://github.com/paulierco/librenms-ops-hub.git","no-api":true}'
 
 # 2. Install the plugin via LibreNMS
-./lnms plugin:add community/librenms-ops-hub 0.18.1
+./lnms plugin:add community/librenms-ops-hub 0.22.0
 
 # 3. Enable the plugin
 ./lnms plugin:enable ops-hub
@@ -81,8 +82,12 @@ All settings can be configured directly in the web UI at **Ops Hub → Settings 
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `OPS_HUB_STORAGE_DRIVER` | `auto` | `auto` (MySQL when migrated, else file), `database`, or `file` |
-| `OPS_HUB_SITE_SNAPSHOT_TTL` | `180` | Cache TTL (seconds) for site snapshots |
-| `OPS_HUB_HEALTH_SNAPSHOT_TTL` | `90` | Cache TTL (seconds) for integration health |
+| `OPS_HUB_SITE_SNAPSHOT_TTL` | `600` | Cache TTL (seconds) for site snapshots |
+| `OPS_HUB_HEALTH_SNAPSHOT_TTL` | `360` | Cache TTL (seconds) for integration health |
+| `OPS_HUB_MAP_THEME` | `light` | Custom Map blueprint theme (`light` or `dark`) |
+| `OPS_HUB_MAP_LACP_MODE` | `physical` | Custom Map LACP rendering (`physical` parallel cables or `logical` LAG) |
+| `OPS_HUB_MAP_TEMPLATE` | `auto` | Custom Map tier template (`auto` or `ot-purdue`) |
+| `OPS_HUB_MAP_FDB_FALLBACK` | `true` | Enable confidence-scored Switch MAC (FDB) & ARP fallback for non-LLDP devices |
 | `OPS_HUB_SCHEDULE_ENABLED` | `true` | Auto-refresh snapshots inside LibreNMS Laravel scheduler |
 | `OPS_HUB_SCHEDULE_INTERVAL` | `5` | Background refresh interval in minutes (`1`–`60`) |
 | `OPS_HUB_SOT_COMPLIANCE` | `nautobot` | Authoritative compliance source (`nautobot`, `semaphore`, `oxidized`) |

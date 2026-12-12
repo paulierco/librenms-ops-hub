@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace LibreNMS\Plugins\OpsHub\Services;
 
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Throwable;
@@ -332,27 +333,248 @@ final class SiteAggregatorService
     }
 
     /**
-     * Progressive async loader for heavy per-domain Site Detail tabs.
+     * Per-domain fresh TTLs (seconds) for Site 360° async tabs.
+     * Shared across engineers who have identical authorized device scopes to prevent
+     * 25+ concurrent operators from stampeding MySQL / Oxidized / Nautobot / Graylog.
+     *
+     * @var array<string, int>
+     */
+    public const SECTION_FRESH_TTLS = [
+        'wan' => 45,
+        'traffic' => 45,
+        'incidents' => 45,
+        'security' => 90,
+        'contacts' => 90,
+        'compliance' => 90,
+        'changes' => 90,
+    ];
+
+    public const SECTION_STALE_TTL = 300;
+
+    /**
+     * Build a deterministic, RBAC-isolated cache key for a Site 360° async domain section.
+     * Two engineers with identical authorized device lists share one snapshot; a restricted
+     * engineer with a subset of devices always hashes to an isolated cache entry.
+     *
+     * @param array<int, int> $deviceIds
+     * @return array{cache_key:string, lock_key:string, scope_hash:string}
+     */
+    public static function buildSectionCacheKeys(int $locationId, string $section, array $deviceIds): array
+    {
+        $sorted = array_values(array_unique(array_map('intval', $deviceIds)));
+        sort($sorted, SORT_NUMERIC);
+        $scopeHash = substr(sha1(implode(',', $sorted)), 0, 16);
+
+        return [
+            'cache_key' => "ops_hub:site_sec:v1:{$locationId}:{$section}:{$scopeHash}",
+            'lock_key' => "ops_hub:site_sec_lock:v1:{$locationId}:{$section}:{$scopeHash}",
+            'scope_hash' => $scopeHash,
+        ];
+    }
+
+    /**
+     * Shared single-flight cache resolver with stale-while-revalidate stampede protection.
+     *
+     * Under a burst of N simultaneous requests for the same `(site, section, scope)`:
+     *  - Fresh hit (`age <= freshTtl`): served immediately from shared cache (0 backend queries).
+     *  - Expired / cold miss: acquires single-flight distributed lock (`Cache::lock`):
+     *      - Winner refreshes once and writes shared snapshot for `$staleTtl`.
+     *      - Contending workers immediately serve the stale snapshot (`stale=true, coalesced=true`)
+     *        when available, or wait briefly for the winner's cold-start write instead of piling onto PHP-FPM/DB.
+     *
+     * @param callable(): array<string, mixed> $compute
+     * @param array{
+     *   get?: callable(string): mixed,
+     *   put?: callable(string, mixed, int): void,
+     *   lock_acquire?: callable(string, int): bool,
+     *   lock_release?: callable(string): void,
+     *   wait_for_fill?: callable(string): mixed
+     * }|null $driver Optional injectable cache/lock driver for deterministic unit & concurrency tests.
+     * @return array<string, mixed>
+     */
+    public static function resolveCachedSection(
+        string $cacheKey,
+        string $lockKey,
+        int $freshTtl,
+        int $staleTtl,
+        callable $compute,
+        bool $forceRefresh = false,
+        ?array $driver = null,
+        ?int $nowTs = null,
+    ): array {
+        $now = $nowTs ?? time();
+        $freshTtl = max(5, $freshTtl);
+        $staleTtl = max($freshTtl, $staleTtl);
+
+        $laravelLock = null;
+        $get = $driver['get'] ?? static function (string $k): mixed {
+            if (! class_exists(Cache::class)) {
+                return null;
+            }
+            try {
+                return Cache::get($k);
+            } catch (Throwable) {
+                return null;
+            }
+        };
+        $put = $driver['put'] ?? static function (string $k, mixed $v, int $ttl): void {
+            if (! class_exists(Cache::class)) {
+                return;
+            }
+            try {
+                Cache::put($k, $v, $ttl);
+            } catch (Throwable) {
+                // Non-fatal
+            }
+        };
+        $acquireLock = $driver['lock_acquire'] ?? static function (string $k, int $ttl) use (&$laravelLock): bool {
+            if (! class_exists(Cache::class)) {
+                return true;
+            }
+            try {
+                $laravelLock = Cache::lock($k, $ttl);
+
+                return (bool) $laravelLock->get();
+            } catch (Throwable) {
+                $laravelLock = null;
+
+                return true;
+            }
+        };
+        $releaseLock = $driver['lock_release'] ?? static function (string $k) use (&$laravelLock): void {
+            if ($laravelLock !== null) {
+                try {
+                    $laravelLock->release();
+                } catch (Throwable) {
+                    // Non-fatal
+                }
+                $laravelLock = null;
+            }
+        };
+
+        $attachMeta = static function (array $payload, bool $cached, bool $stale, bool $coalesced, int $refreshedTs) use ($now, $freshTtl): array {
+            $age = max(0, $now - $refreshedTs);
+            $payload['_meta'] = [
+                'cached' => $cached,
+                'stale' => $stale,
+                'coalesced' => $coalesced,
+                'freshness' => $stale ? 'stale' : 'fresh',
+                'refreshed_at' => gmdate('c', $refreshedTs),
+                'age_seconds' => $age,
+                'ttl_seconds' => $freshTtl,
+            ];
+
+            return $payload;
+        };
+
+        $existing = $get($cacheKey);
+        $hasValidEnvelope = is_array($existing) && is_array($existing['data'] ?? null) && isset($existing['refreshed_ts']);
+
+        if (! $forceRefresh && $hasValidEnvelope) {
+            $age = max(0, $now - (int) $existing['refreshed_ts']);
+            if ($age <= $freshTtl) {
+                return $attachMeta($existing['data'], true, false, false, (int) $existing['refreshed_ts']);
+            }
+        }
+
+        // Single-flight refresh lock to prevent stampedes when 25+ engineers open the same site tab together
+        $acquired = (bool) $acquireLock($lockKey, 15);
+        if (! $acquired) {
+            // Stale-while-revalidate: immediately return last known snapshot without stalling the worker
+            if ($hasValidEnvelope) {
+                return $attachMeta($existing['data'], true, true, true, (int) $existing['refreshed_ts']);
+            }
+
+            // Cold-start contention: wait briefly for the winning worker to populate the shared cache
+            if (isset($driver['wait_for_fill'])) {
+                $filled = ($driver['wait_for_fill'])($cacheKey);
+                if (is_array($filled) && is_array($filled['data'] ?? null) && isset($filled['refreshed_ts'])) {
+                    return $attachMeta($filled['data'], true, false, true, (int) $filled['refreshed_ts']);
+                }
+            } else {
+                for ($attempt = 0; $attempt < 6; $attempt++) {
+                    usleep(150_000);
+                    $filled = $get($cacheKey);
+                    if (is_array($filled) && is_array($filled['data'] ?? null) && isset($filled['refreshed_ts'])) {
+                        return $attachMeta($filled['data'], true, false, true, (int) $filled['refreshed_ts']);
+                    }
+                }
+            }
+
+            // Fallback compute if lock holder failed or timed out without writing
+            $fresh = $compute();
+            $put($cacheKey, ['data' => $fresh, 'refreshed_ts' => $now], $staleTtl);
+
+            return $attachMeta($fresh, false, false, false, $now);
+        }
+
+        try {
+            // Double-check cache after acquiring lock in case another worker just populated it
+            if (! $forceRefresh) {
+                $rechecked = $get($cacheKey);
+                if (is_array($rechecked) && is_array($rechecked['data'] ?? null) && isset($rechecked['refreshed_ts'])) {
+                    $age = max(0, $now - (int) $rechecked['refreshed_ts']);
+                    if ($age <= $freshTtl) {
+                        return $attachMeta($rechecked['data'], true, false, true, (int) $rechecked['refreshed_ts']);
+                    }
+                }
+            }
+
+            $fresh = $compute();
+            $put($cacheKey, ['data' => $fresh, 'refreshed_ts' => $now], $staleTtl);
+
+            return $attachMeta($fresh, false, false, false, $now);
+        } finally {
+            $releaseLock($lockKey);
+        }
+    }
+
+    /**
+     * Progressive async loader for heavy per-domain Site Detail tabs with RBAC-scoped shared
+     * caching, single-flight stampede locking, and stale-while-revalidate metadata.
      *
      * @return array<string, mixed>
      */
-    public function loadSiteSection(int $locationId, string $section, mixed $user = null): array
+    public function loadSiteSection(int $locationId, string $section, mixed $user = null, bool $forceRefresh = false): array
     {
         $deviceIds = AccessGuard::authorizedDeviceIdsForLocation($locationId, $user);
         if ($deviceIds === []) {
-            return ['section' => $section, 'items' => [], 'note' => 'No authorized devices in this site.'];
+            return [
+                'section' => $section,
+                'items' => [],
+                'note' => 'No authorized devices in this site.',
+                '_meta' => [
+                    'cached' => false,
+                    'stale' => false,
+                    'coalesced' => false,
+                    'freshness' => 'fresh',
+                    'refreshed_at' => gmdate('c'),
+                    'age_seconds' => 0,
+                    'ttl_seconds' => 0,
+                ],
+            ];
         }
 
-        return match ($section) {
-            'wan' => $this->loadWanSection($deviceIds),
-            'traffic' => $this->loadTrafficSection($deviceIds),
-            'changes' => $this->loadChangesSection($deviceIds),
-            'incidents' => $this->loadIncidentsSection($deviceIds),
-            'security' => $this->loadSecurityLifecycleSection($deviceIds),
-            'compliance' => $this->loadComplianceDocsSection($locationId, $deviceIds),
-            'contacts' => $this->loadContactsAndAppSection($locationId, $deviceIds),
-            default => ['section' => $section, 'items' => [], 'note' => 'Unknown section'],
-        };
+        $keys = self::buildSectionCacheKeys($locationId, $section, $deviceIds);
+        $freshTtl = self::SECTION_FRESH_TTLS[$section] ?? 60;
+
+        return self::resolveCachedSection(
+            $keys['cache_key'],
+            $keys['lock_key'],
+            $freshTtl,
+            self::SECTION_STALE_TTL,
+            fn (): array => match ($section) {
+                'wan' => $this->loadWanSection($deviceIds),
+                'traffic' => $this->loadTrafficSection($deviceIds),
+                'changes' => $this->loadChangesSection($deviceIds),
+                'incidents' => $this->loadIncidentsSection($deviceIds),
+                'security' => $this->loadSecurityLifecycleSection($deviceIds),
+                'compliance' => $this->loadComplianceDocsSection($locationId, $deviceIds),
+                'contacts' => $this->loadContactsAndAppSection($locationId, $deviceIds),
+                default => ['section' => $section, 'items' => [], 'note' => 'Unknown section'],
+            },
+            $forceRefresh,
+        );
     }
 
     /**

@@ -1127,4 +1127,222 @@ final class CustomMapLayoutTest extends TestCase
         $this->assertCount(1, $isolated);
         $this->assertSame('trunk-only-box', $isolated[0]['hostname']);
     }
+
+    public function test_fdb_identical_candidates_with_different_port_ids_produce_ambiguous_attachment(): void
+    {
+        $now = strtotime('2026-06-01 10:01:00');
+        $devices = [
+            1 => ['device_id' => 1, 'hostname' => 'SW01', 'sysName' => 'SW01', 'status' => 1, 'type' => 'network', 'os' => 'aos8'],
+            2 => ['device_id' => 2, 'hostname' => 'SW02', 'sysName' => 'SW02', 'status' => 1, 'type' => 'network', 'os' => 'aos8'],
+            3 => ['device_id' => 3, 'hostname' => 'plc-line-04', 'sysName' => 'plc-line-04', 'status' => 1, 'type' => 'appliance', 'os' => 'generic'],
+        ];
+        $existingLinks = [
+            ['local_device_id' => 1, 'local_port_id' => 149, 'remote_device_id' => 2, 'remote_port_id' => 249, 'remote_hostname' => 'SW02', 'local_ifName' => '1/1/49', 'remote_port' => '1/1/49', 'protocol' => 'LLDP', 'ifSpeed' => 10e9, 'ifOperStatus' => 'up'],
+        ];
+        $unlinkedMacs = [
+            3 => ['aabbccddeeff' => ['source' => 'FDB', 'remote_port' => 'eth0']],
+        ];
+        // Two completely identical physical candidates differing ONLY by database port_id (1001 vs 9999)
+        $fdbRows = [
+            ['device_id' => 1, 'port_id' => 1001, 'mac_address' => 'aabbccddeeff', 'ifName' => '1/1/12', 'ifDescr' => '1/1/12', 'ifOperStatus' => 'up', 'ifSpeed' => 1e9, 'util_pct' => 1.0, 'updated_at' => '2026-06-01 10:00:00'],
+            ['device_id' => 2, 'port_id' => 9999, 'mac_address' => 'aabbccddeeff', 'ifName' => '1/1/17', 'ifDescr' => '1/1/17', 'ifOperStatus' => 'up', 'ifSpeed' => 1e9, 'util_pct' => 1.0, 'updated_at' => '2026-06-01 10:00:00'],
+        ];
+        $portMacCounts = [1001 => 1, 9999 => 1];
+
+        $analysis = SiteLldpTopologyService::analyzeFdbArpFallback(
+            $devices,
+            $existingLinks,
+            $unlinkedMacs,
+            $fdbRows,
+            $portMacCounts,
+            [],
+            [],
+            [],
+            ['now' => $now, 'polling_interval_seconds' => 300, 'validity_seconds' => 3600],
+        );
+
+        // Must NOT draw a guessed physical wire via lower port_id tie-breaker!
+        $this->assertSame([], $analysis['links'], 'Tied candidates differing only by port_id must NOT draw an arbitrary physical link');
+        $this->assertCount(1, $analysis['ambiguous']);
+        $amb = $analysis['ambiguous'][0];
+        $this->assertSame(3, $amb['device_id']);
+        $this->assertSame('plc-line-04', $amb['hostname']);
+        $this->assertSame('ambiguous', $amb['confidence']);
+        $this->assertSame(0, $amb['score_delta']);
+        $this->assertSame('current', $amb['freshness']);
+        $this->assertNotNull($amb['best']);
+        $this->assertNotNull($amb['second_best']);
+        $this->assertSame($amb['best']['score'], $amb['second_best']['score']);
+        $this->assertStringContainsString('Ambiguous', $amb['selection_reason']);
+        $this->assertCount(2, $amb['candidates']);
+
+        // Backward-compatible wrapper also withholds the guessed link
+        $this->assertSame([], SiteLldpTopologyService::inferFdbArpFallbackLinks(
+            $devices,
+            $existingLinks,
+            $unlinkedMacs,
+            $fdbRows,
+            $portMacCounts,
+            [],
+            [],
+            [],
+            ['now' => $now],
+        ));
+    }
+
+    public function test_fdb_freshness_weights_score_and_excludes_expired_into_historical_observations(): void
+    {
+        $now = strtotime('2026-06-01 12:00:00');
+
+        // Verify explicit 4-tier freshness classification + unknown schema fallback
+        $cur = SiteLldpTopologyService::classifyObservationFreshness('2026-06-01 11:57:00', $now, 300, 3600);
+        $red = SiteLldpTopologyService::classifyObservationFreshness('2026-06-01 11:48:00', $now, 300, 3600);
+        $stl = SiteLldpTopologyService::classifyObservationFreshness('2026-06-01 11:25:00', $now, 300, 3600);
+        $exp = SiteLldpTopologyService::classifyObservationFreshness('2026-06-01 09:00:00', $now, 300, 3600);
+        $unk = SiteLldpTopologyService::classifyObservationFreshness(null, $now, 300, 3600);
+
+        $this->assertSame('current', $cur['tier']);
+        $this->assertSame(15, $cur['score_delta']);
+        $this->assertFalse($cur['excluded']);
+
+        $this->assertSame('reduced', $red['tier']);
+        $this->assertSame(0, $red['score_delta']);
+        $this->assertFalse($red['excluded']);
+
+        $this->assertSame('stale', $stl['tier']);
+        $this->assertSame(-25, $stl['score_delta']);
+        $this->assertFalse($stl['excluded']);
+
+        $this->assertSame('expired', $exp['tier']);
+        $this->assertTrue($exp['excluded']);
+
+        $this->assertSame('unknown', $unk['tier']);
+        $this->assertSame(0, $unk['score_delta']);
+        $this->assertFalse($unk['excluded']);
+
+        // Current observation on distribution switch MUST beat stale observation on access switch
+        $devices = [
+            1 => ['device_id' => 1, 'hostname' => 'sw-dist-01', 'sysName' => 'sw-dist-01', 'status' => 1, 'type' => 'network', 'os' => 'aos8'],
+            2 => ['device_id' => 2, 'hostname' => 'sw-acc-01', 'sysName' => 'sw-acc-01', 'status' => 1, 'type' => 'network', 'os' => 'aos6'],
+            3 => ['device_id' => 3, 'hostname' => 'cam-gate-01', 'sysName' => 'cam-gate-01', 'status' => 1, 'type' => 'appliance', 'os' => 'generic'],
+            4 => ['device_id' => 4, 'hostname' => 'old-scanner-02', 'sysName' => 'old-scanner-02', 'status' => 1, 'type' => 'appliance', 'os' => 'generic'],
+        ];
+        $existingLinks = [
+            ['local_device_id' => 1, 'local_port_id' => 101, 'remote_device_id' => 2, 'remote_port_id' => 201, 'remote_hostname' => 'sw-acc-01', 'local_ifName' => '1/1/1', 'remote_port' => '1/1/49', 'protocol' => 'LLDP', 'ifSpeed' => 10e9, 'ifOperStatus' => 'up'],
+        ];
+        $unlinkedMacs = [
+            3 => ['aabbccdd0003' => ['source' => 'FDB', 'remote_port' => 'eth0']],
+            4 => ['aabbccdd0004' => ['source' => 'FDB', 'remote_port' => 'eth0']],
+        ];
+        $fdbRows = [
+            // cam-gate-01: stale (35m old) on access switch (+12 role, -25 stale) vs current (2m old) on dist switch (+6 role, +15 current)
+            ['device_id' => 2, 'port_id' => 212, 'mac_address' => 'aabbccdd0003', 'ifName' => '1/1/12', 'ifDescr' => '1/1/12', 'ifOperStatus' => 'up', 'ifSpeed' => 1e9, 'updated_at' => '2026-06-01 11:25:00'],
+            ['device_id' => 1, 'port_id' => 112, 'mac_address' => 'aabbccdd0003', 'ifName' => '1/1/12', 'ifDescr' => '1/1/12', 'ifOperStatus' => 'up', 'ifSpeed' => 1e9, 'updated_at' => '2026-06-01 11:58:00'],
+            // old-scanner-02: 3 hours old (> 3600s validity window) -> MUST be excluded from current links, retained in historical!
+            ['device_id' => 2, 'port_id' => 215, 'mac_address' => 'aabbccdd0004', 'ifName' => '1/1/15', 'ifDescr' => '1/1/15', 'ifOperStatus' => 'up', 'ifSpeed' => 1e9, 'updated_at' => '2026-06-01 09:00:00'],
+        ];
+
+        $res = SiteLldpTopologyService::analyzeFdbArpFallback(
+            $devices,
+            $existingLinks,
+            $unlinkedMacs,
+            $fdbRows,
+            [212 => 1, 112 => 1, 215 => 1],
+            [],
+            [],
+            [],
+            ['now' => $now, 'polling_interval_seconds' => 300, 'validity_seconds' => 3600],
+        );
+
+        $this->assertCount(1, $res['links'], 'Only cam-gate-01 should produce a current link; expired old-scanner-02 must be excluded');
+        $this->assertSame(1, $res['links'][0]['local_device_id'], 'Current observation on sw-dist-01 must beat stale observation on sw-acc-01');
+        $this->assertSame('high', $res['links'][0]['inferred_confidence']);
+        $this->assertSame('current', $res['links'][0]['inferred_freshness']);
+        $this->assertGreaterThanOrEqual(30, $res['links'][0]['inferred_score_delta']);
+
+        // Expired sighting must remain available in historical for incident troubleshooting!
+        $this->assertCount(1, $res['historical']);
+        $this->assertSame(4, $res['historical'][0]['device_id']);
+        $this->assertSame('old-scanner-02', $res['historical'][0]['hostname']);
+        $this->assertSame('sw-acc-01', $res['historical'][0]['switch_hostname']);
+        $this->assertSame('1/1/15', $res['historical'][0]['port']);
+        $this->assertSame('expired', $res['historical'][0]['freshness']);
+        $this->assertSame(10800, $res['historical'][0]['age_seconds']);
+    }
+
+    public function test_fdb_and_arp_unknown_port_state_stays_unknown_without_up_bonus(): void
+    {
+        $this->assertSame('up', SiteLldpTopologyService::classifyPortOperState('up'));
+        $this->assertSame('down', SiteLldpTopologyService::classifyPortOperState('down'));
+        $this->assertSame('down', SiteLldpTopologyService::classifyPortOperState('lowerLayerDown'));
+        $this->assertSame('unknown', SiteLldpTopologyService::classifyPortOperState(null));
+        $this->assertSame('unknown', SiteLldpTopologyService::classifyPortOperState(''));
+        $this->assertSame('unknown', SiteLldpTopologyService::classifyPortOperState('unknown'));
+
+        $now = strtotime('2026-06-01 10:01:00');
+        $devices = [
+            1 => ['device_id' => 1, 'hostname' => 'sw-acc-01', 'sysName' => 'sw-acc-01', 'status' => 1, 'type' => 'network', 'os' => 'aos8'],
+            2 => ['device_id' => 2, 'hostname' => 'sw-acc-02', 'sysName' => 'sw-acc-02', 'status' => 1, 'type' => 'network', 'os' => 'aos8'],
+            3 => ['device_id' => 3, 'hostname' => 'sensor-a', 'sysName' => 'sensor-a', 'status' => 1, 'type' => 'appliance', 'os' => 'generic'],
+            4 => ['device_id' => 4, 'hostname' => 'sensor-b', 'sysName' => 'sensor-b', 'status' => 1, 'type' => 'appliance', 'os' => 'generic'],
+            5 => ['device_id' => 5, 'hostname' => 'ups-arp-unk', 'sysName' => 'ups-arp-unk', 'status' => 1, 'type' => 'power', 'os' => 'apc'],
+        ];
+        $existingLinks = [
+            ['local_device_id' => 1, 'local_port_id' => 149, 'remote_device_id' => 2, 'remote_port_id' => 249, 'remote_hostname' => 'sw-acc-02', 'local_ifName' => '1/1/49', 'remote_port' => '1/1/49', 'protocol' => 'LLDP', 'ifSpeed' => 10e9, 'ifOperStatus' => 'up'],
+        ];
+        $unlinkedMacs = [
+            3 => ['aabbccdd1111' => ['source' => 'FDB', 'remote_port' => 'eth0']],
+            4 => ['aabbccdd2222' => ['source' => 'FDB', 'remote_port' => 'eth0']],
+        ];
+        $fdbRows = [
+            // sensor-a: SW1 has missing ifOperStatus (unknown -> 0) vs SW2 has confirmed UP (+20) -> SW2 must win by +20!
+            ['device_id' => 1, 'port_id' => 101, 'mac_address' => 'aabbccdd1111', 'ifName' => '1/1/1', 'ifDescr' => '1/1/1', 'ifOperStatus' => null, 'ifSpeed' => 1e9, 'updated_at' => '2026-06-01 10:00:00'],
+            ['device_id' => 2, 'port_id' => 201, 'mac_address' => 'aabbccdd1111', 'ifName' => '1/1/1', 'ifDescr' => '1/1/1', 'ifOperStatus' => 'up', 'ifSpeed' => 1e9, 'updated_at' => '2026-06-01 10:00:00'],
+            // sensor-b: only seen on port with missing ifOperStatus -> state must stay 'unknown', NOT 'up' (and confidence != 'high')!
+            ['device_id' => 1, 'port_id' => 102, 'mac_address' => 'aabbccdd2222', 'ifName' => '1/1/2', 'ifDescr' => '1/1/2', 'ifSpeed' => 1e9, 'updated_at' => '2026-06-01 10:00:00'],
+        ];
+        // ups-arp-unk: direct ARP port has missing/null ifOperStatus -> must NOT be assumed UP!
+        $directArpRows = [
+            ['device_id' => 1, 'port_id' => 105, 'mac_address' => 'aabbccdd5555', 'unlinked_device_id' => 5, 'ifName' => 'ether5', 'ifDescr' => 'ether5', 'ifOperStatus' => null, 'ifSpeed' => 1e9],
+        ];
+
+        $res = SiteLldpTopologyService::analyzeFdbArpFallback(
+            $devices,
+            $existingLinks,
+            $unlinkedMacs,
+            $fdbRows,
+            [101 => 1, 201 => 1, 102 => 1],
+            $directArpRows,
+            [105 => 1],
+            [],
+            ['now' => $now],
+        );
+
+        $byRemote = [];
+        foreach ($res['links'] as $l) {
+            $byRemote[$l['remote_device_id']] = $l;
+        }
+        // Confirmed UP beats missing/unknown by exactly +20 pts (no arbitrary tie!)
+        $this->assertArrayHasKey(3, $byRemote);
+        $this->assertSame(2, $byRemote[3]['local_device_id']);
+        $this->assertSame(20, $byRemote[3]['inferred_score_delta']);
+        $this->assertSame('up', $byRemote[3]['inferred_port_state']);
+        $this->assertSame('unknown', $byRemote[3]['inferred_second_best']['port_state']);
+
+        // Missing port state stays explicitly 'unknown' (no +20 UP bonus, medium confidence instead of high)
+        $this->assertArrayHasKey(4, $byRemote);
+        $this->assertSame('unknown', $byRemote[4]['inferred_port_state']);
+        $this->assertSame('unknown', $byRemote[4]['ifOperStatus']);
+        $this->assertSame('medium', $byRemote[4]['inferred_confidence']);
+        $this->assertSame($byRemote[3]['inferred_score'] - 20, $byRemote[4]['inferred_score']);
+
+        // Direct physical ARP with unknown port state is rejected (not assumed UP)
+        $this->assertArrayNotHasKey(5, $byRemote);
+
+        // layoutGraph marks unknown-state inferred adjacency explicitly as 'unknown' (neither 'up' nor 'down')
+        $graph = SiteLldpTopologyService::layoutGraph($devices, array_merge($existingLinks, $res['links']));
+        $sensorBAdj = array_values(array_filter($graph['adjacencies'], static fn (array $a): bool => (int) ($a['remote_device_id'] ?? 0) === 4));
+        $this->assertCount(1, $sensorBAdj);
+        $this->assertSame('unknown', $sensorBAdj[0]['status']);
+    }
 }

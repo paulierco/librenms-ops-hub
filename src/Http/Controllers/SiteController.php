@@ -279,6 +279,13 @@ final class SiteController extends Controller
             return response()->json(['error' => 'Invalid section'], 400);
         }
 
-        return response()->json($sitesService->loadSiteSection($locationId, $section, $request->user()));
+        $payload = $sitesService->loadSiteSection($locationId, $section, $request->user(), $request->boolean('refresh'));
+        $meta = is_array($payload['_meta'] ?? null) ? $payload['_meta'] : [];
+        $cacheHdr = ! empty($meta['stale']) ? 'STALE' : (! empty($meta['cached']) ? 'HIT' : 'MISS');
+
+        return response()->json($payload, 200, [
+            'X-OpsHub-Cache' => $cacheHdr,
+            'X-OpsHub-Freshness' => (string) ($meta['freshness'] ?? 'fresh'),
+        ]);
     }
 }

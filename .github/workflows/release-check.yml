@@ -1,0 +1,30 @@
+name: Release Consistency Check
+
+on:
+  push:
+    branches: [main]
+    tags:
+      - 'v*.*.*'
+      - '[0-9]*.*.*'
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: json, mbstring
+      - name: Verify release version, README, CHANGELOG, composer metadata & upgrade docs
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            php scripts/verify-release.php --tag="${GITHUB_REF_NAME}"
+          else
+            php scripts/verify-release.php
+          fi
