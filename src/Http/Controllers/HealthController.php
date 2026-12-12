@@ -22,11 +22,13 @@ final class HealthController extends Controller
         $user = $request->user();
         $force = $request->boolean('refresh') && AccessGuard::isAdmin($user);
         $health = $healthService->getHealth($force);
+        $dependencyImpact = IntegrationHealthService::buildDependencyImpactGraph($health['items'] ?? []);
 
         return view('ops-hub::health.index', [
             'activeTab' => 'health',
             'isAdmin' => AccessGuard::isAdmin($user),
             'health' => $health,
+            'dependencyImpact' => $dependencyImpact,
             'storageDriver' => $store->storageDriver(),
             'settings' => SettingsStore::all(),
         ]);

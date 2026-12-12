@@ -119,4 +119,46 @@ final class IntegrationHealthServiceTest extends TestCase
         $none = IntegrationHealthService::resolveLlmTarget([], []);
         self::assertFalse($none['configured']);
     }
+
+    public function testDependencyImpactGraphExplainsNautobotFailureAndCoverage(): void
+    {
+        $graph = IntegrationHealthService::buildDependencyImpactGraph([
+            ['key' => 'librenms_core', 'name' => 'LibreNMS Core DB & Pollers', 'status' => 'operational'],
+            ['key' => 'nautobot', 'name' => 'Nautobot', 'status' => 'unavailable', 'summary' => 'Connection timed out'],
+            ['key' => 'graylog', 'name' => 'Graylog', 'status' => 'operational'],
+            ['key' => 'webssh', 'name' => 'WebSSH', 'status' => 'disabled'],
+        ]);
+
+        self::assertSame('partially_operational', $graph['ops_hub_status']);
+        self::assertSame('reduced', $graph['ai_evidence_coverage']);
+        self::assertSame(67, $graph['coverage_pct']);
+        self::assertCount(1, $graph['affected_integrations']);
+        self::assertSame('nautobot', $graph['affected_integrations'][0]['key']);
+        self::assertContains('Physical documentation stale', $graph['affected_integrations'][0]['consequences']);
+        self::assertContains('Cable traces unavailable', $graph['affected_integrations'][0]['consequences']);
+        self::assertContains('Lifecycle information unavailable', $graph['affected_integrations'][0]['consequences']);
+        self::assertContains('SNMP, Device & Poller Telemetry', $graph['trustworthy_dimensions']);
+        self::assertContains('Centralized Syslog & Event Correlation', $graph['trustworthy_dimensions']);
+        self::assertStringContainsString('flowchart TD', $graph['mermaid']);
+        self::assertStringContainsString('Nautobot unavailable', $graph['mermaid']);
+        self::assertStringContainsString('Ops Hub partially operational', $graph['mermaid']);
+        self::assertStringContainsString('AI reports reduced evidence coverage', $graph['mermaid']);
+    }
+
+    public function testDependencyImpactGraphFullOperationalAndRegionHelper(): void
+    {
+        $graph = IntegrationHealthService::buildDependencyImpactGraph([
+            ['key' => 'librenms_core', 'name' => 'LibreNMS Core DB & Pollers', 'status' => 'operational'],
+            ['key' => 'nautobot', 'name' => 'Nautobot', 'status' => 'operational'],
+        ]);
+
+        self::assertSame('operational', $graph['ops_hub_status']);
+        self::assertSame('full', $graph['ai_evidence_coverage']);
+        self::assertSame(100, $graph['coverage_pct']);
+        self::assertSame([], $graph['affected_integrations']);
+        self::assertStringContainsString('Ops Hub fully operational', $graph['mermaid']);
+
+        self::assertSame('EMEA', IntegrationHealthService::resolveSiteRegion(['region' => 'EMEA', 'location_name' => 'Site-A']));
+        self::assertSame('West', IntegrationHealthService::resolveSiteRegion(['location_name' => 'West - Core DC']));
+    }
 }

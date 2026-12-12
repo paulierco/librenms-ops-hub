@@ -87,6 +87,78 @@
         @endforeach
     </div>
 
+    {{-- #17 Integration Dependency & Operational Impact Visualization --}}
+    @if(!empty($dependencyImpact))
+        @php
+            $impOps = (string) ($dependencyImpact['ops_hub_status'] ?? 'operational');
+            $impBadge = match($impOps) {
+                'degraded' => 'oh-b-crit',
+                'partially_operational' => 'oh-b-warn',
+                default => 'oh-b-ok',
+            };
+            $impCov = (int) ($dependencyImpact['coverage_pct'] ?? 100);
+        @endphp
+        <div class="oh-sub" style="margin-top:16px;padding:14px 16px">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px">
+                <div>
+                    <strong style="font-size:14px"><i class="fa fa-sitemap" style="color:#60a5fa"></i> Operational Dependency &amp; Evidence Impact</strong>
+                    <div class="oh-muted" style="font-size:12px">Shows how degraded or unavailable integrations affect Ops Hub and AI investigation coverage.</div>
+                </div>
+                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                    <span class="oh-badge {{ $impBadge }}">{{ $dependencyImpact['ops_hub_label'] ?? 'Ops Hub operational' }}</span>
+                    <span class="oh-badge {{ $impCov < 100 ? 'oh-b-warn' : 'oh-b-ok' }}">Evidence Coverage: {{ $impCov }}%</span>
+                </div>
+            </div>
+
+            <div style="display:grid;grid-template-columns:minmax(320px, 1.4fr) minmax(260px, 1fr);gap:14px;align-items:start">
+                <div style="background:var(--oh-card);border:1px solid var(--oh-border);border-radius:8px;padding:12px;overflow-x:auto">
+                    <div class="mermaid" id="ohDependencyMermaid">{{ $dependencyImpact['mermaid'] ?? '' }}</div>
+                </div>
+                <div style="display:flex;flex-direction:column;gap:10px">
+                    <div style="background:var(--oh-card);border:1px solid var(--oh-border);border-radius:8px;padding:11px 13px">
+                        <div style="font-size:12px;font-weight:700;color:#10b981;margin-bottom:6px">
+                            <i class="fa fa-check-circle"></i> Trustworthy Evidence Dimensions ({{ count($dependencyImpact['trustworthy_dimensions'] ?? []) }})
+                        </div>
+                        @if(!empty($dependencyImpact['trustworthy_dimensions']))
+                            <ul style="margin:0;padding-left:18px;font-size:12px;line-height:1.55">
+                                @foreach($dependencyImpact['trustworthy_dimensions'] as $dim)
+                                    <li>{{ $dim }}</li>
+                                @endforeach
+                            </ul>
+                        @else
+                            <div class="oh-muted" style="font-size:12px">No operational dimensions reported.</div>
+                        @endif
+                    </div>
+
+                    @if(!empty($dependencyImpact['affected_integrations']))
+                        <div style="background:var(--oh-card);border:1px solid rgba(239,68,68,.35);border-radius:8px;padding:11px 13px">
+                            <div style="font-size:12px;font-weight:700;color:#f59e0b;margin-bottom:6px">
+                                <i class="fa fa-exclamation-triangle"></i> Reduced / Missing Evidence ({{ count($dependencyImpact['affected_integrations']) }})
+                            </div>
+                            @foreach($dependencyImpact['affected_integrations'] as $aff)
+                                <div style="margin-bottom:8px;padding-bottom:8px;border-bottom:1px solid var(--oh-border)">
+                                    <div style="font-size:12.5px;font-weight:700">
+                                        {{ $aff['name'] }}
+                                        <span class="oh-badge {{ ($aff['status'] ?? '') === 'degraded' ? 'oh-b-warn' : 'oh-b-crit' }}" style="margin-left:4px">{{ ucfirst((string) ($aff['status'] ?? 'unavailable')) }}</span>
+                                    </div>
+                                    <ul style="margin:4px 0 0;padding-left:18px;font-size:11.5px" class="oh-muted">
+                                        @foreach($aff['consequences'] ?? [] as $c)
+                                            <li>{{ $c }}</li>
+                                        @endforeach
+                                    </ul>
+                                </div>
+                            @endforeach
+                        </div>
+                    @else
+                        <div style="background:var(--oh-card);border:1px solid rgba(16,185,129,.3);border-radius:8px;padding:11px 13px;font-size:12px" class="oh-muted">
+                            <i class="fa fa-shield" style="color:#10b981"></i> All active integrations are operational. Ops Hub and AI investigations have full evidence coverage.
+                        </div>
+                    @endif
+                </div>
+            </div>
+        </div>
+    @endif
+
     {{-- Tucked-away Technical Details (Background Jobs) --}}
     <details style="margin-top:14px;padding-top:10px;border-top:1px solid var(--oh-border)">
         <summary class="oh-muted" style="cursor:pointer;font-size:12px;font-weight:600">Background Job Status</summary>
@@ -117,6 +189,38 @@ document.getElementById('ohProbeNowBtn')?.addEventListener('click', function() {
         .then(() => window.location.reload())
         .catch(() => { btn.disabled = false; btn.innerHTML = '<i class="fa fa-refresh"></i> Probe Now'; });
 });
+</script>
+@endif
+
+@if(!empty($dependencyImpact['mermaid']))
+<script>
+(function() {
+    const el = document.getElementById('ohDependencyMermaid');
+    if (!el) return;
+    function renderGraph() {
+        if (!window.mermaid) return;
+        try {
+            window.mermaid.initialize({
+                startOnLoad: false,
+                theme: document.documentElement.classList.contains('dark') ? 'dark' : 'neutral',
+                securityLevel: 'antiscript',
+                flowchart: { htmlLabels: false, useMaxWidth: true }
+            });
+            window.mermaid.run({ nodes: [el] });
+        } catch (e) {
+            // Keep readable Mermaid source text if rendering fails
+        }
+    }
+    if (window.mermaid) {
+        renderGraph();
+    } else {
+        const s = document.createElement('script');
+        s.src = 'https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js';
+        s.async = true;
+        s.onload = renderGraph;
+        document.head.appendChild(s);
+    }
+})();
 </script>
 @endif
 @endsection

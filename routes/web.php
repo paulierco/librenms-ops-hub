@@ -14,6 +14,7 @@ use LibreNMS\Plugins\OpsHub\Http\Controllers\ToolController;
 Route::middleware(['web', 'auth'])->prefix('/plugin/ops-hub')->name('ops_hub.')->group(function (): void {
     // 1. Overview — Problems-First NOC Command Center & Tool Launchpad
     Route::get('/', [HubController::class, 'index'])->name('index');
+    Route::get('/wallboard', [HubController::class, 'wallboard'])->name('wallboard');
     Route::get('/wallboard/data', [HubController::class, 'wallboardData'])->name('wallboard.data');
     Route::get('/search', [HubController::class, 'search'])->name('search');
     Route::get('/device/{deviceId}/actions', [HubController::class, 'deviceActions'])

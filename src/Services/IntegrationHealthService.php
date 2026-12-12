@@ -259,6 +259,341 @@ final class IntegrationHealthService
     }
 
     /**
+     * #17 Integration Dependency & Operational Impact Graph:
+     * Translates integration health states into concrete operational consequences,
+     * trustworthy vs. degraded evidence dimensions, and a deterministic Mermaid flowchart.
+     *
+     * @param array<int, array<string, mixed>> $items
+     * @return array{
+     *   ops_hub_status: 'operational'|'partially_operational'|'degraded',
+     *   ops_hub_label: string,
+     *   ai_evidence_coverage: 'full'|'reduced'|'unavailable',
+     *   ai_coverage_label: string,
+     *   coverage_pct: int,
+     *   affected_integrations: array<int, array{
+     *     key: string,
+     *     name: string,
+     *     status: string,
+     *     summary: string,
+     *     consequences: array<int, string>,
+     *     degraded_dimensions: array<int, string>
+     *   }>,
+     *   trustworthy_dimensions: array<int, string>,
+     *   degraded_dimensions: array<int, string>,
+     *   mermaid: string
+     * }
+     */
+    public static function buildDependencyImpactGraph(array $items): array
+    {
+        $catalog = [
+            'librenms_core' => [
+                'dimension' => 'SNMP, Device & Poller Telemetry',
+                'consequences' => [
+                    'Live device availability stale',
+                    'Interface counters and alerts unavailable',
+                    'Site health scores cannot refresh',
+                ],
+                'critical' => true,
+            ],
+            'nautobot' => [
+                'dimension' => 'Physical Inventory, Cabling & Lifecycle',
+                'consequences' => [
+                    'Physical documentation stale',
+                    'Cable traces unavailable',
+                    'Lifecycle information unavailable',
+                ],
+                'critical' => false,
+            ],
+            'graylog' => [
+                'dimension' => 'Centralized Syslog & Event Correlation',
+                'consequences' => [
+                    'Syslog correlation unavailable',
+                    'Historical flap and NAC logs missing',
+                    'Cross-device event timeline incomplete',
+                ],
+                'critical' => false,
+            ],
+            'akvorado-flow' => [
+                'dimension' => 'NetFlow / sFlow Traffic & Capacity',
+                'consequences' => [
+                    'Top-talker and flow breakdown unavailable',
+                    'Congestion attribution limited to SNMP counters',
+                    'Traffic anomaly verification degraded',
+                ],
+                'critical' => false,
+            ],
+            'mtr' => [
+                'dimension' => 'Active Path & Latency Probing',
+                'consequences' => [
+                    'Live hop-by-hop loss and latency unavailable',
+                    'Asymmetric path verification degraded',
+                ],
+                'critical' => false,
+            ],
+            'semaphore' => [
+                'dimension' => 'Change & Automation History',
+                'consequences' => [
+                    'Recent deployment correlation unavailable',
+                    'Automated pre/post-change checks unavailable',
+                ],
+                'critical' => false,
+            ],
+            'webssh' => [
+                'dimension' => 'Live CLI Verification',
+                'consequences' => [
+                    'Direct browser SSH console unavailable',
+                    'Live show-command verification degraded',
+                ],
+                'critical' => false,
+            ],
+            'oxidized' => [
+                'dimension' => 'Config Backup & Drift Diffs',
+                'consequences' => [
+                    'Configuration diff history unavailable',
+                    'Change regression detection degraded',
+                ],
+                'critical' => false,
+            ],
+            'ai' => [
+                'dimension' => 'AI Synthesis & Root-Cause Reasoning',
+                'consequences' => [
+                    'Automated AI triage unavailable',
+                    'Structured RCA reports paused',
+                ],
+                'critical' => false,
+            ],
+            'llm_endpoint' => [
+                'dimension' => 'LLM Inference Backend',
+                'consequences' => [
+                    'Model inference unavailable',
+                    'AI incident summarization paused',
+                ],
+                'critical' => false,
+            ],
+            'local_llm' => [
+                'dimension' => 'LLM Inference Backend',
+                'consequences' => [
+                    'Local model inference unavailable',
+                    'AI incident summarization paused',
+                ],
+                'critical' => false,
+            ],
+            'mcp_gateway' => [
+                'dimension' => 'External MCP Tool Registry',
+                'consequences' => [
+                    'External MCP tools unavailable',
+                    'AI falls back to native LibreNMS tools only',
+                ],
+                'critical' => false,
+            ],
+        ];
+
+        $affected = [];
+        $trustworthyDimensions = [];
+        $degradedDimensions = [];
+        $coreAffected = false;
+        $aiAffected = false;
+        $activeOperational = [];
+
+        foreach ($items as $item) {
+            $key = strtolower(trim((string) ($item['key'] ?? '')));
+            if ($key === '') {
+                continue;
+            }
+            $status = self::normalizeStatus((string) ($item['status'] ?? 'unknown'));
+            if (in_array($status, ['disabled', 'unknown'], true)) {
+                continue;
+            }
+
+            $meta = $catalog[$key] ?? null;
+            $name = trim((string) ($item['name'] ?? $key));
+            $dimension = $meta['dimension'] ?? ($name.' Telemetry');
+
+            if ($status === 'operational') {
+                $trustworthyDimensions[] = $dimension;
+                $activeOperational[] = ['key' => $key, 'name' => $name];
+                continue;
+            }
+
+            $consequences = $meta['consequences'] ?? [
+                $name.' telemetry degraded',
+                'Cross-plugin context incomplete',
+            ];
+            if (! empty($meta['critical'])) {
+                $coreAffected = true;
+            }
+            if (in_array($key, ['ai', 'llm_endpoint', 'local_llm'], true)) {
+                $aiAffected = true;
+            }
+
+            $degradedDimensions[] = $dimension;
+            $affected[] = [
+                'key' => $key,
+                'name' => $name,
+                'status' => $status,
+                'summary' => trim((string) ($item['summary'] ?? '')),
+                'consequences' => $consequences,
+                'degraded_dimensions' => [$dimension],
+            ];
+        }
+
+        $trustworthyDimensions = array_values(array_unique($trustworthyDimensions));
+        $degradedDimensions = array_values(array_unique($degradedDimensions));
+        $totalDims = count($trustworthyDimensions) + count($degradedDimensions);
+        $coveragePct = $totalDims > 0 ? (int) round((count($trustworthyDimensions) / $totalDims) * 100) : 100;
+
+        if ($affected === []) {
+            $opsStatus = 'operational';
+            $opsLabel = 'Ops Hub fully operational';
+        } elseif ($coreAffected || count($affected) >= 3) {
+            $opsStatus = 'degraded';
+            $opsLabel = 'Ops Hub degraded';
+        } else {
+            $opsStatus = 'partially_operational';
+            $opsLabel = 'Ops Hub partially operational';
+        }
+
+        if ($aiAffected) {
+            $aiCoverage = 'unavailable';
+            $aiLabel = 'AI investigation engine unavailable';
+        } elseif ($affected !== []) {
+            $aiCoverage = 'reduced';
+            $aiLabel = 'AI reports reduced evidence coverage ('.$coveragePct.'%)';
+        } else {
+            $aiCoverage = 'full';
+            $aiLabel = 'AI reports full evidence coverage (100%)';
+        }
+
+        $mermaid = self::renderDependencyMermaid($affected, $activeOperational, $opsStatus, $opsLabel, $aiCoverage, $aiLabel);
+
+        return [
+            'ops_hub_status' => $opsStatus,
+            'ops_hub_label' => $opsLabel,
+            'ai_evidence_coverage' => $aiCoverage,
+            'ai_coverage_label' => $aiLabel,
+            'coverage_pct' => $coveragePct,
+            'affected_integrations' => $affected,
+            'trustworthy_dimensions' => $trustworthyDimensions,
+            'degraded_dimensions' => $degradedDimensions,
+            'mermaid' => $mermaid,
+        ];
+    }
+
+    /**
+     * @param array<int, array<string, mixed>> $affected
+     * @param array<int, array{key:string, name:string}> $operational
+     */
+    private static function renderDependencyMermaid(
+        array $affected,
+        array $operational,
+        string $opsStatus,
+        string $opsLabel,
+        string $aiCoverage,
+        string $aiLabel,
+    ): string {
+        $esc = static fn (string $s): string => str_replace(['"', "\r", "\n"], ["'", ' ', ' '], $s);
+        $lines = ['flowchart TD'];
+
+        if ($affected === []) {
+            $shown = array_slice($operational, 0, 6);
+            if ($shown === []) {
+                $lines[] = '    CORE["LibreNMS Core DB & Pollers"] --> OPS["'.$esc($opsLabel).'"]';
+            } else {
+                foreach ($shown as $i => $op) {
+                    $id = 'OK'.$i;
+                    $lines[] = '    '.$id.'["'.$esc($op['name']).' operational"] --> OPS["'.$esc($opsLabel).'"]';
+                }
+            }
+            $lines[] = '    OPS --> AI["'.$esc($aiLabel).'"]';
+            $lines[] = '    classDef ok fill:#065f46,stroke:#10b981,color:#ecfdf5,stroke-width:2px';
+            $lines[] = '    classDef hub fill:#1e3a5f,stroke:#3b82f6,color:#eff6ff,stroke-width:2px';
+            $okIds = array_map(static fn (int $i): string => 'OK'.$i, array_keys($shown));
+            if ($okIds !== []) {
+                $lines[] = '    class '.implode(',', $okIds).' ok';
+            } else {
+                $lines[] = '    class CORE ok';
+            }
+            $lines[] = '    class OPS,AI hub';
+
+            return implode("\n", $lines);
+        }
+
+        $critIds = [];
+        $warnIds = [];
+        $effectIds = [];
+        $idx = 0;
+
+        foreach (array_slice($affected, 0, 4) as $aff) {
+            $srcId = 'INT'.$idx;
+            $statusWord = ($aff['status'] ?? 'unavailable') === 'degraded' ? 'degraded' : 'unavailable';
+            $lines[] = '    '.$srcId.'["'.$esc((string) $aff['name'].' '.$statusWord).'"]';
+            if ($statusWord === 'degraded') {
+                $warnIds[] = $srcId;
+            } else {
+                $critIds[] = $srcId;
+            }
+
+            foreach (array_slice((array) ($aff['consequences'] ?? []), 0, 3) as $cIdx => $consequence) {
+                $effId = 'EFF'.$idx.'_'.$cIdx;
+                $lines[] = '    '.$srcId.' --> '.$effId.'["'.$esc((string) $consequence).'"]';
+                $lines[] = '    '.$effId.' --> OPS["'.$esc($opsLabel).'"]';
+                $effectIds[] = $effId;
+            }
+            $idx++;
+        }
+
+        $lines[] = '    OPS --> AI["'.$esc($aiLabel).'"]';
+        $lines[] = '    classDef crit fill:#7f1d1d,stroke:#ef4444,color:#fef2f2,stroke-width:2px';
+        $lines[] = '    classDef warn fill:#78350f,stroke:#f59e0b,color:#fffbeb,stroke-width:2px';
+        $lines[] = '    classDef effect fill:#1e293b,stroke:#64748b,color:#f1f5f9,stroke-width:1.5px';
+        $lines[] = '    classDef hub fill:#1e3a5f,stroke:#3b82f6,color:#eff6ff,stroke-width:2px';
+
+        if ($critIds !== []) {
+            $lines[] = '    class '.implode(',', $critIds).' crit';
+        }
+        if ($warnIds !== []) {
+            $lines[] = '    class '.implode(',', $warnIds).' warn';
+        }
+        if ($effectIds !== []) {
+            $lines[] = '    class '.implode(',', $effectIds).' effect';
+        }
+        $lines[] = '    class OPS,'.($aiCoverage === 'unavailable' ? '' : 'AI').' hub';
+        if ($aiCoverage === 'unavailable') {
+            $lines[count($lines) - 1] = '    class OPS hub';
+            $lines[] = '    class AI crit';
+        }
+
+        return implode("\n", $lines);
+    }
+
+    /**
+     * Derive a region label for regional wallboard filtering.
+     *
+     * @param array<string, mixed> $site
+     */
+    public static function resolveSiteRegion(array $site): string
+    {
+        foreach (['region', 'country', 'site_group'] as $k) {
+            $v = trim((string) ($site[$k] ?? ''));
+            if ($v !== '') {
+                return $v;
+            }
+        }
+        $name = trim((string) ($site['location_name'] ?? ''));
+        if ($name === '') {
+            return '';
+        }
+        if (str_contains($name, ' - ')) {
+            return trim(explode(' - ', $name, 2)[0]);
+        }
+        if (str_contains($name, ',')) {
+            return trim(explode(',', $name, 2)[0]);
+        }
+
+        return $name;
+    }
+
+    /**
      * @param array<int, array<string, mixed>> $items
      */
     public static function toPrometheus(array $items): string

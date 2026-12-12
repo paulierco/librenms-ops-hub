@@ -135,6 +135,9 @@ body.dark-mode .oh-wrap, body.dark-mode .oh-modal-bg,
             <a href="{{ route('ops_hub.health.index') }}" class="oh-nav-btn {{ ($activeTab ?? '') === 'health' ? 'active' : '' }}">
                 <i class="fa fa-heartbeat"></i> Integration Health
             </a>
+            <a href="{{ route('ops_hub.wallboard') }}" class="oh-nav-btn {{ ($activeTab ?? '') === 'wallboard' ? 'active' : '' }}" title="Open Dedicated 4-Monitor NOC Wallboard">
+                <i class="fa fa-television"></i> Wallboard
+            </a>
             @if(!empty($isAdmin))
                 <a href="{{ route('ops_hub.settings') }}" class="oh-nav-btn {{ ($activeTab ?? '') === 'settings' ? 'active' : '' }}">
                     <i class="fa fa-cog"></i> Settings &amp; Tools

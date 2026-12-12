@@ -169,6 +169,36 @@ final class HubController extends Controller
     }
 
     /**
+     * #18 Dedicated 4-Monitor NOC Wallboard Mode (`/plugin/ops-hub/wallboard`).
+     * Supports `?monitor=1|2|3|4`, `?rotate=0|15|30|60`, and `?region=...`.
+     */
+    public function wallboard(
+        Request $request,
+        SiteAggregatorService $sitesService,
+        IntegrationHealthService $healthService,
+        IncidentHandoverService $incidentService,
+        LanOperationsService $lanService,
+    ): View {
+        $monitor = (int) $request->query('monitor', 1);
+        if ($monitor < 1 || $monitor > 4) {
+            $monitor = 1;
+        }
+        $rotate = max(0, min(600, (int) $request->query('rotate', 0)));
+        $region = trim((string) $request->query('region', ''));
+
+        $payload = $this->buildWallboardPayload($request, $sitesService, $healthService, $incidentService, $lanService, $region);
+
+        return view('ops-hub::hub.wallboard', [
+            'initialMonitor' => $monitor,
+            'initialRotate' => $rotate,
+            'initialRegion' => $region,
+            'payload' => $payload,
+            'dataUrl' => route('ops_hub.wallboard.data'),
+            'hubUrl' => route('ops_hub.index'),
+        ]);
+    }
+
+    /**
      * Lightweight JSON feed for NOC Wallboard refresh without full page reload.
      */
     public function wallboardData(
@@ -178,47 +208,209 @@ final class HubController extends Controller
         IncidentHandoverService $incidentService,
         LanOperationsService $lanService,
     ): JsonResponse {
+        $region = trim((string) $request->query('region', ''));
+        $payload = $this->buildWallboardPayload($request, $sitesService, $healthService, $incidentService, $lanService, $region);
+
+        return response()->json($payload);
+    }
+
+    /**
+     * Build the structured 4-monitor wallboard payload (pure-friendly + backward-compatible keys).
+     *
+     * @return array<string, mixed>
+     */
+    private function buildWallboardPayload(
+        Request $request,
+        SiteAggregatorService $sitesService,
+        IntegrationHealthService $healthService,
+        IncidentHandoverService $incidentService,
+        LanOperationsService $lanService,
+        string $regionFilter = '',
+    ): array {
         $user = $request->user();
         $allowedLocs = AccessGuard::authorizedLocationIds($user);
         $allowedDevs = AccessGuard::authorizedDeviceIds($user);
 
-        $sites = $sitesService->listSites($user);
+        $allSites = $sitesService->listSites($user);
+        $regionsMap = [];
+        foreach ($allSites as $s) {
+            $reg = self::resolveSiteRegion($s);
+            if ($reg !== '') {
+                $regionsMap[$reg] = true;
+            }
+        }
+        $regions = array_keys($regionsMap);
+        sort($regions, SORT_NATURAL | SORT_FLAG_CASE);
+
+        $sites = $regionFilter !== ''
+            ? array_values(array_filter(
+                $allSites,
+                static fn (array $s): bool => strcasecmp(self::resolveSiteRegion($s), $regionFilter) === 0
+            ))
+            : $allSites;
+
+        $regionSiteNames = [];
+        foreach ($sites as $s) {
+            $regionSiteNames[strtolower((string) ($s['location_name'] ?? ''))] = true;
+        }
+
         $health = $healthService->getHealth(false);
-        $incidents = $incidentService->getCorrelatedIncidents($allowedLocs, $allowedDevs, 1, 15);
+        $dependencyImpact = IntegrationHealthService::buildDependencyImpactGraph($health['items'] ?? []);
+        $incidents = $incidentService->getCorrelatedIncidents($allowedLocs, $allowedDevs, 1, 20);
         $lanHealth = $lanService->getLanHealth($allowedLocs, false, $allowedDevs);
 
         $affected = 0;
         $critical = 0;
+        $degraded = 0;
+        $unknown = 0;
         $healthy = 0;
         $online = 0;
         $down = 0;
         $monitored = 0;
         $total = 0;
+        $oldestRefreshTs = null;
+        $affectedSites = [];
+
         foreach ($sites as $s) {
             $st = (string) ($s['status'] ?? 'healthy');
             if ($st === 'critical') {
                 $critical++;
                 $affected++;
-            } elseif ($st === 'degraded' || $st === 'unknown') {
+            } elseif ($st === 'degraded') {
+                $degraded++;
+                $affected++;
+            } elseif ($st === 'unknown') {
+                $unknown++;
                 $affected++;
             } elseif ($st === 'healthy') {
                 $healthy++;
             }
+
+            if (! empty($s['refreshed_at'])) {
+                $rts = strtotime((string) $s['refreshed_at']);
+                if ($rts !== false && ($oldestRefreshTs === null || $rts < $oldestRefreshTs)) {
+                    $oldestRefreshTs = $rts;
+                }
+            }
+
             $on = (int) ($s['devices_online'] ?? 0);
             $dn = (int) ($s['devices_down'] ?? 0);
             $online += $on;
             $down += $dn;
             $monitored += (int) ($s['devices_monitored'] ?? ($on + $dn));
             $total += (int) ($s['devices_total'] ?? ($on + $dn));
+
+            if (in_array($st, ['critical', 'degraded', 'unknown'], true) || $dn > 0 || (int) ($s['alerts_active'] ?? 0) > 0) {
+                $affectedSites[] = [
+                    'location_id' => (int) ($s['location_id'] ?? 0),
+                    'location_name' => (string) ($s['location_name'] ?? 'Unknown'),
+                    'region' => self::resolveSiteRegion($s),
+                    'status' => $st,
+                    'health_score' => isset($s['health_score']) ? (int) $s['health_score'] : null,
+                    'devices_online' => $on,
+                    'devices_down' => $dn,
+                    'alerts_active' => (int) ($s['alerts_active'] ?? 0),
+                ];
+            }
         }
 
-        $hs = $health['summary'] ?? [];
+        usort($affectedSites, static function (array $a, array $b): int {
+            $rank = static fn (string $s): int => match ($s) {
+                'critical' => 0,
+                'degraded' => 1,
+                'unknown' => 2,
+                default => 3,
+            };
+            $cmp = $rank($a['status']) <=> $rank($b['status']);
 
-        return response()->json([
+            return $cmp !== 0 ? $cmp : ($b['devices_down'] <=> $a['devices_down']);
+        });
+
+        $incidentRows = [];
+        foreach ((array) ($incidents['incidents'] ?? []) as $inc) {
+            if (! is_array($inc)) {
+                continue;
+            }
+            $siteName = (string) ($inc['site_name'] ?? $inc['location_name'] ?? '');
+            if ($regionFilter !== '' && $siteName !== '' && ! isset($regionSiteNames[strtolower($siteName)])) {
+                continue;
+            }
+            $incidentRows[] = [
+                'id' => (string) ($inc['fingerprint'] ?? $inc['id'] ?? ''),
+                'title' => (string) ($inc['title'] ?? $inc['summary'] ?? 'Incident'),
+                'site_name' => $siteName !== '' ? $siteName : 'Fleet',
+                'severity' => (string) ($inc['severity'] ?? 'warning'),
+                'state' => (string) ($inc['state'] ?? 'new'),
+                'owner' => (string) ($inc['owner'] ?? 'Unassigned'),
+                'category' => (string) ($inc['category'] ?? 'General'),
+                'duration_human' => (string) ($inc['duration_human'] ?? '—'),
+                'affected_devices' => (int) ($inc['device_count'] ?? $inc['affected_devices'] ?? 1),
+                'alert_count' => (int) ($inc['alert_count'] ?? 1),
+            ];
+        }
+
+        $maintenanceWindows = [];
+        $handoverNotes = [];
+        try {
+            $maintenanceWindows = array_slice($incidentService->getActiveMaintenanceWindows(), 0, 8);
+        } catch (Throwable) {
+            // Non-fatal
+        }
+        try {
+            $handoverNotes = array_slice($incidentService->listHandoverNotes(true, $allowedLocs), 0, 8);
+        } catch (Throwable) {
+            // Non-fatal
+        }
+
+        $perfSlos = [];
+        try {
+            $perfSlos = (new PerformanceMonitorService())->getPerformanceSummary(24);
+        } catch (Throwable) {
+            // Non-fatal
+        }
+
+        $ageSeconds = $oldestRefreshTs !== null ? max(0, time() - $oldestRefreshTs) : 0;
+        $ageHuman = $oldestRefreshTs !== null
+            ? IncidentHandoverService::formatDuration((int) floor($ageSeconds / 60))
+            : 'just now';
+
+        $hs = $health['summary'] ?? [];
+        $lanSummary = is_array($lanHealth['summary'] ?? null) ? $lanHealth['summary'] : [];
+        $integrationRows = [];
+        foreach ((array) ($health['items'] ?? []) as $item) {
+            if (! is_array($item)) {
+                continue;
+            }
+            $st = IntegrationHealthService::normalizeStatus((string) ($item['status'] ?? 'unknown'));
+            if ($st === 'disabled') {
+                continue;
+            }
+            $integrationRows[] = [
+                'key' => (string) ($item['key'] ?? ''),
+                'name' => (string) ($item['name'] ?? ''),
+                'status' => $st,
+                'latency_ms' => isset($item['latency_ms']) ? (int) $item['latency_ms'] : null,
+                'summary' => (string) ($item['summary'] ?? ''),
+            ];
+        }
+
+        return [
             'updated_at' => gmdate('H:i:s').' UTC',
+            'updated_at_iso' => gmdate('c'),
+            'region' => $regionFilter,
+            'regions' => $regions,
+            'data_freshness' => [
+                'age_seconds' => $ageSeconds,
+                'age_human' => $ageHuman,
+                'stale' => $ageSeconds > 900,
+                'checked_at' => $health['checked_at'] ?? gmdate('c'),
+            ],
+            // Backward-compatible top-level KPIs
             'sites_total' => count($sites),
             'sites_affected' => $affected,
             'sites_critical' => $critical,
+            'sites_degraded' => $degraded,
+            'sites_unknown' => $unknown,
             'sites_healthy' => $healthy,
             'devices_online' => $online,
             'devices_down' => $down,
@@ -226,14 +418,71 @@ final class HubController extends Controller
             'devices_total' => $total,
             'online_pct' => $monitored > 0 ? round(($online / $monitored) * 100, 1) : 100.0,
             'coverage_pct' => $total > 0 ? round(($monitored / $total) * 100, 1) : 100.0,
-            'incidents_total' => (int) ($incidents['correlated_count'] ?? 0),
+            'incidents_total' => count($incidentRows),
             'incidents_critical' => (int) ($incidents['critical_count'] ?? 0),
             'lan_findings' => (int) ($lanHealth['operational_total'] ?? 0),
             'integrations_operational' => (int) ($hs['operational'] ?? 0),
             'integrations_active' => (int) ($hs['active_total'] ?? 0),
             'integrations_degraded' => (int) ($hs['degraded'] ?? 0),
             'integrations_down' => (int) ($hs['unavailable'] ?? 0),
-        ]);
+            // Dedicated 4-monitor datasets
+            'monitor_1' => [
+                'title' => 'Global Site Health & Critical Incidents',
+                'affected_sites' => array_slice($affectedSites, 0, 12),
+                'critical_incidents' => array_slice($incidentRows, 0, 10),
+            ],
+            'monitor_2' => [
+                'title' => 'Active Investigations & Affected Topology',
+                'investigations' => array_slice($incidentRows, 0, 12),
+                'affected_topology' => [
+                    'affected_sites_count' => $affected,
+                    'uplinks' => (int) ($lanSummary['uplinks'] ?? $lanHealth['uplinks_count'] ?? 0),
+                    'lacp' => (int) ($lanSummary['lacp'] ?? $lanHealth['lacp_count'] ?? 0),
+                    'stp' => (int) ($lanSummary['stp'] ?? $lanHealth['stp_count'] ?? 0),
+                    'flapping' => (int) ($lanSummary['flapping'] ?? $lanHealth['flapping_count'] ?? 0),
+                    'stacks' => (int) ($lanSummary['stacks'] ?? $lanHealth['stacks_count'] ?? 0),
+                ],
+                'affected_sites' => array_slice($affectedSites, 0, 8),
+            ],
+            'monitor_3' => [
+                'title' => 'Traffic, Capacity & Infrastructure Performance',
+                'lan_findings_total' => (int) ($lanHealth['operational_total'] ?? 0),
+                'lan_breakdown' => [
+                    'uplinks' => (int) ($lanSummary['uplinks'] ?? $lanHealth['uplinks_count'] ?? 0),
+                    'lacp' => (int) ($lanSummary['lacp'] ?? $lanHealth['lacp_count'] ?? 0),
+                    'stp' => (int) ($lanSummary['stp'] ?? $lanHealth['stp_count'] ?? 0),
+                    'flapping' => (int) ($lanSummary['flapping'] ?? $lanHealth['flapping_count'] ?? 0),
+                    'stacks' => (int) ($lanSummary['stacks'] ?? $lanHealth['stacks_count'] ?? 0),
+                    'backup_coverage_pct' => $lanHealth['backup_coverage_pct'] ?? null,
+                ],
+                'performance_slos' => array_slice($perfSlos, 0, 6),
+            ],
+            'monitor_4' => [
+                'title' => 'Upcoming Changes & Integration Health',
+                'integrations' => $integrationRows,
+                'dependency_impact' => [
+                    'ops_hub_status' => $dependencyImpact['ops_hub_status'],
+                    'ops_hub_label' => $dependencyImpact['ops_hub_label'],
+                    'ai_evidence_coverage' => $dependencyImpact['ai_evidence_coverage'],
+                    'ai_coverage_label' => $dependencyImpact['ai_coverage_label'],
+                    'coverage_pct' => $dependencyImpact['coverage_pct'],
+                    'affected_integrations' => $dependencyImpact['affected_integrations'],
+                    'trustworthy_dimensions' => $dependencyImpact['trustworthy_dimensions'],
+                ],
+                'maintenance_windows' => $maintenanceWindows,
+                'handover_notes' => $handoverNotes,
+            ],
+        ];
+    }
+
+    /**
+     * Derive a region label for regional wallboard filtering.
+     *
+     * @param array<string, mixed> $site
+     */
+    public static function resolveSiteRegion(array $site): string
+    {
+        return IntegrationHealthService::resolveSiteRegion($site);
     }
 
     /**
