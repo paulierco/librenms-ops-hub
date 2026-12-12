@@ -105,6 +105,75 @@ final class OxidizedBackupService
     }
 
     /**
+     * Load a lightweight hostname-keyed Oxidized freshness index for ConfigCompliance,
+     * ChangeIntelligence, and SiteReadinessReport services.
+     *
+     * @return array{configured:bool, nodes:array<string, array<string, mixed>>}
+     */
+    public function loadIndex(bool $forceRefresh = false, int $staleHours = self::DEFAULT_STALE_HOURS): array
+    {
+        $baseUrl = $this->resolveOxidizedBaseUrl();
+        if ($baseUrl === '') {
+            return ['configured' => false, 'nodes' => []];
+        }
+
+        $rawNodes = $this->fetchNodes($baseUrl, $forceRefresh);
+        if ($rawNodes === null) {
+            return ['configured' => false, 'nodes' => []];
+        }
+
+        $nowTs = time();
+        $staleCutoff = $nowTs - (max(1, $staleHours) * 3600);
+        $changedCutoff = $nowTs - 86400;
+        $index = [];
+
+        foreach ($rawNodes as $node) {
+            if (! is_array($node)) {
+                continue;
+            }
+            $rawName = trim((string) ($node['name'] ?? ''));
+            $nameLower = strtolower($rawName);
+            if ($nameLower === '') {
+                continue;
+            }
+
+            $oxStatus = strtolower(trim((string) ($node['status'] ?? ($node['last']['status'] ?? 'never'))));
+            $lastTimeStr = (string) ($node['last']['end'] ?? $node['last']['time'] ?? $node['time'] ?? '');
+            $lastTs = $lastTimeStr !== '' ? strtotime($lastTimeStr) : false;
+            $ageHours = $lastTs !== false ? round(max(0, $nowTs - $lastTs) / 3600.0, 1) : null;
+            $isStale = $lastTs !== false && $lastTs < $staleCutoff;
+
+            if ($oxStatus === 'never' || ($lastTs === false && $oxStatus !== 'success')) {
+                $normStatus = 'missing';
+            } elseif ($oxStatus !== 'success') {
+                $normStatus = 'failed';
+            } elseif ($isStale) {
+                $normStatus = 'stale';
+            } else {
+                $normStatus = 'ok';
+            }
+
+            $entry = [
+                'name' => $rawName,
+                'status' => $normStatus,
+                'oxidized_status' => $oxStatus,
+                'is_stale' => $isStale,
+                'age_hours' => $ageHours,
+                'last_end_ts' => $lastTs !== false ? $lastTs : null,
+                'changed_24h' => $oxStatus === 'success' && $lastTs !== false && $lastTs >= $changedCutoff,
+            ];
+
+            $index[$nameLower] = $entry;
+            $short = explode('.', $nameLower, 2)[0];
+            if ($short !== '' && ! isset($index[$short])) {
+                $index[$short] = $entry;
+            }
+        }
+
+        return ['configured' => true, 'nodes' => $index];
+    }
+
+    /**
      * Pure, deterministic evaluator comparing monitored devices against Oxidized `/nodes.json`.
      *
      * @param array<int, array<string, mixed>> $devices

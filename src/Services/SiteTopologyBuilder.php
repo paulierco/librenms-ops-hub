@@ -157,6 +157,17 @@ final class SiteTopologyBuilder
         ];
     }
 
+    /**
+     * Classify a device's logical role (core, distribution, access, firewall, router, etc.)
+     * using the canonical SiteLldpTopologyService classifier.
+     *
+     * @param array<string, mixed> $dev
+     */
+    public static function classifyRole(array $dev): string
+    {
+        return SiteLldpTopologyService::classifyRole($dev);
+    }
+
     /** @param array<string, mixed> $dev */
     private static function classifyTier(array $dev): string
     {

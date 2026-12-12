@@ -470,7 +470,7 @@ final class SiteReadinessReportService
         $monthEnd = gmdate('Y-m-d H:i:s', $monthEndTs ?: time());
 
         $scope = AccessGuard::scopeFor($user);
-        $siteList = $this->sites->getAllSites($user);
+        $siteList = $this->sites->listSites($user);
         if ($locationId !== null && $locationId > 0) {
             $siteList = array_values(array_filter(
                 $siteList,
@@ -711,7 +711,7 @@ final class SiteReadinessReportService
                     $oxNode = $nodes[$hn] ?? ($nodes[$short] ?? null);
                     if ($oxNode !== null) {
                         $matched++;
-                        if (($oxNode['status'] ?? '') === 'success' && empty($oxNode['is_stale'])) {
+                        if (in_array((string) ($oxNode['status'] ?? ''), ['ok', 'success'], true) && empty($oxNode['is_stale'])) {
                             $healthy++;
                         }
                     }

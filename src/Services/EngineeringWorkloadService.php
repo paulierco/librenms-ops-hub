@@ -391,7 +391,7 @@ final class EngineeringWorkloadService
         $sitesMissingMap = 0;
         try {
             $siteSvc = new SiteAggregatorService();
-            $allSites = (new NautobotSiteMetadataService())->enrichSites($siteSvc->getAllSites($user));
+            $allSites = (new NautobotSiteMetadataService())->enrichSites($siteSvc->listSites($user));
 
             $mappedLocs = [];
             if (Schema::hasTable('custom_map_nodes') && Schema::hasTable('devices')) {

@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.25.1 (2026-12-12)
+
+- **Fix Undefined Cross-Service Method Calls & Add Permanent Static Integrity Guard:**
+  - Fixed `SiteAggregatorService::getAllSites()` → `SiteAggregatorService::listSites()` in `SiteReadinessReportService` and `EngineeringWorkloadService` (resolving HTTP 500 on `/plugin/ops-hub/readiness` and fixing site gap aggregation in `/plugin/ops-hub/workload`).
+  - Implemented `OxidizedBackupService::loadIndex()` (hostname-keyed freshness index used by `ConfigComplianceService`, `ChangeIntelligenceService`, and `SiteReadinessReportService`).
+  - Added `SiteTopologyBuilder::classifyRole()` delegating to `SiteLldpTopologyService::classifyRole()` (used by `RedundancyResilienceService`).
+  - Added `CrossServiceMethodIntegrityTest` to PHPUnit so every static, property, local-instance, and Blade cross-service method call across `src/` and `resources/views/` is verified automatically before every release.
+
 ## v0.25.0 (2026-12-12)
 
 - **Monthly Site Readiness & Resilience Report (`SiteReadinessReportService`, `GovernanceController::readiness`, `governance/readiness.blade.php`):**
