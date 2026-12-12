@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.25.2 (2026-12-12)
+
+- **Fix Blade Compilation Parse Error in Site 360° (`resources/views/sites/show.blade.php`):**
+  - Fixed missing space before `@endif` (`snapshots@endif` → `snapshots @endif`) on line 188, which caused Laravel's Blade compiler to leave an unclosed `if(...):` block (`unexpected end of file, expecting "elseif" or "else" or "endif"`).
+  - Verified all 17 Blade templates compile and pass `php -l` via Laravel's `BladeCompiler`, and added a permanent glued-directive guard to `CrossServiceMethodIntegrityTest`.
+
 ## v0.25.1 (2026-12-12)
 
 - **Fix Undefined Cross-Service Method Calls & Add Permanent Static Integrity Guard:**

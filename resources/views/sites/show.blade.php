@@ -185,7 +185,7 @@
     {{-- Collapsible Score Breakdown & 24h Trend (kept 1-click away so Network Topology stays above the fold) --}}
     <details class="oh-sub" style="padding:8px 12px">
         <summary style="cursor:pointer;font-size:12px;font-weight:600" class="oh-muted">
-            <i class="fa fa-line-chart"></i> Health Score Breakdown &amp; 24h Trend ({{ $hasScore ? $score.'/100' : 'N/A' }}@if(count($history) >= 2) · {{ count($history) }} snapshots@endif)
+            <i class="fa fa-line-chart"></i> Health Score Breakdown &amp; 24h Trend ({{ $hasScore ? $score.'/100' : 'N/A' }}@if(count($history) >= 2) · {{ count($history) }} snapshots @endif)
         </summary>
         <div class="row" style="margin-top:10px">
             <div class="col-md-6">

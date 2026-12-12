@@ -143,6 +143,27 @@ final class CrossServiceMethodIntegrityTest extends TestCase
         $this->assertSame([], $missing, "Undefined or non-public cross-service method calls detected:\n".implode("\n", $missing));
     }
 
+    public function test_all_blade_templates_have_valid_directives_and_no_glued_syntax(): void
+    {
+        $root = dirname(__DIR__);
+        $glued = [];
+        $viewIter = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root.'/resources/views'));
+        foreach ($viewIter as $f) {
+            if (! $f->isFile() || ! str_ends_with($f->getFilename(), '.blade.php')) {
+                continue;
+            }
+            $rel = ltrim(str_replace($root, '', $f->getPathname()), '/');
+            $code = (string) file_get_contents($f->getPathname());
+            // Blade treats `word@endif` like an email address and skips compiling the directive!
+            if (preg_match_all('/[A-Za-z0-9_]@(if|elseif|else|endif|foreach|endforeach|forelse|endforelse|for|endfor)\b/', $code, $m)) {
+                foreach ($m[0] as $bad) {
+                    $glued[] = "{$rel}: {$bad}";
+                }
+            }
+        }
+        $this->assertSame([], $glued, "Glued Blade directives (missing space before @directive) detected:\n".implode("\n", $glued));
+    }
+
     private static function stripPhpComments(string $source): string
     {
         $tokens = token_get_all($source);
