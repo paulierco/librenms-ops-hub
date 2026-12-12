@@ -400,6 +400,18 @@
             <strong style="font-size:13.5px"><i class="fa fa-check-square-o" style="color:#a855f7"></i> Config Compliance</strong>
             <div class="oh-muted" style="font-size:12px;margin-top:4px">Nautobot Golden Config &amp; Oxidized backups</div>
         </a>
+        <a href="{{ route('ops_hub.readiness.index') }}" class="oh-kpi-card" style="border-left:4px solid #06b6d4">
+            <strong style="font-size:13.5px"><i class="fa fa-bar-chart" style="color:#06b6d4"></i> Site Readiness</strong>
+            <div class="oh-muted" style="font-size:12px;margin-top:4px">Monthly 8-category operational reports</div>
+        </a>
+        <a href="{{ route('ops_hub.calendar.index') }}" class="oh-kpi-card" style="border-left:4px solid #ec4899">
+            <strong style="font-size:13.5px"><i class="fa fa-calendar" style="color:#ec4899"></i> Change Calendar</strong>
+            <div class="oh-muted" style="font-size:12px;margin-top:4px">6 sources &amp; overlap conflict detection</div>
+        </a>
+        <a href="{{ route('ops_hub.workload.index') }}" class="oh-kpi-card" style="border-left:4px solid #eab308">
+            <strong style="font-size:13.5px"><i class="fa fa-users" style="color:#eab308"></i> Team Workload</strong>
+            <div class="oh-muted" style="font-size:12px;margin-top:4px">MTTR, recurring sites &amp; capacity planning</div>
+        </a>
     </div>
 
     <div class="row">

@@ -22,7 +22,12 @@ Zero hard dependencies on other plugins, zero modifications to LibreNMS core, ze
 - **Progressive Async Site 360° Tabs:** WAN & BGP, Traffic Utilization, Compliance & Docs, Recent Changes, Active Incidents, Firmware & Security, Application Experience & Local Contacts — backed by RBAC-scoped shared caching, single-flight stampede locking (`Cache::lock`), stale-while-revalidate fallback, and bounded browser concurrency (`max 2` concurrent section requests with in-flight deduplication) so 25+ simultaneous engineers never overload PHP-FPM or upstream APIs.
 - **Auto-Synced LibreNMS Custom Maps & FDB/ARP Fallback:** Generates clean Light/Dark NOC blueprint Custom Maps with regional menu groups, nested Global → Region → Site hierarchy, and confidence-scored FDB/ARP fallback linking for non-LLDP devices (with explicit ambiguity withholding, freshness weighting, and historical sighting preservation).
 
-### 3. Integration Health Center (`/plugin/ops-hub/health`)
+### 3. Planning, Governance & Operational Reports (`/plugin/ops-hub/readiness`, `/change-calendar`, `/workload`)
+- **Monthly Site Readiness & Resilience Report:** Generates a monthly 8-category operational scorecard (0–100) per site (**Availability**, **Redundancy**, **Capacity**, **Configuration compliance**, **Documentation**, **Backup coverage**, **Monitoring coverage**, **Lifecycle**) with transparent telemetry availability, CSV export, and printable PDF reports.
+- **Global Change Calendar:** Aggregates **Semaphore deployments**, **ServiceNow changes**, **Nautobot maintenance**, **LibreNMS maintenance schedules**, **Planned site shutdowns**, and **Firmware campaigns** into one view, automatically flagging overlapping windows affecting common devices, sites, or shared infrastructure tags.
+- **Network Engineering Workload Dashboard:** Team-level operational measurements for process improvement and capacity planning (**Open incidents**, **Unassigned incidents**, **Median acknowledgement time**, **Median investigation time**, **Repeated incidents**, **Sites with recurring issues**, **Automation success**, **Documentation backlog**, and **Unresolved monitoring gaps**).
+
+### 4. Integration Health Center (`/plugin/ops-hub/health`)
 - Centralized status of all 7 LibreNMS plugins, **Local LLM**, **MCP Gateway**, **Oxidized**, **LibreNMS Core DB/Pollers**, and probed Launchpad tools.
 - Tracks **probe latency**, **errors**, **TLS certificate expiry**, **plugin versions**, **credential rotation countdown**, and **scheduled-job heartbeats**.
 - Built-in automation & monitoring exports:
@@ -45,7 +50,7 @@ cd /opt/librenms
 composer config --global repositories.librenms-ops-hub '{"type":"vcs","url":"https://github.com/paulierco/librenms-ops-hub.git","no-api":true}'
 
 # 2. Install the plugin via LibreNMS
-./lnms plugin:add community/librenms-ops-hub 0.24.0
+./lnms plugin:add community/librenms-ops-hub 0.25.0
 
 # 3. Enable the plugin
 ./lnms plugin:enable ops-hub

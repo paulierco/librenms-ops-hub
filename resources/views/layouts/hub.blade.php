@@ -132,6 +132,9 @@ body.dark-mode .oh-wrap, body.dark-mode .oh-modal-bg,
             <a href="{{ route('ops_hub.sites.index') }}" class="oh-nav-btn {{ ($activeTab ?? '') === 'sites' ? 'active' : '' }}">
                 <i class="fa fa-building-o"></i> Sites
             </a>
+            <a href="{{ route('ops_hub.readiness.index') }}" class="oh-nav-btn {{ ($activeTab ?? '') === 'governance' ? 'active' : '' }}">
+                <i class="fa fa-calendar-check-o"></i> Planning &amp; Reports
+            </a>
             <a href="{{ route('ops_hub.health.index') }}" class="oh-nav-btn {{ ($activeTab ?? '') === 'health' ? 'active' : '' }}">
                 <i class="fa fa-heartbeat"></i> Integration Health
             </a>

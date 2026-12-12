@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.25.0 (2026-12-12)
+
+- **Monthly Site Readiness & Resilience Report (`SiteReadinessReportService`, `GovernanceController::readiness`, `governance/readiness.blade.php`):**
+  - Generates a monthly operational report for every authorized site scoring all 8 governance categories (**Availability**, **Redundancy**, **Capacity**, **Configuration compliance**, **Documentation**, **Backup coverage**, **Monitoring coverage**, **Lifecycle**) from 0–100 with weighted grades (`A`–`F`), fleet averages, weakest-category callout, expandable per-site remediation priorities, RFC 4180 formula-safe CSV export, and printable PDF export.
+  - Explicitly tracks `telemetry_available` per category so unconfigured integrations (e.g. Oxidized or Nautobot Golden Config) stay `N/A` rather than distorting scores.
+- **Global Change Calendar (`GlobalChangeCalendarService`, `ops_hub_change_calendar` migration, `GovernanceController::calendar`, `governance/calendar.blade.php`):**
+  - Aggregates planned and active changes from all 6 sources (**Semaphore deployments**, **ServiceNow changes**, **Nautobot maintenance**, **LibreNMS maintenance schedules**, **Planned site shutdowns**, and **Firmware campaigns**) with RBAC scoping, 6-source filters, and an authorized scheduling form (DB table with JSON file fallback).
+  - Automatically detects and highlights **overlapping changes affecting common infrastructure** (shared device IDs, same site, shared infrastructure tags, or regional/global maintenance overlaps) with exact overlap duration and severity (`critical` vs `warning`).
+- **Network Engineering Workload Dashboard (`EngineeringWorkloadService`, `GovernanceController::workload`, `governance/workload.blade.php`):**
+  - Provides team-level operational measurements designed for process improvement and capacity planning across all 9 metrics: **Open incidents**, **Unassigned incidents**, **Median acknowledgement time**, **Median investigation time**, **Repeated incidents**, **Sites with recurring issues**, **Automation success** (Semaphore), **Documentation backlog**, and **Unresolved monitoring gaps**, paired with automated process-improvement recommendations.
+- **Navigation & Integration:** Added a single clean **Planning & Reports** tab to the Ops Hub top bar, quick cards in the **Engineering Workspace**, and direct site-scoped **Readiness Report** and **Changes** shortcuts in the Site 360° header.
+
 ## v0.24.0 (2026-12-12)
 
 - **Topology Evidence Layers (`TopologyEvidenceLayerService`, `SiteController`, `sites/show.blade.php`):**

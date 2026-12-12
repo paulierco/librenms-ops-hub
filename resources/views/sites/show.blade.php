@@ -56,6 +56,8 @@
         </div>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
             <a href="{{ route('ops_hub.sites.index') }}" class="btn btn-default btn-xs">&larr; All Sites</a>
+            <a href="{{ route('ops_hub.readiness.index', ['location_id' => (int) $site['location_id']]) }}" class="btn btn-default btn-xs" title="Open Monthly Site Readiness &amp; Resilience Report"><i class="fa fa-bar-chart"></i> Readiness Report</a>
+            <a href="{{ route('ops_hub.calendar.index', ['location_id' => (int) $site['location_id']]) }}" class="btn btn-default btn-xs" title="View Planned Changes &amp; Conflicts for this site"><i class="fa fa-calendar"></i> Changes</a>
             <a href="{{ route('ops_hub.sites.show', ['locationId' => $site['location_id'], 'refresh' => 1]) }}" class="btn btn-default btn-xs"><i class="fa fa-refresh"></i> Refresh</a>
         </div>
     </div>

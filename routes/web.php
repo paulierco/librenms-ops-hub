@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Illuminate\Support\Facades\Route;
+use LibreNMS\Plugins\OpsHub\Http\Controllers\GovernanceController;
 use LibreNMS\Plugins\OpsHub\Http\Controllers\HealthController;
 use LibreNMS\Plugins\OpsHub\Http\Controllers\HubController;
 use LibreNMS\Plugins\OpsHub\Http\Controllers\IncidentsController;
@@ -83,6 +84,15 @@ Route::middleware(['web', 'auth'])->prefix('/plugin/ops-hub')->name('ops_hub.')-
     Route::get('/operations/proactive', [OperationsController::class, 'proactiveApi'])->name('operations.proactive');
     Route::get('/endpoint-finder', [OperationsController::class, 'findEndpointApi'])->name('endpoint.find');
     Route::get('/endpoint-investigate', [OperationsController::class, 'investigateEndpointApi'])->name('endpoint.investigate');
+
+    // 4b. Governance & Planning — Monthly Site Readiness Reports, Global Change Calendar & Engineering Workload
+    Route::get('/readiness', [GovernanceController::class, 'readiness'])->name('readiness.index');
+    Route::get('/change-calendar', [GovernanceController::class, 'calendar'])->name('calendar.index');
+    Route::post('/change-calendar', [GovernanceController::class, 'storeCalendarEntry'])->name('calendar.store');
+    Route::delete('/change-calendar/{entryId}', [GovernanceController::class, 'deleteCalendarEntry'])
+        ->whereNumber('entryId')
+        ->name('calendar.destroy');
+    Route::get('/workload', [GovernanceController::class, 'workload'])->name('workload.index');
 
     // 5. Integrations — Integration Health 2.0 & Tool Catalog / Settings
     Route::get('/health', [HealthController::class, 'index'])->name('health.index');
