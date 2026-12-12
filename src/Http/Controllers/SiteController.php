@@ -13,6 +13,7 @@ use LibreNMS\Plugins\OpsHub\Services\AccessGuard;
 use LibreNMS\Plugins\OpsHub\Services\Adapters\PluginDiscovery;
 use LibreNMS\Plugins\OpsHub\Services\AiInvestigationBridgeService;
 use LibreNMS\Plugins\OpsHub\Services\CustomMapBlueprintKit;
+use LibreNMS\Plugins\OpsHub\Services\FailureImpactSimulatorService;
 use LibreNMS\Plugins\OpsHub\Services\IncidentHandoverService;
 use LibreNMS\Plugins\OpsHub\Services\LanOperationsService;
 use LibreNMS\Plugins\OpsHub\Services\NautobotSiteMetadataService;
@@ -22,6 +23,8 @@ use LibreNMS\Plugins\OpsHub\Services\RedundancyResilienceService;
 use LibreNMS\Plugins\OpsHub\Services\SettingsStore;
 use LibreNMS\Plugins\OpsHub\Services\SiteAggregatorService;
 use LibreNMS\Plugins\OpsHub\Services\SiteLldpTopologyService;
+use LibreNMS\Plugins\OpsHub\Services\TopologyEvidenceLayerService;
+use LibreNMS\Plugins\OpsHub\Services\TopologyTimeTravelService;
 
 final class SiteController extends Controller
 {
@@ -72,6 +75,7 @@ final class SiteController extends Controller
         ProactiveLanHealthService $proactiveService,
         AiInvestigationBridgeService $aiBridge,
         IncidentHandoverService $incidentService,
+        TopologyTimeTravelService $timeTravel,
         PluginDiscovery $discovery,
     ): View {
         $t0 = microtime(true);
@@ -135,6 +139,34 @@ final class SiteController extends Controller
             $siteMeta,
         );
 
+        // Apply default Topology Evidence Layers + collect incident/change overlay device IDs
+        $incidentDevIds = [];
+        foreach ((array) ($siteIncidents['incidents'] ?? []) as $inc) {
+            foreach ((array) ($inc['device_ids'] ?? []) as $did) {
+                $incidentDevIds[] = (int) $did;
+            }
+        }
+        $changedDevIds = [];
+        foreach ((array) ($site['devices'] ?? []) as $dv) {
+            if ((int) ($dv['status'] ?? 1) === 0 || (int) ($dv['alerts'] ?? 0) > 0) {
+                $incidentDevIds[] = (int) ($dv['device_id'] ?? 0);
+            }
+        }
+        $layeredGraph = TopologyEvidenceLayerService::applyLayers(
+            $lldpGraph,
+            TopologyEvidenceLayerService::defaultLayers(),
+            [
+                'incident_device_ids' => array_values(array_unique(array_filter($incidentDevIds))),
+                'changed_device_ids' => $changedDevIds,
+            ]
+        );
+        // Capture deduplicated periodic snapshot when topology is non-empty and user has full site view
+        if ($allowedDeviceIds === null && ! empty($lldpGraph['nodes'])) {
+            $timeTravel->captureSnapshot($locationId, $lldpGraph, 'periodic');
+        }
+        $topologySnapshots = $timeTravel->listSnapshots($locationId, 20);
+        $simulationTargets = FailureImpactSimulatorService::listSimulatableTargets($lldpGraph);
+
         PerformanceMonitorService::record(
             'site_360_initial',
             (int) round((microtime(true) - $t0) * 1000),
@@ -152,8 +184,10 @@ final class SiteController extends Controller
             'mapTheme' => $mapTheme,
             'mapLacpMode' => $mapLacpMode,
             'mapTemplate' => $mapTemplate,
-            'lldpGraph' => $lldpGraph,
+            'lldpGraph' => $layeredGraph,
             'topologyDrift' => $topologyDrift,
+            'topologySnapshots' => $topologySnapshots,
+            'simulationTargets' => $simulationTargets,
             'siteLanHealth' => $siteLanHealth,
             'siteRedundancy' => $siteRedundancy,
             'siteProactive' => $siteProactive,
@@ -304,5 +338,145 @@ final class SiteController extends Controller
             'X-OpsHub-Cache' => $cacheHdr,
             'X-OpsHub-Freshness' => (string) ($meta['freshness'] ?? 'fresh'),
         ]);
+    }
+
+    public function topologyTimeTravel(
+        Request $request,
+        int $locationId,
+        SiteAggregatorService $sitesService,
+        SiteLldpTopologyService $lldpService,
+        IncidentHandoverService $incidentService,
+        TopologyTimeTravelService $timeTravel,
+    ): JsonResponse {
+        $user = $request->user();
+        $site = $sitesService->getSiteOverview($locationId, $user, false);
+        if ($site === null) {
+            return response()->json(['ok' => false, 'error' => 'Site not found or access denied.'], 404);
+        }
+
+        $scope = AccessGuard::scopeFor($user);
+        $settings = SettingsStore::all();
+        $liveGraph = $lldpService->buildForSite($site['devices'] ?? [], $scope->deviceIds, [
+            'lacp_mode' => (($settings['custom_map_lacp_mode'] ?? 'physical') === 'logical') ? 'logical' : 'physical',
+            'template' => (($settings['custom_map_template'] ?? 'auto') === 'ot-purdue') ? 'ot-purdue' : 'auto',
+            'fdb_fallback' => (bool) ($settings['custom_map_fdb_fallback'] ?? true),
+        ]);
+        $currentCompact = TopologyTimeTravelService::compactGraphSnapshot($liveGraph);
+        $snapshots = $timeTravel->listSnapshots($locationId, 30);
+
+        $siteInc = $incidentService->getCorrelatedIncidents([$locationId], $scope->deviceIds, 1, 5);
+        $topInc = $siteInc['incidents'][0] ?? null;
+        $presets = TopologyTimeTravelService::resolveOperationalPresets($snapshots, [
+            'incident_start' => is_array($topInc) ? ($topInc['first_seen'] ?? null) : null,
+            'incident_end' => null,
+            'change_time' => null,
+        ]);
+
+        $preset = trim((string) $request->query('preset', 'current'));
+        $snapshotId = trim((string) $request->query('snapshot_id', ''));
+        $selectedMeta = null;
+        $selectedCompact = null;
+
+        if ($snapshotId !== '') {
+            $selectedCompact = $timeTravel->loadSnapshotPayload($locationId, $snapshotId);
+            foreach ($snapshots as $s) {
+                if ((string) $s['id'] === $snapshotId) {
+                    $selectedMeta = $s;
+                    break;
+                }
+            }
+        } elseif ($preset !== 'current' && ! empty($presets[$preset])) {
+            $selectedMeta = $presets[$preset];
+            $selectedCompact = $timeTravel->loadSnapshotPayload($locationId, $selectedMeta['id']);
+        }
+
+        $diff = $selectedCompact !== null
+            ? TopologyTimeTravelService::diffSnapshots($selectedCompact, $currentCompact)
+            : null;
+
+        return response()->json([
+            'ok' => true,
+            'preset' => $preset,
+            'selected_snapshot' => $selectedMeta,
+            'presets' => $presets,
+            'snapshots' => $snapshots,
+            'diff_vs_current' => $diff,
+            'current_summary' => [
+                'nodes' => count($currentCompact['nodes']),
+                'edges' => count($currentCompact['edges']),
+                'hash' => substr($currentCompact['hash'], 0, 12),
+            ],
+        ]);
+    }
+
+    public function captureTopologySnapshot(
+        Request $request,
+        int $locationId,
+        SiteAggregatorService $sitesService,
+        SiteLldpTopologyService $lldpService,
+        TopologyTimeTravelService $timeTravel,
+    ): JsonResponse {
+        if (! AccessGuard::can($request->user(), AccessGuard::PERM_TOPOLOGY_MANAGE)) {
+            return response()->json(['ok' => false, 'error' => 'Permission ops_hub.topology.manage required.'], 403);
+        }
+
+        $site = $sitesService->getSiteOverview($locationId, $request->user(), false);
+        if ($site === null) {
+            return response()->json(['ok' => false, 'error' => 'Site not found or access denied.'], 404);
+        }
+
+        $settings = SettingsStore::all();
+        $scope = AccessGuard::scopeFor($request->user());
+        $graph = $lldpService->buildForSite($site['devices'] ?? [], $scope->deviceIds, [
+            'lacp_mode' => (($settings['custom_map_lacp_mode'] ?? 'physical') === 'logical') ? 'logical' : 'physical',
+            'template' => (($settings['custom_map_template'] ?? 'auto') === 'ot-purdue') ? 'ot-purdue' : 'auto',
+            'fdb_fallback' => (bool) ($settings['custom_map_fdb_fallback'] ?? true),
+        ]);
+
+        $trigger = trim((string) $request->input('trigger_type', 'manual'));
+        $allowedTriggers = ['manual', 'before_incident', 'during_incident', 'after_remediation', 'before_change', 'periodic'];
+        if (! in_array($trigger, $allowedTriggers, true)) {
+            $trigger = 'manual';
+        }
+        $label = trim((string) $request->input('label', ''));
+        $ref = trim((string) $request->input('reference_id', ''));
+
+        $res = $timeTravel->captureSnapshot($locationId, $graph, $trigger, $label !== '' ? $label : null, $ref !== '' ? $ref : null, true);
+
+        return response()->json(['ok' => true, 'snapshot' => $res]);
+    }
+
+    public function simulateFailure(
+        Request $request,
+        int $locationId,
+        SiteAggregatorService $sitesService,
+        SiteLldpTopologyService $lldpService,
+        FailureImpactSimulatorService $simulator,
+    ): JsonResponse {
+        $user = $request->user();
+        $site = $sitesService->getSiteOverview($locationId, $user, false);
+        if ($site === null) {
+            return response()->json(['ok' => false, 'error' => 'Site not found or access denied.'], 404);
+        }
+
+        $targetType = $request->query('target_type') === 'link' ? 'link' : 'device';
+        $targetId = trim((string) $request->query('target_id', ''));
+        if ($targetId === '') {
+            return response()->json(['ok' => false, 'error' => 'Select a device or link to simulate.'], 400);
+        }
+
+        $scope = AccessGuard::scopeFor($user);
+        $settings = SettingsStore::all();
+        $graph = $lldpService->buildForSite($site['devices'] ?? [], $scope->deviceIds, [
+            'lacp_mode' => (($settings['custom_map_lacp_mode'] ?? 'physical') === 'logical') ? 'logical' : 'physical',
+            'template' => (($settings['custom_map_template'] ?? 'auto') === 'ot-purdue') ? 'ot-purdue' : 'auto',
+            'fdb_fallback' => (bool) ($settings['custom_map_fdb_fallback'] ?? true),
+        ]);
+
+        $devIds = array_values(array_filter(array_map(static fn (array $d): int => (int) ($d['device_id'] ?? 0), (array) ($site['devices'] ?? []))));
+        $counts = $simulator->queryEndpointCountsForDevices($devIds);
+        $counts['monitored_total'] = (int) ($site['devices_monitored'] ?? count($devIds));
+
+        return response()->json(FailureImpactSimulatorService::simulate($graph, $targetType, $targetId, $counts));
     }
 }

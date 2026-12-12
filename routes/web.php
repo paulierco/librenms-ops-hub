@@ -36,6 +36,15 @@ Route::middleware(['web', 'auth'])->prefix('/plugin/ops-hub')->name('ops_hub.')-
     Route::get('/sites/{locationId}/topology/fullscreen', [SiteController::class, 'fullscreenTopology'])
         ->whereNumber('locationId')
         ->name('sites.topology.fullscreen');
+    Route::get('/sites/{locationId}/topology/time-travel', [SiteController::class, 'topologyTimeTravel'])
+        ->whereNumber('locationId')
+        ->name('sites.topology.time_travel');
+    Route::post('/sites/{locationId}/topology/snapshot', [SiteController::class, 'captureTopologySnapshot'])
+        ->whereNumber('locationId')
+        ->name('sites.topology.snapshot');
+    Route::get('/sites/{locationId}/topology/simulate', [SiteController::class, 'simulateFailure'])
+        ->whereNumber('locationId')
+        ->name('sites.topology.simulate');
     Route::post('/sites/{locationId}/custom-map', [SiteController::class, 'linkCustomMap'])
         ->whereNumber('locationId')
         ->name('sites.custom_map.link');
@@ -73,6 +82,7 @@ Route::middleware(['web', 'auth'])->prefix('/plugin/ops-hub')->name('ops_hub.')-
     Route::get('/operations/compliance', [OperationsController::class, 'complianceApi'])->name('operations.compliance');
     Route::get('/operations/proactive', [OperationsController::class, 'proactiveApi'])->name('operations.proactive');
     Route::get('/endpoint-finder', [OperationsController::class, 'findEndpointApi'])->name('endpoint.find');
+    Route::get('/endpoint-investigate', [OperationsController::class, 'investigateEndpointApi'])->name('endpoint.investigate');
 
     // 5. Integrations — Integration Health 2.0 & Tool Catalog / Settings
     Route::get('/health', [HealthController::class, 'index'])->name('health.index');

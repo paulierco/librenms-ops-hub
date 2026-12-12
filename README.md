@@ -45,7 +45,7 @@ cd /opt/librenms
 composer config --global repositories.librenms-ops-hub '{"type":"vcs","url":"https://github.com/paulierco/librenms-ops-hub.git","no-api":true}'
 
 # 2. Install the plugin via LibreNMS
-./lnms plugin:add community/librenms-ops-hub 0.23.0
+./lnms plugin:add community/librenms-ops-hub 0.24.0
 
 # 3. Enable the plugin
 ./lnms plugin:enable ops-hub
@@ -88,6 +88,8 @@ All settings can be configured directly in the web UI at **Ops Hub → Settings 
 | `OPS_HUB_MAP_LACP_MODE` | `physical` | Custom Map LACP rendering (`physical` parallel cables or `logical` LAG) |
 | `OPS_HUB_MAP_TEMPLATE` | `auto` | Custom Map tier template (`auto` or `ot-purdue`) |
 | `OPS_HUB_MAP_FDB_FALLBACK` | `true` | Enable confidence-scored Switch MAC (FDB) & ARP fallback for non-LLDP devices |
+| `OPS_HUB_TOPOLOGY_RETENTION_DAYS` | `30` | Retention window (days) for Topology Time Travel snapshots |
+| `OPS_HUB_BLUECAT_URL` | Empty | Optional BlueCat IPAM URL for Universal Endpoint Investigation deep links |
 | `OPS_HUB_SCHEDULE_ENABLED` | `true` | Auto-refresh snapshots inside LibreNMS Laravel scheduler |
 | `OPS_HUB_SCHEDULE_INTERVAL` | `5` | Background refresh interval in minutes (`1`–`60`) |
 | `OPS_HUB_SOT_COMPLIANCE` | `nautobot` | Authoritative compliance source (`nautobot`, `semaphore`, `oxidized`) |

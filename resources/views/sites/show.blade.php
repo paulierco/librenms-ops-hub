@@ -431,7 +431,37 @@
                 $cardTitleTxt = $isDarkMap ? '#f1f5f9' : '#0f172a';
                 $cardDownTxt = $isDarkMap ? '#f87171' : '#b91c1c';
                 $cardBadgeTxt = $isDarkMap ? '#94a3b8' : '#64748b';
+                $evLayers = \LibreNMS\Plugins\OpsHub\Services\TopologyEvidenceLayerService::LAYERS;
+                $activeLayers = (array) ($lldpGraph['active_layers'] ?? \LibreNMS\Plugins\OpsHub\Services\TopologyEvidenceLayerService::defaultLayers());
+                $layerCounts = (array) ($lldpGraph['layer_counts'] ?? []);
             @endphp
+
+            {{-- Selectable Topology Evidence Layers Bar (9) --}}
+            <div id="ohLayerBar" class="oh-sub" style="margin-bottom:10px;padding:8px 10px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+                <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap">
+                    <span class="oh-muted" style="font-size:11px;font-weight:700;text-transform:uppercase;margin-right:4px">Evidence layers:</span>
+                    @foreach($evLayers as $lKey => $lMeta)
+                        @php $isOn = in_array($lKey, $activeLayers, true); @endphp
+                        <button type="button"
+                                class="btn btn-xs {{ $isOn ? 'btn-primary' : 'btn-default' }}"
+                                data-oh-layer="{{ $lKey }}"
+                                data-active="{{ $isOn ? '1' : '0' }}"
+                                title="{{ $lMeta['description'] }}">
+                            {{ $lMeta['label'] }}@if(($layerCounts[$lKey] ?? 0) > 0) <span style="opacity:.8">({{ (int) $layerCounts[$lKey] }})</span>@endif
+                        </button>
+                    @endforeach
+                </div>
+                <div class="oh-muted" style="font-size:10.5px;display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+                    <span><strong style="color:#16a34a">&mdash;</strong> Confirmed</span>
+                    <span><strong style="color:#16a34a">- -</strong> Inferred</span>
+                    <span><strong style="color:#94a3b8">&middot;&middot;&middot;</strong> Documented</span>
+                    <span><span class="oh-dot oh-dot-crit"></span> Problem</span>
+                    <span><span class="oh-dot oh-dot-warn"></span> Degraded / SPOF</span>
+                    <span><span class="oh-dot oh-dot-muted"></span> Unknown</span>
+                    <span><span class="oh-dot" style="background:#3b82f6"></span> Path / Changed</span>
+                </div>
+            </div>
+
             <div class="oh-sub" style="overflow:auto;max-height:540px;margin-bottom:12px;text-align:center;border-radius:10px;padding:12px;{{ $isDarkMap ? 'background:#0b1220' : '' }}">
                 <svg id="ohLldpSvg" viewBox="0 0 {{ $lgW }} {{ $lgH }}" style="width:100%;max-width:{{ $lgW }}px;height:auto;transition:transform .12s;transform-origin:top center">
                     {{-- Architectural Blueprint Background (Header Banner, Nautobot Subtitle, Numbered Tier Swimlanes & Utilization Legend) --}}
@@ -443,10 +473,18 @@
                             $uPct = (float) ($e['util_pct'] ?? 0);
                             $isDownEdge = ($e['status'] ?? 'up') === 'down';
                             $isInferred = ! empty($e['inferred']);
-                            $eCol = $isDownEdge
-                                ? '#dc2626'
-                                : ($uPct >= 100 ? '#9333ea' : ($uPct >= 90 ? '#e11d48' : ($uPct >= 75 || $e['status'] === 'degraded' ? '#f97316' : ($uPct >= 50 ? '#eab308' : '#16a34a'))));
-                            $dash = $isDownEdge ? 'stroke-dasharray="6,4"' : ($isInferred ? 'stroke-dasharray="4,3"' : '');
+                            $isDocOnly = ! empty($e['documented_only']);
+                            $evKind = (string) ($e['evidence_kind'] ?? ($isDocOnly ? 'physical' : ($isInferred ? 'inferred' : 'discovered')));
+                            $isLogical = ! empty($e['lag_logical']) || ((int) ($e['link_count'] ?? 1) > 1) || ((int) ($e['lag_member_count'] ?? 1) > 1);
+                            $isSpof = ! empty($e['is_spof_bridge']);
+                            $vl = is_array($e['visual_layer'] ?? null) ? $e['visual_layer'] : null;
+                            $eCol = $vl['stroke_color'] ?? ($isDownEdge
+                                ? '#ef4444'
+                                : ($uPct >= 75 || ($e['status'] ?? '') === 'degraded' ? '#f97316' : (($e['status'] ?? '') === 'unknown' ? '#94a3b8' : '#16a34a')));
+                            $dashAttr = $vl !== null
+                                ? ($vl['stroke_dash'] !== '' ? 'stroke-dasharray="'.$vl['stroke_dash'].'"' : '')
+                                : ($isDocOnly ? 'stroke-dasharray="2,4"' : ($isInferred ? 'stroke-dasharray="5,4"' : ''));
+                            $eVis = ($vl['visible'] ?? true) ? '' : 'display:none';
                             $lx = (int) ($e['label_x'] ?? $e['mx']);
                             $ly = (int) ($e['label_y'] ?? $e['my']);
                             $spdLine = trim((string) ($e['label'] ?? ''));
@@ -456,16 +494,23 @@
                             $srcPos = is_array($e['source_port_pos'] ?? null) ? $e['source_port_pos'] : null;
                             $dstPos = is_array($e['target_port_pos'] ?? null) ? $e['target_port_pos'] : null;
                         @endphp
-                        <g>
+                        <g class="oh-topo-edge"
+                           style="{{ $eVis }}"
+                           data-evidence="{{ $evKind }}"
+                           data-logical="{{ $isLogical ? '1' : '0' }}"
+                           data-spof="{{ $isSpof ? '1' : '0' }}"
+                           data-status="{{ (string) ($e['status'] ?? 'up') }}"
+                           data-incident="{{ in_array('incident', (array) ($vl['tags'] ?? []), true) ? '1' : '0' }}"
+                           data-op-color="{{ $isDownEdge ? '#ef4444' : ($uPct >= 75 || ($e['status'] ?? '') === 'degraded' ? '#f97316' : (($e['status'] ?? '') === 'unknown' ? '#94a3b8' : '#16a34a')) }}">
                             <title>{{ $e['tooltip'] }}</title>
                             @if(!empty($e['svg_path']))
-                                <path d="{{ $e['svg_path'] }}" fill="none" stroke="{{ $eCol }}" stroke-width="{{ $e['link_count'] > 1 ? 3.5 : 2.2 }}" stroke-linecap="round" {!! $dash !!} />
+                                <path class="oh-edge-stroke" d="{{ $e['svg_path'] }}" fill="none" stroke="{{ $eCol }}" stroke-width="{{ $e['link_count'] > 1 ? 3.5 : 2.2 }}" stroke-linecap="round" {!! $dashAttr !!} />
                             @else
-                                <line x1="{{ $e['x1'] }}" y1="{{ $e['y1'] }}" x2="{{ $e['x2'] }}" y2="{{ $e['y2'] }}"
-                                      stroke="{{ $eCol }}" stroke-width="{{ $e['link_count'] > 1 ? 3.5 : 2.2 }}" {!! $dash !!} />
+                                <line class="oh-edge-stroke" x1="{{ $e['x1'] }}" y1="{{ $e['y1'] }}" x2="{{ $e['x2'] }}" y2="{{ $e['y2'] }}"
+                                      stroke="{{ $eCol }}" stroke-width="{{ $e['link_count'] > 1 ? 3.5 : 2.2 }}" {!! $dashAttr !!} />
                             @endif
                             @if($spdLine !== '')
-                                <rect x="{{ $lx - (int) ($lblW / 2) }}" y="{{ $ly - 10 }}" width="{{ $lblW }}" height="20" rx="10" fill="{{ $isDownEdge ? $pillDownBg : $pillBg }}" stroke="{{ $eCol }}" stroke-width="{{ $isDownEdge ? '1.5' : '1.2' }}" />
+                                <rect class="oh-edge-pill" x="{{ $lx - (int) ($lblW / 2) }}" y="{{ $ly - 10 }}" width="{{ $lblW }}" height="20" rx="10" fill="{{ $isDownEdge ? $pillDownBg : $pillBg }}" stroke="{{ $eCol }}" stroke-width="{{ $isDownEdge ? '1.5' : '1.2' }}" />
                                 <text x="{{ $lx }}" y="{{ $ly + 3.5 }}" text-anchor="middle" fill="{{ $isDownEdge ? $pillDownTxt : $pillTxt }}" font-size="9.5" font-weight="{{ $isDownEdge ? '700' : '600' }}">{{ $spdLine }}</text>
                             @endif
                             @if($srcPort !== '' && $srcPos !== null)
@@ -495,11 +540,17 @@
                                 default => '#16a34a',
                             };
                             $strokeCol = $n['status'] === 'critical' ? '#dc2626' : ($n['status'] === 'degraded' ? '#f59e0b' : $cardDefaultStroke);
+                            $nvl = is_array($n['visual_layer'] ?? null) ? $n['visual_layer'] : [];
                         @endphp
-                        <g style="cursor:{{ !empty($n['device_id']) ? 'pointer' : 'default' }}"
+                        <g class="oh-topo-node"
+                           data-status="{{ (string) ($n['status'] ?? 'healthy') }}"
+                           data-incident="{{ !empty($nvl['in_incident']) ? '1' : '0' }}"
+                           data-changed="{{ !empty($nvl['recently_changed']) ? '1' : '0' }}"
+                           data-default-stroke="{{ $strokeCol }}"
+                           style="cursor:{{ !empty($n['device_id']) ? 'pointer' : 'default' }}"
                            @if(!empty($n['device_id'])) onclick="window.openOpsHubDeviceActions({{ (int) $n['device_id'] }})" @endif>
                             <title>{{ $n['hostname'] }} ({{ $rs['badge'] }}){{ $n['external'] ? ' · Upstream / External' : '' }}</title>
-                            <rect x="{{ $n['x'] }}" y="{{ $n['y'] }}" width="{{ $n['w'] }}" height="{{ $n['h'] }}" rx="10"
+                            <rect class="oh-node-card" x="{{ $n['x'] }}" y="{{ $n['y'] }}" width="{{ $n['w'] }}" height="{{ $n['h'] }}" rx="10"
                                   fill="{{ $cardBg }}" stroke="{{ $strokeCol }}" stroke-width="{{ $n['status'] === 'critical' ? 2.5 : 1.5 }}"
                                   @if(!empty($n['external'])) stroke-dasharray="5,3" @endif />
                             <svg x="{{ (int) $n['x'] + 8 }}" y="{{ (int) $n['cy'] - 19 }}" width="38" height="38" viewBox="0 0 64 64">
@@ -511,6 +562,70 @@
                         </g>
                     @endforeach
                 </svg>
+            </div>
+
+            {{-- Interactive Topology Time Travel & Failure Impact Simulation Panels --}}
+            <div class="row" style="margin-bottom:12px">
+                {{-- Topology Time Travel --}}
+                <div class="col-md-6">
+                    <div class="oh-sub" style="height:100%">
+                        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:8px">
+                            <strong style="font-size:12.5px"><i class="fa fa-history" style="color:#60a5fa"></i> Topology Time Travel</strong>
+                            @if($isAdmin)
+                                <button type="button" class="btn btn-xs btn-default" id="ohTopoSnapBtn"><i class="fa fa-camera"></i> Capture Snapshot</button>
+                            @endif
+                        </div>
+                        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px">
+                            <select id="ohTopoTimeSelect" class="form-control input-sm" style="flex:1;min-width:180px">
+                                <option value="preset:current">Current topology (live)</option>
+                                <option value="preset:before_incident">Before an incident</option>
+                                <option value="preset:during_incident">During an incident</option>
+                                <option value="preset:after_remediation">After remediation</option>
+                                <option value="preset:before_change">Before a planned change</option>
+                                @foreach($topologySnapshots ?? [] as $tsnap)
+                                    <option value="snap:{{ $tsnap['id'] }}">{{ $tsnap['captured_at'] }} — {{ $tsnap['label'] ?: $tsnap['trigger_type'] }} ({{ (int) $tsnap['edge_count'] }} links)</option>
+                                @endforeach
+                            </select>
+                            <button type="button" class="btn btn-xs btn-primary" id="ohTopoDiffBtn">Compare</button>
+                        </div>
+                        <div id="ohTopoTimeResult" class="oh-muted" style="font-size:12px">
+                            {{ count($topologySnapshots ?? []) }} stored snapshot(s) (retention {{ (int) (\LibreNMS\Plugins\OpsHub\Services\SettingsStore::all()['topology_snapshot_retention_days'] ?? 30) }}d). Select a point in time to highlight topology changes.
+                        </div>
+                    </div>
+                </div>
+
+                {{-- Failure Impact Simulation (Semaphore Deployment Planning) --}}
+                <div class="col-md-6">
+                    <div class="oh-sub" style="height:100%">
+                        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:8px">
+                            <strong style="font-size:12.5px"><i class="fa fa-bolt" style="color:#f59e0b"></i> Failure Impact Simulation</strong>
+                            <span class="oh-muted" style="font-size:11px">Blast radius &amp; Semaphore precheck</span>
+                        </div>
+                        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px">
+                            <select id="ohFailTargetSelect" class="form-control input-sm" style="flex:1;min-width:180px">
+                                <option value="">Select device or link to fail…</option>
+                                @if(!empty($simulationTargets['devices']))
+                                    <optgroup label="Devices">
+                                        @foreach($simulationTargets['devices'] as $sd)
+                                            <option value="device:{{ $sd['id'] }}">{{ $sd['label'] }} ({{ $sd['role'] }})</option>
+                                        @endforeach
+                                    </optgroup>
+                                @endif
+                                @if(!empty($simulationTargets['links']))
+                                    <optgroup label="Links &amp; LAG Members">
+                                        @foreach($simulationTargets['links'] as $sl)
+                                            <option value="link:{{ $sl['id'] }}">{{ $sl['label'] }}{{ $sl['is_lag_member'] ? ' [LAG]' : '' }}</option>
+                                        @endforeach
+                                    </optgroup>
+                                @endif
+                            </select>
+                            <button type="button" class="btn btn-xs btn-warning" id="ohFailSimBtn">Simulate</button>
+                        </div>
+                        <div id="ohFailSimResult" class="oh-muted" style="font-size:12px">
+                            Preview isolated switches, reduced LAG capacity, potentially affected endpoints, and topology confidence before maintenance.
+                        </div>
+                    </div>
+                </div>
             </div>
 
             {{-- Searchable LLDP/CDP Neighbor Table --}}
@@ -833,15 +948,15 @@
         @endif
     </div>
 
-    {{-- In-Page Site-Locked Endpoint Finder Tab (4.3) --}}
+    {{-- In-Page Site-Locked Universal Endpoint Investigation Tab (12) --}}
     <div id="ohTabEndpoints" style="display:none">
         <form id="ohSiteEpForm" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
-            <input type="text" id="ohSiteEpQuery" class="form-control input-sm" style="flex:1;min-width:220px" placeholder="Locate IPv4, IPv6, MAC, or 802.1X user inside {{ $site['location_name'] }}…" required>
+            <input type="text" id="ohSiteEpQuery" class="form-control input-sm" style="flex:1;min-width:260px" placeholder="IP, MAC, hostname, username, serial/inventory ID, or interface description in {{ $site['location_name'] }}…" required>
             <input type="number" id="ohSiteEpVlan" class="form-control input-sm" style="width:100px" placeholder="VLAN">
             <input type="text" id="ohSiteEpVrf" class="form-control input-sm" style="width:120px" placeholder="VRF">
-            <button type="submit" class="btn btn-primary btn-sm"><i class="fa fa-search"></i> Locate in site</button>
+            <button type="submit" class="btn btn-primary btn-sm"><i class="fa fa-search"></i> Investigate Endpoint</button>
         </form>
-        <div id="ohSiteEpResults" class="oh-muted" style="font-size:12.5px">Search ARP, IPv6 ND, FDB, and 802.1X NAC scoped strictly to <strong>{{ $site['location_name'] }}</strong>.</div>
+        <div id="ohSiteEpResults" class="oh-muted" style="font-size:12.5px">Universal 9-source investigation (LibreNMS FDB, NAC, VLAN, BlueCat/IPAM, Akvorado, Nautobot, Port History/Graylog, MTR &amp; AI Summary) scoped strictly to <strong>{{ $site['location_name'] }}</strong>.</div>
     </div>
 
     {{-- In-Page Site-Locked LAN Path Explorer Tab (5.1) --}}
@@ -1450,7 +1565,131 @@
         loadAsyncSection(sec, false);
     }));
 
-    // In-Page Site-Locked Endpoint Finder AJAX handler
+    // Topology Evidence Layers Live Toggle (Consistent Visual Language)
+    document.getElementById('ohLayerBar')?.addEventListener('click', function(e) {
+        const btn = e.target.closest('[data-oh-layer]');
+        if (!btn) return;
+        const next = btn.dataset.active === '1' ? '0' : '1';
+        btn.dataset.active = next;
+        btn.classList.toggle('btn-primary', next === '1');
+        btn.classList.toggle('btn-default', next !== '1');
+        const active = new Set();
+        document.querySelectorAll('#ohLayerBar [data-oh-layer][data-active="1"]').forEach(b => active.add(b.dataset.ohLayer));
+        const anyLinkLayer = active.has('discovered') || active.has('inferred') || active.has('physical') || active.has('logical');
+        document.querySelectorAll('#ohLldpSvg .oh-topo-edge').forEach(g => {
+            const ev = g.dataset.evidence || 'discovered';
+            const isLog = g.dataset.logical === '1';
+            const isSpof = g.dataset.spof === '1';
+            const isInc = g.dataset.incident === '1';
+            const vis = !anyLinkLayer || active.has(ev) || (isLog && active.has('logical'));
+            g.style.display = vis ? '' : 'none';
+            let col = '#94a3b8';
+            if (active.has('incident') && isInc) col = '#ef4444';
+            else if (active.has('operational')) col = g.dataset.opColor || '#16a34a';
+            else if (active.has('resilience')) col = isSpof ? '#f97316' : '#16a34a';
+            else col = ev === 'physical' ? '#94a3b8' : '#3b82f6';
+            if (active.has('resilience') && isSpof && col === '#16a34a') col = '#f97316';
+            g.querySelectorAll('.oh-edge-stroke, .oh-edge-pill').forEach(el => el.setAttribute('stroke', col));
+        });
+        document.querySelectorAll('#ohLldpSvg .oh-topo-node').forEach(g => {
+            const rect = g.querySelector('.oh-node-card');
+            if (!rect) return;
+            let col = g.dataset.defaultStroke || '#334155';
+            if (active.has('incident') && g.dataset.incident === '1') col = '#ef4444';
+            else if (active.has('change') && g.dataset.changed === '1') col = '#3b82f6';
+            rect.setAttribute('stroke', col);
+        });
+    });
+
+    // Topology Time Travel Compare & Snapshot Capture
+    document.getElementById('ohTopoDiffBtn')?.addEventListener('click', function() {
+        const val = (document.getElementById('ohTopoTimeSelect')?.value || 'preset:current');
+        const box = document.getElementById('ohTopoTimeResult');
+        if (!box) return;
+        box.innerHTML = '<div class="oh-skel" style="width:70%"></div>';
+        let qs = val.startsWith('snap:') ? ('snapshot_id=' + encodeURIComponent(val.slice(5))) : ('preset=' + encodeURIComponent(val.slice(7)));
+        fetch('{{ route('ops_hub.sites.topology.time_travel', ['locationId' => $site['location_id']]) }}?' + qs, { headers: { 'Accept': 'application/json' } })
+            .then(r => r.json())
+            .then(res => {
+                if (!res.ok) { box.innerHTML = '<span class="text-danger">' + esc(res.error || 'Failed to load snapshot') + '</span>'; return; }
+                if (!res.diff_vs_current) {
+                    box.innerHTML = '<span class="oh-badge oh-b-info">Current Live</span> ' + Number(res.current_summary?.nodes || 0) + ' nodes · ' + Number(res.current_summary?.edges || 0) + ' links (select a past snapshot or capture one first to diff).';
+                    return;
+                }
+                const d = res.diff_vs_current;
+                const snapLbl = res.selected_snapshot ? (res.selected_snapshot.captured_at + ' · ' + (res.selected_snapshot.label || res.selected_snapshot.trigger_type)) : res.preset;
+                if (!d.has_changes) {
+                    box.innerHTML = '<span class="oh-badge oh-b-ok">Identical</span> No topology changes since <strong>' + esc(snapLbl) + '</strong>.';
+                    return;
+                }
+                let html = '<div style="margin-bottom:6px"><strong>Diff vs ' + esc(snapLbl) + ':</strong> <span class="oh-badge oh-b-warn">' + Number(d.total_changes) + ' change(s)</span></div><div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:6px">';
+                if ((d.disappeared_connections || []).length) html += '<span class="oh-badge oh-b-crit">' + d.disappeared_connections.length + ' disappeared</span>';
+                if ((d.new_connections || []).length) html += '<span class="oh-badge oh-b-ok">' + d.new_connections.length + ' new</span>';
+                if ((d.changed_neighbors || []).length) html += '<span class="oh-badge oh-b-warn">' + d.changed_neighbors.length + ' changed neighbor</span>';
+                if ((d.lag_membership_changes || []).length) html += '<span class="oh-badge oh-b-warn">' + d.lag_membership_changes.length + ' LAG change</span>';
+                if ((d.unreachable_devices || []).length) html += '<span class="oh-badge oh-b-crit">' + d.unreachable_devices.length + ' unreachable</span>';
+                if ((d.changed_endpoint_attachments || []).length) html += '<span class="oh-badge oh-b-info">' + d.changed_endpoint_attachments.length + ' moved endpoint</span>';
+                html += '</div><ul style="margin:0;padding-left:16px;font-size:11.5px">';
+                (d.unreachable_devices || []).forEach(u => { html += '<li class="text-danger">Unreachable: <strong>' + esc(u.hostname) + '</strong> (' + esc(u.reason) + ')</li>'; });
+                (d.disappeared_connections || []).forEach(c => { html += '<li class="text-danger">Disappeared link: ' + esc(c.source_host) + ' &harr; ' + esc(c.target_host) + '</li>'; });
+                (d.lag_membership_changes || []).forEach(l => { html += '<li class="text-warning">LAG change: ' + esc(l.summary) + '</li>'; });
+                (d.changed_neighbors || []).forEach(n => { html += '<li class="text-warning">Neighbor moved on ' + esc(n.local_host + ':' + n.local_port) + ': ' + esc(n.before_neighbor) + ' &rarr; ' + esc(n.after_neighbor) + '</li>'; });
+                (d.new_connections || []).forEach(c => { html += '<li class="text-success">New link: ' + esc(c.source_host) + ' &harr; ' + esc(c.target_host) + '</li>'; });
+                (d.changed_endpoint_attachments || []).forEach(m => { html += '<li>Endpoint moved (' + esc(m.hostname) + '): ' + esc(m.before_attachment) + ' &rarr; ' + esc(m.after_attachment) + '</li>'; });
+                box.innerHTML = html + '</ul>';
+            })
+            .catch(() => { box.innerHTML = '<span class="text-danger">Topology time travel request failed.</span>'; });
+    });
+
+    document.getElementById('ohTopoSnapBtn')?.addEventListener('click', function() {
+        const btn = this;
+        const box = document.getElementById('ohTopoTimeResult');
+        btn.disabled = true;
+        fetch('{{ route('ops_hub.sites.topology.snapshot', ['locationId' => $site['location_id']]) }}', {
+            method: 'POST',
+            headers: { 'Accept': 'application/json', 'Content-Type': 'application/json', 'X-CSRF-TOKEN': '{{ csrf_token() }}' },
+            body: JSON.stringify({ trigger_type: 'before_change', label: 'Manual / Pre-change snapshot' })
+        })
+            .then(r => r.json())
+            .then(res => {
+                if (res.ok && box) box.innerHTML = '<span class="oh-badge oh-b-ok">Snapshot captured</span> Saved for time-travel comparison (hash <code>' + esc((res.snapshot?.hash || '').slice(0, 10)) + '</code>).';
+            })
+            .finally(() => { btn.disabled = false; });
+    });
+
+    // Failure Impact Simulation Handler
+    document.getElementById('ohFailSimBtn')?.addEventListener('click', function() {
+        const raw = (document.getElementById('ohFailTargetSelect')?.value || '');
+        const box = document.getElementById('ohFailSimResult');
+        if (!raw || !box) return;
+        const sep = raw.indexOf(':');
+        const tType = raw.slice(0, sep);
+        const tId = raw.slice(sep + 1);
+        box.innerHTML = '<div class="oh-skel" style="width:75%"></div>';
+        const url = '{{ route('ops_hub.sites.topology.simulate', ['locationId' => $site['location_id']]) }}?target_type=' + encodeURIComponent(tType) + '&target_id=' + encodeURIComponent(tId);
+        fetch(url, { headers: { 'Accept': 'application/json' } })
+            .then(r => r.json())
+            .then(res => {
+                if (!res.ok) { box.innerHTML = '<span class="text-danger">' + esc(res.error || 'Simulation failed') + '</span>'; return; }
+                const sCls = res.severity === 'critical' ? 'oh-b-crit' : (res.severity === 'high' || res.severity === 'medium' ? 'oh-b-warn' : 'oh-b-ok');
+                const tc = res.topology_confidence || {};
+                const cCls = tc.confidence === 'high' ? 'oh-b-ok' : (tc.confidence === 'medium' ? 'oh-b-warn' : 'oh-b-muted');
+                let html = '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:6px"><strong>' + esc(res.target_label) + '</strong><span class="oh-badge ' + sCls + '">' + esc(res.headline) + '</span></div>';
+                html += '<div style="font-size:11.5px;margin-bottom:5px"><span class="oh-badge ' + cCls + '" style="font-size:10px">Topology confidence: ' + esc(tc.confidence || 'unknown') + ' (' + Number(tc.completeness_pct || 0) + '% linked)</span>';
+                if (res.semaphore_plan?.requires_maintenance_window) html += ' <span class="oh-badge oh-b-info" style="font-size:10px">Semaphore: maintenance window advised</span>';
+                html += '</div>';
+                if ((res.isolated_devices || []).length) {
+                    html += '<div style="font-size:11.5px;margin-bottom:4px"><strong>Potentially isolated:</strong> ' + res.isolated_devices.slice(0, 8).map(d => '<code>' + esc(d.label) + '</code>').join(' ') + (res.isolated_devices.length > 8 ? ' +' + (res.isolated_devices.length - 8) + ' more' : '') + '</div>';
+                }
+                if ((tc.caveats || []).length) {
+                    html += '<div class="oh-muted" style="font-size:11px">' + esc(tc.caveats[0]) + '</div>';
+                }
+                box.innerHTML = html;
+            })
+            .catch(() => { box.innerHTML = '<span class="text-danger">Failure simulation request failed.</span>'; });
+    });
+
+    // In-Page Site-Locked Universal 9-Source Endpoint Investigation AJAX handler
     document.getElementById('ohSiteEpForm')?.addEventListener('submit', function(e) {
         e.preventDefault();
         const q = (document.getElementById('ohSiteEpQuery')?.value || '').trim();
@@ -1459,28 +1698,41 @@
         const box = document.getElementById('ohSiteEpResults');
         if (!q || !box) return;
         box.innerHTML = '<div class="oh-skel" style="width:70%"></div><div class="oh-skel"></div>';
-        let url = '{{ route('ops_hub.endpoint.find') }}?location_id={{ (int) $site['location_id'] }}&q=' + encodeURIComponent(q);
+        let url = '{{ route('ops_hub.endpoint.investigate') }}?location_id={{ (int) $site['location_id'] }}&q=' + encodeURIComponent(q);
         if (vlan) url += '&vlan=' + encodeURIComponent(vlan);
         if (vrf) url += '&vrf=' + encodeURIComponent(vrf);
         fetch(url, { headers: { 'Accept': 'application/json' } })
             .then(r => r.json())
             .then(res => {
-                const rows = res.results || [];
-                if (!rows.length) { box.innerHTML = '<div class="oh-sub oh-muted">No matching endpoints found in this site for <code>' + esc(q) + '</code>.</div>'; return; }
-                let html = '<div class="table-responsive"><table class="table table-condensed table-hover" style="margin:0;font-size:12.5px"><thead><tr class="oh-muted"><th>Port Type / Confidence</th><th>IP / MAC / Vendor</th><th>Switch &amp; Interface</th><th>VLAN / VRF</th><th>Last Seen</th><th>NAC</th></tr></thead><tbody>';
-                rows.forEach(ep => {
-                    html += `<tr>
-                        <td><span class="oh-badge ${ep.is_edge_port ? 'oh-b-ok' : 'oh-b-muted'}">${ep.is_edge_port ? 'Edge' : 'Trunk'}</span> <span class="oh-badge oh-b-info">${Number(ep.confidence || 0)}%</span></td>
-                        <td><strong>${esc(ep.ip || '—')}</strong><br><code>${esc(ep.mac || '')}</code> <span class="oh-muted">${esc(ep.vendor || '')}</span></td>
-                        <td>${devLink(ep.device_id, ep.switch)} · <strong>${esc(ep.interface || '')}</strong> <span class="oh-muted">${esc(ep.if_alias || '')}</span></td>
-                        <td class="oh-muted">${esc(ep.vlan || '—')}${ep.vrf ? ' · VRF '+esc(ep.vrf) : ''}</td>
-                        <td class="oh-muted">${esc(ep.last_seen_human || 'unknown')}</td>
-                        <td class="oh-muted">${esc(ep.nac_status || 'N/A')}</td>
-                    </tr>`;
-                });
-                box.innerHTML = html + '</tbody></table></div>';
+                const rows = res.matches || [];
+                const d = res.dossier || null;
+                if (!rows.length || !d) {
+                    box.innerHTML = '<div class="oh-sub oh-muted">' + esc(res.note || res.error || ('No matching endpoints found for ' + q)) + '</div>';
+                    return;
+                }
+                const sw = d.connected_switch_port || {}, nac = d.authentication || {}, vl = d.assigned_vlan || {}, ipam = d.address_assignment || {}, tr = d.traffic_profile || {}, loc = d.physical_location || {}, hist = d.port_history || {}, conn = d.connectivity_evidence || {}, ai = d.investigation_summary || {};
+                let html = '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:8px;margin-bottom:12px">';
+                html += `<div class="oh-sub"><div class="oh-muted" style="font-size:10.5px;text-transform:uppercase">Switch &amp; Port · ${esc(sw.source || 'LibreNMS FDB')}</div><div style="margin-top:4px">${sw.device_id ? devLink(sw.device_id, sw.switch) : esc(sw.switch)} · <code>${esc(sw.interface || '—')}</code> <span class="oh-badge ${sw.is_edge_port ? 'oh-b-ok' : 'oh-b-warn'}" style="font-size:10px">${sw.is_edge_port ? 'Edge' : 'Trunk'} ${Number(sw.confidence || 0)}%</span></div><div class="oh-muted" style="font-size:11.5px;margin-top:2px">MAC <code>${esc(sw.mac || '—')}</code> ${esc(sw.vendor || '')} · Port ${esc(sw.oper_status || 'unknown')}</div></div>`;
+                html += `<div class="oh-sub"><div class="oh-muted" style="font-size:10.5px;text-transform:uppercase">Authentication · ${esc(nac.source || 'NAC')}</div><div style="margin-top:4px"><span class="oh-badge ${nac.available ? 'oh-b-info' : 'oh-b-muted'}">${esc(nac.status || 'N/A')}</span> ${nac.method ? '<code>'+esc(nac.method)+'</code>' : ''}</div><div class="oh-muted" style="font-size:11.5px;margin-top:2px">${nac.username ? 'User: '+esc(nac.username) : 'No 802.1X username recorded'}</div></div>`;
+                html += `<div class="oh-sub"><div class="oh-muted" style="font-size:10.5px;text-transform:uppercase">Assigned VLAN · ${esc(vl.source || 'LibreNMS')}</div><div style="margin-top:4px"><strong>${vl.vlan_id ? 'VLAN ' + Number(vl.vlan_id) : 'Not recorded'}</strong> ${vl.vlan_name ? '<span class="oh-muted">(' + esc(vl.vlan_name) + ')</span>' : ''}</div><div class="oh-muted" style="font-size:11.5px;margin-top:2px">${vl.vrf ? 'VRF: ' + esc(vl.vrf) : 'Default VRF'}</div></div>`;
+                html += `<div class="oh-sub"><div class="oh-muted" style="font-size:10.5px;text-transform:uppercase">Address Assignment · ${esc(ipam.source || 'BlueCat')}</div><div style="margin-top:4px"><strong>${esc(ipam.ip || '—')}</strong> ${ipam.hostname ? '<span class="oh-muted">(' + esc(ipam.hostname) + ')</span>' : ''}</div><div class="oh-muted" style="font-size:11.5px;margin-top:2px">${ipam.bluecat_url ? '<a href="' + esc(ipam.bluecat_url) + '" target="_blank" rel="noopener">Open in BlueCat &nearr;</a>' : 'BlueCat not configured (configure in Settings)'}</div></div>`;
+                html += `<div class="oh-sub"><div class="oh-muted" style="font-size:10.5px;text-transform:uppercase">Traffic Profile · ${esc(tr.source || 'Akvorado')}</div><div style="margin-top:4px">In ${fmtBps(tr.in_bps)} / Out ${fmtBps(tr.out_bps)} (${Number(tr.util_pct || 0).toFixed(1)}%)</div><div class="oh-muted" style="font-size:11.5px;margin-top:2px">${tr.akvorado_url ? '<a href="' + esc(tr.akvorado_url) + '">Inspect flows in Akvorado &rarr;</a>' : 'Errors/discards: ' + Number(tr.err_discards || 0)}</div></div>`;
+                html += `<div class="oh-sub"><div class="oh-muted" style="font-size:10.5px;text-transform:uppercase">Physical Location · ${esc(loc.source || 'Nautobot')}</div><div style="margin-top:4px"><strong>${esc(loc.site_name || '—')}</strong> ${loc.network_zone ? '<span class="oh-badge oh-b-muted" style="font-size:10px">'+esc(loc.network_zone)+'</span>' : ''}</div><div class="oh-muted" style="font-size:11.5px;margin-top:2px">${esc(loc.breadcrumb || '')} ${loc.nautobot_url ? '· <a href="' + esc(loc.nautobot_url) + '">Nautobot &rarr;</a>' : ''}</div></div>`;
+                html += `<div class="oh-sub"><div class="oh-muted" style="font-size:10.5px;text-transform:uppercase">Port History · ${esc(hist.source || 'LibreNMS / Graylog')}</div><div style="margin-top:4px"><strong>${Number(hist.recent_events_count || 0)}</strong> event(s) in last 7d</div><div class="oh-muted" style="font-size:11.5px;margin-top:2px">${hist.events && hist.events[0] ? esc(hist.events[0].message) : 'No recent flaps recorded'} ${hist.graylog_url ? '· <a href="' + esc(hist.graylog_url) + '">Graylog &rarr;</a>' : ''}</div></div>`;
+                html += `<div class="oh-sub"><div class="oh-muted" style="font-size:10.5px;text-transform:uppercase">Connectivity Evidence · ${esc(conn.source || 'MTR')}</div><div style="margin-top:4px">Port: <span class="oh-badge ${conn.switch_port_status === 'up' ? 'oh-b-ok' : (conn.switch_port_status === 'down' ? 'oh-b-crit' : 'oh-b-muted')}">${esc(conn.switch_port_status || 'unknown')}</span></div><div class="oh-muted" style="font-size:11.5px;margin-top:2px">${conn.mtr_url ? '<a href="' + esc(conn.mtr_url) + '">Run live MTR to ' + esc(conn.target) + ' &rarr;</a>' : 'MTR plugin not enabled'}</div></div>`;
+                html += `<div class="oh-sub" style="border-left:3px solid ${ai.status === 'attention' ? '#f59e0b' : '#10b981'}"><div class="oh-muted" style="font-size:10.5px;text-transform:uppercase">Investigation Summary · ${esc(ai.source || 'AI')}</div><div style="margin-top:4px;font-size:12px"><strong>${esc(ai.headline || '')}</strong></div><div class="oh-muted" style="font-size:11.5px;margin-top:3px">Next: ${esc(ai.next_action || '')}${ai.deep_link ? ' · <a href="' + esc(ai.deep_link) + '">Deep AI &rarr;</a>' : ''}</div></div>`;
+                html += '</div>';
+
+                if (rows.length > 1) {
+                    html += '<div class="table-responsive"><table class="table table-condensed table-hover" style="margin:0;font-size:12px"><thead><tr class="oh-muted"><th>Confidence</th><th>IP / MAC</th><th>Switch &amp; Interface</th><th>VLAN</th><th>Last Seen</th><th>NAC</th></tr></thead><tbody>';
+                    rows.forEach(ep => {
+                        html += `<tr><td><span class="oh-badge ${ep.is_edge_port ? 'oh-b-ok' : 'oh-b-muted'}">${ep.is_edge_port ? 'Edge' : 'Trunk'}</span> <span class="oh-badge oh-b-info">${Number(ep.confidence || 0)}%</span></td><td><strong>${esc(ep.ip || '—')}</strong> <code>${esc(ep.mac || '')}</code></td><td>${devLink(ep.device_id, ep.switch)} · <code>${esc(ep.interface || '')}</code></td><td class="oh-muted">${esc(ep.vlan || '—')}</td><td class="oh-muted">${esc(ep.last_seen_human || 'unknown')}</td><td class="oh-muted">${esc(ep.nac_status || 'N/A')}</td></tr>`;
+                    });
+                    html += '</tbody></table></div>';
+                }
+                box.innerHTML = html;
             })
-            .catch(() => { box.innerHTML = '<div class="alert alert-danger" style="margin:0">Endpoint lookup failed.</div>'; });
+            .catch(() => { box.innerHTML = '<div class="alert alert-danger" style="margin:0">Universal endpoint investigation failed.</div>'; });
     });
 
     // In-Page Site-Locked LAN Path Explorer AJAX handler

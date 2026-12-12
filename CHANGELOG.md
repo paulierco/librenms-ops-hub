@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.24.0 (2026-12-12)
+
+- **Topology Evidence Layers (`TopologyEvidenceLayerService`, `SiteController`, `sites/show.blade.php`):**
+  - Added 8 selectable, combinable topology layers (**Physical**, **Discovered**, **Inferred**, **Logical**, **Operational**, **Resilience**, **Incident**, **Change**) with a consistent visual language: solid line (confirmed discovery), dashed line (inferred FDB/ARP), dotted line (documented without live discovery), red (confirmed operational problem), orange (degraded / Tarjan SPOF cut-edge bridge), grey (unknown), and blue (selected path / recent change).
+- **Topology Time Travel (`TopologyTimeTravelService`, `ops_hub_topology_snapshots` migration, `PruneAndRollupHistoryCommand`, `sites/show.blade.php`):**
+  - Captures deduplicated periodic and event-tagged site topology snapshots (MySQL with automatic JSON file fallback and configurable `topology_snapshot_retention_days`, default 30d).
+  - Supports instant preset comparisons (**Current topology**, **Before an incident**, **During an incident**, **After remediation**, **Before a planned change**) plus any historical snapshot, highlighting disappeared connections, new connections, changed neighbors, LAG membership changes, newly unreachable devices, and moved endpoint attachments.
+- **Failure Impact Simulation (`FailureImpactSimulatorService`, `SiteController::simulateFailure`, `sites/show.blade.php`):**
+  - Allows engineers (and Semaphore deployment planning) to simulate failing any device, uplink, or LAG member and preview isolated switches, reduced LAG capacity (`%`), and potentially affected endpoints from switch FDB MAC counts.
+  - Reports explicit topology completeness (`%`), confirmed vs inferred link ratios, ambiguous device caveats, and Semaphore maintenance-window precheck guidance.
+- **Universal 9-Source Endpoint Investigation (`UniversalEndpointInvestigationService`, `OperationsController::investigateEndpointApi`, `sites/show.blade.php`):**
+  - Accepts **IPv4/IPv6**, **MAC**, **Hostname**, **Username** (RBAC-authorized), **Device inventory / serial ID**, or **Interface description** (`ifAlias`/`ifDescr`) and returns a unified 9-source dossier: Connected switch & port (**LibreNMS FDB**), Authentication (**NAC**), Assigned VLAN (**LibreNMS**), Address assignment (**BlueCat integration**), Traffic profile (**Akvorado**), Physical location (**Nautobot**), Port history (**LibreNMS / Graylog**), Connectivity evidence (**MTR**), and **AI Investigation Summary**.
+
 ## v0.23.0 (2026-12-12)
 
 - **Site Operational Cockpit (`SiteAggregatorService::buildSiteCockpit`, `SiteController`, `IncidentHandoverService::getMaintenanceWindowsForSite`, `sites/show.blade.php`):**

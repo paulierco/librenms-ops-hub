@@ -6,6 +6,7 @@ namespace LibreNMS\Plugins\OpsHub\Console;
 
 use Illuminate\Console\Command;
 use LibreNMS\Plugins\OpsHub\Services\SnapshotStore;
+use LibreNMS\Plugins\OpsHub\Services\TopologyTimeTravelService;
 use Throwable;
 
 /**
@@ -21,7 +22,7 @@ final class PruneAndRollupHistoryCommand extends Command
 
     protected $description = 'Deterministically roll up site health history (hourly/daily) and prune expired rows';
 
-    public function handle(SnapshotStore $store): int
+    public function handle(SnapshotStore $store, TopologyTimeTravelService $timeTravel): int
     {
         $start = microtime(true);
         $rawHours = max(24, (int) $this->option('raw-hours'));
@@ -30,15 +31,17 @@ final class PruneAndRollupHistoryCommand extends Command
 
         try {
             $res = $store->rollupAndPruneHistory($rawHours, $hourlyDays, $dailyDays);
+            $topoPruned = $timeTravel->pruneExpiredSnapshots();
             $ms = (int) round((microtime(true) - $start) * 1000);
             $msg = sprintf(
-                'hourly=%d daily=%d pruned(raw=%d,hourly=%d,daily=%d,metrics=%d) in %dms',
+                'hourly=%d daily=%d pruned(raw=%d,hourly=%d,daily=%d,metrics=%d,topo=%d) in %dms',
                 $res['hourly_upserted'],
                 $res['daily_upserted'],
                 $res['raw_pruned'],
                 $res['hourly_pruned'],
                 $res['daily_pruned'],
                 $res['metrics_pruned'],
+                $topoPruned,
                 $ms
             );
             $store->recordJobHeartbeat('ops-hub:prune-history', 'ok', $msg);

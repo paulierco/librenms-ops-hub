@@ -19,6 +19,7 @@ use LibreNMS\Plugins\OpsHub\Services\ProactiveLanHealthService;
 use LibreNMS\Plugins\OpsHub\Services\RedundancyResilienceService;
 use LibreNMS\Plugins\OpsHub\Services\SiteAggregatorService;
 use LibreNMS\Plugins\OpsHub\Services\SnapshotStore;
+use LibreNMS\Plugins\OpsHub\Services\UniversalEndpointInvestigationService;
 
 final class OperationsController extends Controller
 {
@@ -138,6 +139,20 @@ final class OperationsController extends Controller
             'vrf' => $request->filled('vrf') ? trim((string) $request->query('vrf')) : null,
         ]);
         PerformanceMonitorService::record('endpoint_search', (int) round((microtime(true) - $t0) * 1000), $q);
+
+        return response()->json($res);
+    }
+
+    public function investigateEndpointApi(Request $request, UniversalEndpointInvestigationService $service): JsonResponse
+    {
+        $t0 = microtime(true);
+        $q = trim((string) $request->query('q', ''));
+        $res = $service->investigate($q, $request->user(), [
+            'location_id' => $request->filled('location_id') ? (int) $request->query('location_id') : null,
+            'vlan' => $request->filled('vlan') && is_numeric($request->query('vlan')) ? (int) $request->query('vlan') : null,
+            'vrf' => $request->filled('vrf') ? trim((string) $request->query('vrf')) : null,
+        ]);
+        PerformanceMonitorService::record('endpoint_investigate', (int) round((microtime(true) - $t0) * 1000), $q);
 
         return response()->json($res);
     }

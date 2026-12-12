@@ -47,6 +47,10 @@ return [
     'custom_map_template' => (string) env('OPS_HUB_MAP_TEMPLATE', 'auto'),
     'custom_map_fdb_fallback' => (bool) env('OPS_HUB_MAP_FDB_FALLBACK', true),
 
+    // Topology Time Travel retention & optional BlueCat IPAM deep-link base URL
+    'topology_snapshot_retention_days' => (int) env('OPS_HUB_TOPOLOGY_RETENTION_DAYS', 30),
+    'bluecat_url' => (string) env('OPS_HUB_BLUECAT_URL', ''),
+
     // Optional external endpoints monitored on the Integration Health Dashboard
     'mcp_gateway_url' => (string) env('OPS_HUB_MCP_GATEWAY_URL', ''),
     'local_llm_url' => (string) env('OPS_HUB_LOCAL_LLM_URL', ''),
