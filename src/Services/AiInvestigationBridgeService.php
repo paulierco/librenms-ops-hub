@@ -540,6 +540,45 @@ final class AiInvestigationBridgeService
     }
 
     /**
+     * Load recent AI investigations across authorized sites/devices for the Global NOC Dashboard
+     * and Engineering Workspace, strictly enforcing per-device RBAC scope.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    public function listRecent(int $limit = 8, ?OpsHubAccessScope $scope = null): array
+    {
+        if (! Schema::hasTable(self::TABLE)) {
+            return [];
+        }
+        if ($scope !== null && ($scope->locationIds === [] || $scope->deviceIds === [])) {
+            return [];
+        }
+
+        try {
+            $fetchLimit = ($scope !== null && $scope->isDeviceRestricted()) ? max($limit * 4, 24) : $limit;
+            $q = DB::table(self::TABLE)->orderByDesc('id')->limit($fetchLimit);
+            if ($scope !== null && $scope->locationIds !== null) {
+                $q->whereIn('location_id', $scope->locationIds);
+            }
+
+            $rows = $q->get()
+                ->map(static fn ($r): array => self::hydrateRow((array) $r))
+                ->all();
+
+            if ($scope !== null && $scope->isDeviceRestricted()) {
+                $rows = array_values(array_filter(
+                    $rows,
+                    static fn (array $rec): bool => self::canScopeAccessInvestigation($scope, $rec)
+                ));
+            }
+
+            return array_slice($rows, 0, $limit);
+        } catch (Throwable) {
+            return [];
+        }
+    }
+
+    /**
      * Device-level RBAC check for a persisted AI investigation record (4.3).
      *
      * @param array<string, mixed> $investigation

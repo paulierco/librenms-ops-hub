@@ -13,6 +13,7 @@ use LibreNMS\Plugins\OpsHub\Services\AccessGuard;
 use LibreNMS\Plugins\OpsHub\Services\Adapters\PluginDiscovery;
 use LibreNMS\Plugins\OpsHub\Services\AiInvestigationBridgeService;
 use LibreNMS\Plugins\OpsHub\Services\CustomMapBlueprintKit;
+use LibreNMS\Plugins\OpsHub\Services\IncidentHandoverService;
 use LibreNMS\Plugins\OpsHub\Services\LanOperationsService;
 use LibreNMS\Plugins\OpsHub\Services\NautobotSiteMetadataService;
 use LibreNMS\Plugins\OpsHub\Services\PerformanceMonitorService;
@@ -70,6 +71,7 @@ final class SiteController extends Controller
         RedundancyResilienceService $redundancyService,
         ProactiveLanHealthService $proactiveService,
         AiInvestigationBridgeService $aiBridge,
+        IncidentHandoverService $incidentService,
         PluginDiscovery $discovery,
     ): View {
         $t0 = microtime(true);
@@ -115,11 +117,23 @@ final class SiteController extends Controller
         $curatedDevices = $primaryMapId > 0 ? $lldpService->getCustomMapDevices($primaryMapId) : [];
         $topologyDrift = SiteLldpTopologyService::computeTopologyDrift($curatedDevices, $lldpGraph['nodes'] ?? []);
 
-        // Site-scoped LAN health, Redundancy, Proactive trends & persisted AI investigations (strictly device-scoped!)
+        // Site-scoped LAN health, Redundancy, Proactive trends, Incidents, Maintenance & persisted AI investigations (strictly device-scoped!)
         $siteLanHealth = $lanService->getLanHealth([$locationId], false, $allowedDeviceIds);
         $siteRedundancy = $redundancyService->getDashboard($allowedLocs, $allowedDeviceIds, $locationId);
         $siteProactive = $proactiveService->getProactiveHealth($allowedLocs, $allowedDeviceIds, $locationId, 7);
         $siteInvestigations = $aiBridge->getLatestForSite($locationId, 3, $scope);
+        $siteIncidents = $incidentService->getCorrelatedIncidents([$locationId], $allowedDeviceIds, 1, 10);
+        $siteDeviceIds = array_values(array_filter(array_map(static fn (array $d): int => (int) ($d['device_id'] ?? 0), (array) ($site['devices'] ?? []))));
+        $siteMaintenance = $incidentService->getMaintenanceWindowsForSite($locationId, $siteDeviceIds);
+        $cockpit = SiteAggregatorService::buildSiteCockpit(
+            $site,
+            $siteIncidents,
+            $siteLanHealth,
+            $siteRedundancy,
+            $siteMaintenance,
+            $siteInvestigations,
+            $siteMeta,
+        );
 
         PerformanceMonitorService::record(
             'site_360_initial',
@@ -144,6 +158,9 @@ final class SiteController extends Controller
             'siteRedundancy' => $siteRedundancy,
             'siteProactive' => $siteProactive,
             'siteInvestigations' => $siteInvestigations,
+            'siteIncidents' => $siteIncidents,
+            'siteMaintenance' => $siteMaintenance,
+            'cockpit' => $cockpit,
             'plugins' => $discovery->discover(),
         ]);
     }

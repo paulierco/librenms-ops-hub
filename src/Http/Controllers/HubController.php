@@ -12,10 +12,12 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\View\View;
 use LibreNMS\Plugins\OpsHub\Services\AccessGuard;
 use LibreNMS\Plugins\OpsHub\Services\Adapters\PluginDiscovery;
+use LibreNMS\Plugins\OpsHub\Services\AiInvestigationBridgeService;
 use LibreNMS\Plugins\OpsHub\Services\DeviceContextBuilder;
 use LibreNMS\Plugins\OpsHub\Services\IncidentHandoverService;
 use LibreNMS\Plugins\OpsHub\Services\IntegrationHealthService;
 use LibreNMS\Plugins\OpsHub\Services\LanOperationsService;
+use LibreNMS\Plugins\OpsHub\Services\NautobotSiteMetadataService;
 use LibreNMS\Plugins\OpsHub\Services\PerformanceMonitorService;
 use LibreNMS\Plugins\OpsHub\Services\SiteAggregatorService;
 use LibreNMS\Plugins\OpsHub\Services\ToolCatalogStore;
@@ -31,20 +33,27 @@ final class HubController extends Controller
         LanOperationsService $lanService,
         ToolCatalogStore $toolStore,
         PluginDiscovery $discovery,
+        NautobotSiteMetadataService $metadataService,
+        AiInvestigationBridgeService $aiBridge,
     ): View {
         $reqStart = microtime(true);
         $user = $request->user();
         $userId = (int) ($user?->user_id ?? $user?->id ?? 0);
-        $allowedLocs = AccessGuard::authorizedLocationIds($user);
-        $allowedDevs = AccessGuard::authorizedDeviceIds($user);
+        $scope = AccessGuard::scopeFor($user);
+        $allowedLocs = $scope->locationIds;
+        $allowedDevs = $scope->deviceIds;
 
-        $sites = $sitesService->listSites($user);
+        $sites = $metadataService->enrichSites($sitesService->listSites($user));
         $health = $healthService->getHealth(false);
-        $incidents = $incidentService->getCorrelatedIncidents($allowedLocs, $allowedDevs);
+        $incidents = $incidentService->getCorrelatedIncidents($allowedLocs, $allowedDevs, 1, 15);
         $lanHealth = $lanService->getLanHealth($allowedLocs, false, $allowedDevs);
         $globalTools = $toolStore->listGlobalTools($user);
         $userPrefs = $toolStore->getUserPreferences($userId);
         $plugins = $discovery->discover();
+        $handoverNotes = $incidentService->listHandoverNotes(true, $allowedLocs);
+        $recentInvestigations = $aiBridge->listRecent(8, $scope);
+        $recentChanges = $this->loadRecentGlobalChanges($allowedLocs, $allowedDevs, 10);
+        $activeMaintenance = $incidentService->getActiveMaintenanceWindows();
 
         $toolProbeStatus = [];
         $pluginHealthStatus = [];
@@ -141,6 +150,15 @@ final class HubController extends Controller
             $userPrefs['bookmarks'] !== [] ? ['Personal'] : []
         )));
 
+        $nocModel = SiteAggregatorService::buildNocDashboardModel(
+            (string) $request->query('view', 'noc'),
+            $fleet,
+            $sites,
+            $incidents,
+            $lanHealth,
+            $recentInvestigations,
+        );
+
         PerformanceMonitorService::record(
             'overview_load',
             (int) round((microtime(true) - $reqStart) * 1000),
@@ -149,6 +167,8 @@ final class HubController extends Controller
 
         return view('ops-hub::hub.index', [
             'activeTab' => 'hub',
+            'activeView' => $nocModel['active_view'],
+            'nocModel' => $nocModel,
             'isAdmin' => AccessGuard::isAdmin($user),
             'fleet' => $fleet,
             'allSites' => $sites,
@@ -163,9 +183,61 @@ final class HubController extends Controller
             'toolProbeStatus' => $toolProbeStatus,
             'userPrefs' => $userPrefs,
             'categories' => $categories,
+            'handoverNotes' => array_slice($handoverNotes, 0, 8),
+            'recentChanges' => $recentChanges,
+            'recentInvestigations' => $recentInvestigations,
+            'activeMaintenance' => array_slice($activeMaintenance, 0, 5),
             'updatedAt' => gmdate('H:i:s').' UTC',
             'dataAgeHuman' => $dataAgeHuman,
         ]);
+    }
+
+    /**
+     * Load recent configuration / system change events across authorized locations & devices for the
+     * NOC Operations secondary panel and Engineering Workspace.
+     *
+     * @param array<int, int>|null $allowedLocs
+     * @param array<int, int>|null $allowedDevs
+     * @return array<int, array<string, mixed>>
+     */
+    private function loadRecentGlobalChanges(?array $allowedLocs, ?array $allowedDevs, int $limit = 10): array
+    {
+        if ($allowedLocs === [] || $allowedDevs === []) {
+            return [];
+        }
+
+        try {
+            $since = gmdate('Y-m-d H:i:s', time() - 86400 * 7);
+            $q = DB::table('eventlog as e')
+                ->leftJoin('devices as d', 'd.device_id', '=', 'e.device_id')
+                ->leftJoin('locations as l', 'l.id', '=', 'd.location_id')
+                ->where('e.datetime', '>=', $since)
+                ->whereIn('e.type', ['system', 'semaphore', 'nautobot', 'webssh', 'oxidized', 'os'])
+                ->orderByDesc('e.datetime')
+                ->limit($limit);
+
+            if ($allowedLocs !== null) {
+                $q->whereIn('d.location_id', $allowedLocs);
+            }
+            if ($allowedDevs !== null) {
+                $q->whereIn('e.device_id', $allowedDevs);
+            }
+
+            return $q->get(['e.datetime', 'e.type', 'e.device_id', 'e.username', 'e.message', 'd.hostname', 'd.location_id', 'l.location as site_name'])
+                ->map(static fn ($r): array => [
+                    'datetime' => (string) ($r->datetime ?? ''),
+                    'type' => (string) ($r->type ?? 'system'),
+                    'device_id' => $r->device_id !== null ? (int) $r->device_id : null,
+                    'hostname' => (string) ($r->hostname ?? 'System'),
+                    'location_id' => $r->location_id !== null ? (int) $r->location_id : null,
+                    'site_name' => (string) ($r->site_name ?? ''),
+                    'username' => (string) ($r->username ?? ''),
+                    'message' => mb_substr((string) ($r->message ?? ''), 0, 140),
+                ])
+                ->all();
+        } catch (Throwable) {
+            return [];
+        }
     }
 
     /**

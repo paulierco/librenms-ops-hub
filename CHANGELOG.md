@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.23.0 (2026-12-12)
+
+- **Site Operational Cockpit (`SiteAggregatorService::buildSiteCockpit`, `SiteController`, `IncidentHandoverService::getMaintenanceWindowsForSite`, `sites/show.blade.php`):**
+  - Reorganized every location's first screen around the three operational questions — **(1) Is the site operational?**, **(2) What is currently wrong?**, and **(3) Where to investigate?** — surfacing all 12 core signals above the fold: Operational status, Active incidents, Critical alerts, Network topology, Uplink utilization (`wan_max_util_pct`), Redundancy condition, Monitoring freshness, Authentication/NAC issues, Recent configuration changes (24h), Planned maintenance (`alert_schedule` + `alert_schedulables`), Local IT contact (`sysContact` / Nautobot), and Current investigation (latest AI analysis or assigned incident).
+  - Wired every cockpit indicator to one-click event-delegated drill-down tabs (Devices, LAN Health, Redundancy, Endpoints, Path Explorer, Investigation, WAN & BGP, Traffic, Incidents, Changes, Compliance, Firmware & Security, Apps & Contacts), while tucking the health score breakdown & 24h trend inside a clean collapsible disclosure so Network Topology stays immediately visible.
+- **Global NOC Operations Dashboard — 3 Primary Views (`SiteAggregatorService::buildNocDashboardModel`, `HubController`, `AiInvestigationBridgeService::listRecent`, `hub/index.blade.php`):**
+  - Separated Command Center (`/plugin/ops-hub`) into three focused views (`?view=noc|engineering|tools`, instant tab switch with URL sync):
+    - **NOC Operations (default):** Prioritizes active operational problems with a 5-KPI strip (`Critical sites`, `Degraded sites`, `Active incidents`, `Monitoring gaps`, `Healthy sites`) and 2-column layout — Main area (`Active correlated incidents`, `Most affected locations`, `Infrastructure problems`, `Assigned investigations`) and Secondary area (`Regional health`, `Recent changes`, `Integration health`, `Shift handover`).
+    - **Engineering Workspace:** Dedicated view for active/recent investigations, recent configuration & network changes, shift handover notes, and quick launchers to Endpoint Finder, LAN Path Explorer, Redundancy & Config Compliance.
+    - **Tools:** Dedicated Visual Application Launchpad (custom tool cards with logos & live status dots, search filter, personal bookmarks) and LibreNMS Ecosystem plugin cards.
+
 ## v0.22.0 (2026-12-12)
 
 - **Confidence-Scored FDB/ARP Topology Inference — No Arbitrary `port_id` Tie-Breakers, Explicit Freshness & 3-State Port Status (`SiteLldpTopologyService`, `sites/show.blade.php`):**

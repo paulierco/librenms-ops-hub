@@ -258,6 +258,18 @@ final class SiteAggregatorService
             ];
         }
 
+        $localContacts = [];
+        foreach ($devices as $dv) {
+            $c = trim((string) ($dv['sysContact'] ?? ''));
+            if ($c !== '' && ! in_array($c, $localContacts, true)) {
+                $localContacts[] = $c;
+                if (count($localContacts) >= 3) {
+                    break;
+                }
+            }
+        }
+        $refreshedIso = gmdate('c');
+
         $payload = [
             'location_id' => (int) $loc->id,
             'location_name' => (string) $loc->location,
@@ -285,12 +297,14 @@ final class SiteAggregatorService
             'wan_total' => $wanSummary['total'],
             'wan_down' => $wanSummary['down'],
             'wan_degraded' => $wanSummary['degraded'] + $wanSummary['down'],
+            'wan_max_util_pct' => $portStats['wan_max_util_pct'],
             'resource_issues' => $resourceIssues,
             'documentation_pct' => $existingSnap['documentation_pct'] ?? null,
             'compliance_pct' => $backupCompliancePct,
             'recent_changes_24h' => $recentChanges,
             'error_ports' => $portStats['error_ports'],
             'saturated_ports' => $portStats['saturated_ports'],
+            'local_contacts' => $localContacts,
             'current_issue' => $currentIssue,
             'topology' => $topology,
             'health_history' => $this->snapshots->getSiteHealthHistory($locationId, 24),
@@ -298,12 +312,13 @@ final class SiteAggregatorService
             'all_custom_maps' => $allAvailableMaps,
             'devices' => $devices,
             'ai_summary' => $aiSummary,
-            'ai_summary_at' => $existingSnap['ai_summary_at'] ?? gmdate('c'),
+            'ai_summary_at' => $existingSnap['ai_summary_at'] ?? $refreshedIso,
             'site_tools' => $this->tools->resolveToolsForSite([
                 'site' => (string) $loc->location,
                 'location_id' => (int) $loc->id,
             ], $user),
-            'refreshed_at' => gmdate('c'),
+            'refreshed_at' => $refreshedIso,
+            'freshness' => SnapshotStore::evaluateFreshness($refreshedIso),
         ];
 
         if ($forceRefresh || $existingSnap === null) {
@@ -313,6 +328,450 @@ final class SiteAggregatorService
         }
 
         return $payload;
+    }
+
+    /**
+     * Build the 3-question Site Operational Cockpit summary from live site signals (pure & unit-testable):
+     *  1. Is the site operational? (status, freshness, uplink utilization, redundancy, planned maintenance)
+     *  2. What is currently wrong? (active incidents, critical alerts, NAC/auth issues, SPOFs, recent changes)
+     *  3. Where should the engineer investigate? (prioritized starting action, active investigation, local IT contact)
+     *
+     * @param array<string, mixed> $site
+     * @param array<string, mixed> $siteIncidents
+     * @param array<string, mixed> $siteLanHealth
+     * @param array<string, mixed> $siteRedundancy
+     * @param array{active?:array<int, array<string, mixed>>, upcoming?:array<int, array<string, mixed>>} $siteMaintenance
+     * @param array<int, array<string, mixed>> $siteInvestigations
+     * @param array<string, mixed>|null $siteMeta
+     * @return array<string, mixed>
+     */
+    public static function buildSiteCockpit(
+        array $site,
+        array $siteIncidents,
+        array $siteLanHealth,
+        array $siteRedundancy,
+        array $siteMaintenance = [],
+        array $siteInvestigations = [],
+        ?array $siteMeta = null,
+    ): array {
+        $status = (string) ($site['status'] ?? 'healthy');
+        $activeMaint = array_values((array) ($siteMaintenance['active'] ?? []));
+        $upcomingMaint = array_values((array) ($siteMaintenance['upcoming'] ?? []));
+        $incidentsList = array_values((array) ($siteIncidents['incidents'] ?? []));
+        $activeIncidentCount = (int) ($siteIncidents['correlated_count'] ?? count($incidentsList));
+        $criticalAlerts = (int) ($site['alerts_critical'] ?? 0);
+        $activeAlerts = (int) ($site['alerts_active'] ?? 0);
+        $devicesDown = (int) ($site['devices_down'] ?? 0);
+        $devicesOnline = (int) ($site['devices_online'] ?? 0);
+        $devicesMonitored = (int) ($site['devices_monitored'] ?? 0);
+        $staleDevices = (int) ($site['stale_devices'] ?? 0);
+        $recentChanges = (int) ($site['recent_changes_24h'] ?? 0);
+
+        // Extract NAC / authentication issues from LAN Health summary
+        $nacCount = null;
+        $nacHasTelemetry = false;
+        foreach ((array) ($siteLanHealth['summary'] ?? []) as $sm) {
+            if (($sm['key'] ?? '') === 'nac') {
+                $nacHasTelemetry = ! empty($sm['has_telemetry']);
+                $nacCount = $nacHasTelemetry ? (int) ($sm['total'] ?? $sm['count'] ?? 0) : null;
+                break;
+            }
+        }
+
+        // Redundancy condition
+        $redStatus = (string) ($siteRedundancy['overall_status'] ?? 'resilient');
+        $redTotal = (int) ($siteRedundancy['total_findings'] ?? 0);
+        $redCrit = (int) ($siteRedundancy['critical_findings'] ?? 0);
+        $redEval = (int) ($siteRedundancy['checks_evaluated'] ?? 0);
+        $redLabel = $redEval === 0
+            ? 'No telemetry'
+            : ($redCrit > 0 ? "At risk ({$redCrit} critical SPOF)" : ($redTotal > 0 ? "Degraded ({$redTotal} finding".($redTotal === 1 ? '' : 's').')' : 'Resilient'));
+        $redBadge = $redEval === 0 ? 'oh-b-muted' : ($redCrit > 0 ? 'oh-b-crit' : ($redTotal > 0 ? 'oh-b-warn' : 'oh-b-ok'));
+
+        // Uplink utilization
+        $wanTotal = (int) ($site['wan_total'] ?? 0);
+        $wanDown = (int) ($site['wan_down'] ?? 0);
+        $wanDegraded = (int) ($site['wan_degraded'] ?? 0);
+        $wanMaxUtil = isset($site['wan_max_util_pct']) && is_numeric($site['wan_max_util_pct'])
+            ? round((float) $site['wan_max_util_pct'], 1)
+            : null;
+        if ($wanTotal === 0) {
+            $uplinkLabel = 'No tagged uplinks';
+            $uplinkBadge = 'oh-b-muted';
+        } elseif ($wanDown > 0) {
+            $uplinkLabel = "{$wanDown}/{$wanTotal} down".($wanMaxUtil !== null ? " · {$wanMaxUtil}% peak" : '');
+            $uplinkBadge = 'oh-b-crit';
+        } elseif ($wanDegraded > 0 || ($wanMaxUtil !== null && $wanMaxUtil >= 80.0)) {
+            $uplinkLabel = ($wanMaxUtil !== null ? "{$wanMaxUtil}% peak" : 'Degraded')." · {$wanTotal} uplink".($wanTotal === 1 ? '' : 's');
+            $uplinkBadge = 'oh-b-warn';
+        } else {
+            $uplinkLabel = ($wanMaxUtil !== null ? "{$wanMaxUtil}% peak" : 'Normal')." · {$wanTotal} UP";
+            $uplinkBadge = 'oh-b-ok';
+        }
+
+        // Monitoring freshness
+        $freshInfo = is_array($site['freshness'] ?? null)
+            ? $site['freshness']
+            : SnapshotStore::evaluateFreshness(isset($site['refreshed_at']) ? (string) $site['refreshed_at'] : null);
+        $freshState = (string) ($freshInfo['state'] ?? 'fresh');
+        if ($staleDevices > 0 && $freshState === 'fresh') {
+            $freshLabel = "Delayed · {$staleDevices} stale device".($staleDevices === 1 ? '' : 's');
+            $freshBadge = 'oh-b-warn';
+        } else {
+            $freshLabel = ucfirst($freshState).($staleDevices > 0 ? " · {$staleDevices} stale" : '');
+            $freshBadge = match ($freshState) {
+                'fresh' => 'oh-b-ok',
+                'delayed' => 'oh-b-warn',
+                'stale' => 'oh-b-warn',
+                default => 'oh-b-muted',
+            };
+        }
+
+        // Planned maintenance
+        if ($activeMaint !== []) {
+            $maintLabel = 'Active: '.(string) ($activeMaint[0]['title'] ?? 'Maintenance window');
+            $maintBadge = 'oh-b-info';
+        } elseif ($upcomingMaint !== []) {
+            $maintLabel = 'Scheduled: '.(string) ($upcomingMaint[0]['title'] ?? 'Upcoming window');
+            $maintBadge = 'oh-b-muted';
+        } else {
+            $maintLabel = 'None scheduled';
+            $maintBadge = 'oh-b-muted';
+        }
+
+        // Question 1: Is the site operational?
+        if ($activeMaint !== [] && $status !== 'critical') {
+            $verdict = 'Planned Maintenance';
+            $verdictClass = 'oh-b-info';
+            $verdictAccent = '#3b82f6';
+        } elseif ($status === 'critical') {
+            $verdict = 'Outage / Critical';
+            $verdictClass = 'oh-b-crit';
+            $verdictAccent = '#ef4444';
+        } elseif ($status === 'degraded') {
+            $verdict = 'Degraded';
+            $verdictClass = 'oh-b-warn';
+            $verdictAccent = '#f59e0b';
+        } elseif (in_array($status, ['unknown', 'unmonitored'], true)) {
+            $verdict = $status === 'unmonitored' ? 'Unmonitored' : 'Unknown (Monitoring Gap)';
+            $verdictClass = 'oh-b-muted';
+            $verdictAccent = '#64748b';
+        } else {
+            $verdict = 'Operational';
+            $verdictClass = 'oh-b-ok';
+            $verdictAccent = '#10b981';
+        }
+
+        // Question 2: What is currently wrong? (prioritized above-the-fold issues)
+        $problems = [];
+        if ($devicesDown > 0) {
+            $downMsg = ! empty($site['current_issue']['message'])
+                ? (string) $site['current_issue']['message']
+                : "{$devicesDown} monitored device(s) unreachable";
+            $problems[] = [
+                'severity' => 'critical',
+                'label' => 'Device availability',
+                'detail' => $devicesDown > 1 ? "{$devicesDown} devices unreachable (e.g. {$downMsg})" : $downMsg,
+                'tab' => 'devices',
+            ];
+        }
+        if ($activeIncidentCount > 0) {
+            $topInc = $incidentsList[0] ?? [];
+            $incOwner = trim((string) ($topInc['owner'] ?? ''));
+            $incId = (string) ($topInc['incident_code'] ?? $topInc['incident_key'] ?? '');
+            $incCat = (string) ($topInc['category_label'] ?? $topInc['title'] ?? 'Active incident');
+            $problems[] = [
+                'severity' => (string) ($topInc['severity'] ?? 'warning'),
+                'label' => $activeIncidentCount === 1 ? 'Active incident' : "{$activeIncidentCount} active incidents",
+                'detail' => trim(($incId !== '' ? "{$incId}: " : '').$incCat.($incOwner !== '' ? " (owner: {$incOwner})" : ' (unassigned)')),
+                'tab' => 'incidents',
+            ];
+        } elseif ($criticalAlerts > 0 || $activeAlerts > 0) {
+            $problems[] = [
+                'severity' => $criticalAlerts > 0 ? 'critical' : 'warning',
+                'label' => $criticalAlerts > 0 ? "{$criticalAlerts} critical alert(s)" : "{$activeAlerts} active alert(s)",
+                'detail' => ! empty($site['primary_issue']) ? (string) $site['primary_issue'] : 'Review active alerts in Incidents tab',
+                'tab' => 'incidents',
+            ];
+        }
+        if ($nacCount !== null && $nacCount > 0) {
+            $problems[] = [
+                'severity' => $nacCount >= 10 ? 'critical' : 'warning',
+                'label' => 'Authentication (NAC)',
+                'detail' => "{$nacCount} rejected/failed 802.1X / MAB port authentication(s)",
+                'tab' => 'lan',
+            ];
+        }
+        if ($wanDown > 0 || $wanDegraded > 0) {
+            $problems[] = [
+                'severity' => $wanDown > 0 ? 'critical' : 'warning',
+                'label' => 'Uplink health',
+                'detail' => $wanDown > 0 ? "{$wanDown} WAN/uplink port(s) down" : "{$wanDegraded} WAN/uplink port(s) degraded ({$uplinkLabel})",
+                'tab' => 'wan',
+            ];
+        }
+        if ($redTotal > 0) {
+            $topRed = (array) ($siteRedundancy['findings'][0] ?? []);
+            $problems[] = [
+                'severity' => $redCrit > 0 ? 'critical' : 'warning',
+                'label' => 'Redundancy SPOF',
+                'detail' => ! empty($topRed['summary'])
+                    ? (string) $topRed['summary'].($redTotal > 1 ? ' (+'.($redTotal - 1).' more)' : '')
+                    : "{$redTotal} redundancy risk(s) detected",
+                'tab' => 'redundancy',
+            ];
+        }
+        if ($staleDevices > 0) {
+            $problems[] = [
+                'severity' => 'warning',
+                'label' => 'Monitoring freshness',
+                'detail' => "{$staleDevices} device(s) have stale polling telemetry",
+                'tab' => 'devices',
+            ];
+        }
+        if ($recentChanges > 0 && ($problems !== [] || $status !== 'healthy')) {
+            $problems[] = [
+                'severity' => 'info',
+                'label' => 'Recent config changes',
+                'detail' => "{$recentChanges} configuration/system change event(s) in last 24h — check correlation",
+                'tab' => 'changes',
+            ];
+        }
+
+        // Question 3: Where should the engineer investigate?
+        $primaryTargetHost = (string) ($site['current_issue']['hostname'] ?? '');
+        if ($devicesDown > 0) {
+            $startingPoint = $primaryTargetHost !== ''
+                ? "Start with unreachable device {$primaryTargetHost} — verify power/uplink in Topology, then check Syslog and recent Changes."
+                : "Inspect the {$devicesDown} unreachable device(s) in Devices and verify upstream path in Topology.";
+            $recommendedTab = 'devices';
+            $recommendedActionLabel = 'Inspect Down Devices';
+        } elseif ($activeIncidentCount > 0) {
+            $topInc = $incidentsList[0] ?? [];
+            $startingPoint = 'Review correlated incident '.trim((string) ($topInc['incident_code'] ?? '')).' ('.(string) ($topInc['category_label'] ?? 'active').') and verify related alerts & recent changes.';
+            $recommendedTab = 'incidents';
+            $recommendedActionLabel = 'Open Site Incidents';
+        } elseif ($nacCount !== null && $nacCount > 0) {
+            $startingPoint = "Check {$nacCount} NAC/802.1X authentication failure(s) in LAN Health and verify RADIUS reachability & Graylog AAA logs.";
+            $recommendedTab = 'lan';
+            $recommendedActionLabel = 'Open LAN Health (NAC)';
+        } elseif ($wanDown > 0 || $wanDegraded > 0) {
+            $startingPoint = 'Inspect degraded WAN / uplink circuits, BGP sessions, and interface error counters.';
+            $recommendedTab = 'wan';
+            $recommendedActionLabel = 'Open WAN & BGP';
+        } elseif ($redTotal > 0) {
+            $startingPoint = "Address {$redTotal} redundancy single-point-of-failure finding(s) before a secondary fault causes an outage.";
+            $recommendedTab = 'redundancy';
+            $recommendedActionLabel = 'Review Redundancy';
+        } elseif ($recentChanges > 0) {
+            $startingPoint = "Site is healthy with {$recentChanges} change event(s) in the last 24h — verify expected config diffs if troubleshooting a user report.";
+            $recommendedTab = 'changes';
+            $recommendedActionLabel = 'View Recent Changes';
+        } else {
+            $startingPoint = 'Site is operating normally. Use Endpoint Finder, Path Explorer, or Topology below for ad-hoc troubleshooting.';
+            $recommendedTab = 'endpoints';
+            $recommendedActionLabel = 'Open Endpoint Finder';
+        }
+
+        // Current investigation (latest AI investigation OR assigned active incident)
+        $latestAi = $siteInvestigations[0] ?? null;
+        $assignedInc = null;
+        foreach ($incidentsList as $inc) {
+            if (trim((string) ($inc['owner'] ?? '')) !== '' || in_array((string) ($inc['state'] ?? ''), ['acknowledged', 'investigating', 'mitigated'], true)) {
+                $assignedInc = $inc;
+                break;
+            }
+        }
+        $currentInvestigation = null;
+        if ($latestAi !== null) {
+            $currentInvestigation = [
+                'type' => 'ai',
+                'status' => (string) ($latestAi['status'] ?? 'completed'),
+                'title' => (string) ($latestAi['report']['summary'] ?? $latestAi['title'] ?? 'Read-only AI investigation'),
+                'owner' => (string) ($latestAi['requested_by'] ?? 'AI Bridge'),
+                'updated_at' => (string) ($latestAi['updated_at'] ?? $latestAi['created_at'] ?? ''),
+                'tab' => 'ai',
+            ];
+        } elseif ($assignedInc !== null) {
+            $currentInvestigation = [
+                'type' => 'incident',
+                'status' => (string) ($assignedInc['state'] ?? 'investigating'),
+                'title' => (string) ($assignedInc['title'] ?? $assignedInc['category_label'] ?? 'Assigned incident'),
+                'owner' => (string) ($assignedInc['owner'] ?: 'Assigned engineer'),
+                'updated_at' => (string) ($assignedInc['last_seen'] ?? ''),
+                'tab' => 'incidents',
+            ];
+        }
+
+        // Local IT contact (prefer Nautobot site contact if present, else LibreNMS sysContact)
+        $contacts = array_values(array_filter(array_map('trim', (array) ($site['local_contacts'] ?? []))));
+        $metaContact = trim((string) ($siteMeta['contact'] ?? $siteMeta['local_contact'] ?? ''));
+        if ($metaContact !== '' && ! in_array($metaContact, $contacts, true)) {
+            array_unshift($contacts, $metaContact);
+        }
+
+        return [
+            'verdict' => $verdict,
+            'verdict_class' => $verdictClass,
+            'verdict_accent' => $verdictAccent,
+            'devices_online' => $devicesOnline,
+            'devices_monitored' => $devicesMonitored,
+            'devices_down' => $devicesDown,
+            'active_incidents_count' => $activeIncidentCount,
+            'critical_alerts_count' => $criticalAlerts,
+            'active_alerts_count' => $activeAlerts,
+            'uplink_label' => $uplinkLabel,
+            'uplink_badge' => $uplinkBadge,
+            'uplink_max_util_pct' => $wanMaxUtil,
+            'redundancy_label' => $redLabel,
+            'redundancy_badge' => $redBadge,
+            'redundancy_status' => $redStatus,
+            'redundancy_findings_count' => $redTotal,
+            'freshness_label' => $freshLabel,
+            'freshness_badge' => $freshBadge,
+            'freshness_state' => $freshState,
+            'nac_has_telemetry' => $nacHasTelemetry,
+            'nac_issues_count' => $nacCount,
+            'recent_changes_24h' => $recentChanges,
+            'maintenance_active_count' => count($activeMaint),
+            'maintenance_upcoming_count' => count($upcomingMaint),
+            'maintenance_label' => $maintLabel,
+            'maintenance_badge' => $maintBadge,
+            'maintenance_active' => $activeMaint,
+            'maintenance_upcoming' => $upcomingMaint,
+            'local_contacts' => $contacts,
+            'local_contact_primary' => $contacts[0] ?? null,
+            'current_investigation' => $currentInvestigation,
+            'problems' => array_slice($problems, 0, 5),
+            'is_clean' => $problems === [],
+            'starting_point' => $startingPoint,
+            'recommended_tab' => $recommendedTab,
+            'recommended_action_label' => $recommendedActionLabel,
+        ];
+    }
+
+    /**
+     * Build the Global NOC Operations Dashboard view-model (3 primary views: noc | engineering | tools).
+     * Pure & unit-testable so KPI counts, regional health bars, and assigned investigations stay deterministic.
+     *
+     * @param array<string, mixed> $fleet
+     * @param array<int, array<string, mixed>> $sites
+     * @param array<string, mixed> $incidents
+     * @param array<string, mixed> $lanHealth
+     * @param array<int, array<string, mixed>> $recentInvestigations
+     * @return array<string, mixed>
+     */
+    public static function buildNocDashboardModel(
+        string $requestedView,
+        array $fleet,
+        array $sites,
+        array $incidents,
+        array $lanHealth,
+        array $recentInvestigations = [],
+    ): array {
+        $view = in_array($requestedView, ['noc', 'engineering', 'tools'], true) ? $requestedView : 'noc';
+
+        $monitoringGaps = (int) ($fleet['sites_unknown'] ?? 0) + (int) ($fleet['sites_unmonitored'] ?? 0);
+        $kpis = [
+            'critical_sites' => (int) ($fleet['sites_critical'] ?? 0),
+            'degraded_sites' => (int) ($fleet['sites_degraded'] ?? 0),
+            'active_incidents' => (int) ($incidents['correlated_count'] ?? 0),
+            'monitoring_gaps' => $monitoringGaps,
+            'healthy_sites' => (int) ($fleet['sites_healthy'] ?? 0),
+        ];
+
+        // Compact regional health breakdown for Secondary area
+        $grouped = self::groupSitesForHeatmap($sites, 'region');
+        $regions = [];
+        foreach ($grouped as $regionName => $regionSites) {
+            $tot = count($regionSites);
+            if ($tot === 0) {
+                continue;
+            }
+            $crit = 0;
+            $deg = 0;
+            $unk = 0;
+            $hlth = 0;
+            foreach ($regionSites as $rs) {
+                $st = (string) ($rs['status'] ?? 'healthy');
+                if ($st === 'critical') {
+                    $crit++;
+                } elseif ($st === 'degraded') {
+                    $deg++;
+                } elseif (in_array($st, ['unknown', 'unmonitored'], true)) {
+                    $unk++;
+                } else {
+                    $hlth++;
+                }
+            }
+            $regions[] = [
+                'name' => (string) $regionName,
+                'total' => $tot,
+                'healthy' => $hlth,
+                'degraded' => $deg,
+                'critical' => $crit,
+                'unknown' => $unk,
+                'healthy_pct' => round(($hlth / $tot) * 100, 1),
+            ];
+        }
+
+        // Infrastructure problem categories (operational LAN modules only, sorted worst-first)
+        $infraProblems = [];
+        foreach ((array) ($lanHealth['summary'] ?? []) as $m) {
+            if (! empty($m['is_compliance'])) {
+                continue;
+            }
+            $infraProblems[] = [
+                'key' => (string) ($m['key'] ?? ''),
+                'label' => (string) ($m['label'] ?? ''),
+                'icon' => (string) ($m['icon'] ?? 'fa-wrench'),
+                'count' => ! empty($m['has_telemetry']) ? (int) ($m['total'] ?? $m['count'] ?? 0) : null,
+                'has_telemetry' => ! empty($m['has_telemetry']),
+                'severity' => (string) ($m['severity'] ?? 'healthy'),
+            ];
+        }
+        usort($infraProblems, static fn (array $a, array $b): int => ((int) ($b['count'] ?? -1)) <=> ((int) ($a['count'] ?? -1)));
+
+        // Assigned investigations: assigned/active correlated incidents + persisted AI investigations
+        $assigned = [];
+        foreach ((array) ($incidents['incidents'] ?? []) as $inc) {
+            $owner = trim((string) ($inc['owner'] ?? ''));
+            $state = (string) ($inc['state'] ?? 'new');
+            if ($owner !== '' || in_array($state, ['acknowledged', 'investigating', 'mitigated'], true)) {
+                $assigned[] = [
+                    'kind' => 'incident',
+                    'id' => (string) ($inc['incident_code'] ?? $inc['incident_key'] ?? ''),
+                    'site' => (string) ($inc['site'] ?? $inc['location_name'] ?? 'Site'),
+                    'location_id' => (int) ($inc['location_id'] ?? 0),
+                    'title' => (string) ($inc['title'] ?? $inc['category_label'] ?? 'Incident'),
+                    'owner' => $owner !== '' ? $owner : 'In progress',
+                    'status' => $state,
+                    'severity' => (string) ($inc['severity'] ?? 'warning'),
+                    'updated_at' => (string) ($inc['last_seen'] ?? ''),
+                ];
+            }
+        }
+        foreach ($recentInvestigations as $inv) {
+            $assigned[] = [
+                'kind' => 'ai',
+                'id' => 'AI-#'.(int) ($inv['id'] ?? 0),
+                'site' => (string) ($inv['site_name'] ?? 'Site'),
+                'location_id' => (int) ($inv['location_id'] ?? 0),
+                'title' => (string) ($inv['report']['summary'] ?? $inv['title'] ?? 'Read-only AI investigation'),
+                'owner' => (string) ($inv['requested_by'] ?? 'Engineer'),
+                'status' => (string) ($inv['status'] ?? 'completed'),
+                'severity' => (string) ($inv['status'] === 'failed' ? 'warning' : 'info'),
+                'updated_at' => (string) ($inv['updated_at'] ?? $inv['created_at'] ?? ''),
+            ];
+        }
+
+        return [
+            'active_view' => $view,
+            'kpis' => $kpis,
+            'regions' => array_slice($regions, 0, 8),
+            'infra_problems' => $infraProblems,
+            'assigned_investigations' => array_slice($assigned, 0, 8),
+        ];
     }
 
     /**
@@ -946,7 +1405,7 @@ final class SiteAggregatorService
             ->orderBy('disabled')
             ->orderBy('status')
             ->orderBy('hostname')
-            ->get(['device_id', 'hostname', 'sysName', 'ip', 'status', 'disabled', 'ignore', 'os', 'version', 'hardware', 'type', 'uptime', 'last_polled']);
+            ->get(['device_id', 'hostname', 'sysName', 'sysContact', 'ip', 'status', 'disabled', 'ignore', 'os', 'version', 'hardware', 'type', 'uptime', 'last_polled']);
 
         $alertsByDev = [];
         try {
@@ -989,6 +1448,7 @@ final class SiteAggregatorService
                 'device_id' => $id,
                 'hostname' => (string) $d->hostname,
                 'sysName' => (string) ($d->sysName ?? ''),
+                'sysContact' => trim((string) ($d->sysContact ?? '')),
                 'ip' => $ipStr ?: (string) $d->hostname,
                 'status' => (int) ($d->status ?? 0),
                 'disabled' => (int) ($d->disabled ?? 0),
@@ -1035,11 +1495,11 @@ final class SiteAggregatorService
         }
     }
 
-    /** @param array<int, int> $deviceIds @return array{wan_total:int, wan_degraded:int, wan_down:int, error_ports:int, saturated_ports:int} */
+    /** @param array<int, int> $deviceIds @return array{wan_total:int, wan_degraded:int, wan_down:int, wan_max_util_pct:?float, error_ports:int, saturated_ports:int} */
     private function loadPortStats(array $deviceIds): array
     {
         if ($deviceIds === []) {
-            return ['wan_total' => 0, 'wan_degraded' => 0, 'wan_down' => 0, 'error_ports' => 0, 'saturated_ports' => 0];
+            return ['wan_total' => 0, 'wan_degraded' => 0, 'wan_down' => 0, 'wan_max_util_pct' => null, 'error_ports' => 0, 'saturated_ports' => 0];
         }
 
         try {
@@ -1056,7 +1516,7 @@ final class SiteAggregatorService
 
             return self::aggregatePortRows($ports);
         } catch (Throwable) {
-            return ['wan_total' => 0, 'wan_degraded' => 0, 'wan_down' => 0, 'error_ports' => 0, 'saturated_ports' => 0];
+            return ['wan_total' => 0, 'wan_degraded' => 0, 'wan_down' => 0, 'wan_max_util_pct' => null, 'error_ports' => 0, 'saturated_ports' => 0];
         }
     }
 
@@ -1118,13 +1578,14 @@ final class SiteAggregatorService
 
     /**
      * @param iterable<object> $ports
-     * @return array{wan_total:int, wan_degraded:int, wan_down:int, error_ports:int, saturated_ports:int}
+     * @return array{wan_total:int, wan_degraded:int, wan_down:int, wan_max_util_pct:?float, error_ports:int, saturated_ports:int}
      */
     private static function aggregatePortRows(iterable $ports): array
     {
         $wanTotal = 0;
         $wanDegraded = 0;
         $wanDown = 0;
+        $wanMaxUtil = null;
         $errorPorts = 0;
         $saturatedPorts = 0;
 
@@ -1148,6 +1609,9 @@ final class SiteAggregatorService
 
             if ($isWan && strtolower((string) ($p->ifAdminStatus ?? 'up')) === 'up') {
                 $wanTotal++;
+                if ($speed > 0) {
+                    $wanMaxUtil = $wanMaxUtil === null ? round($utilPct, 1) : max($wanMaxUtil, round($utilPct, 1));
+                }
                 if (strtolower((string) ($p->ifOperStatus ?? 'down')) !== 'up') {
                     $wanDown++;
                 } elseif ($errors > 0 || $utilPct >= 85.0) {
@@ -1160,6 +1624,7 @@ final class SiteAggregatorService
             'wan_total' => $wanTotal,
             'wan_degraded' => $wanDegraded,
             'wan_down' => $wanDown,
+            'wan_max_util_pct' => $wanMaxUtil,
             'error_ports' => $errorPorts,
             'saturated_ports' => $saturatedPorts,
         ];

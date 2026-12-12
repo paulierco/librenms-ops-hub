@@ -936,6 +936,109 @@ final class IncidentHandoverService
         }
     }
 
+    /**
+     * Classify LibreNMS `alert_schedule` rows into currently active vs upcoming (next 24h) windows.
+     *
+     * @param array<int, array<string, mixed>> $rows
+     * @return array{active:array<int, array<string, mixed>>, upcoming:array<int, array<string, mixed>>}
+     */
+    public static function classifyMaintenanceWindows(array $rows, ?int $nowTs = null, int $upcomingHorizonSeconds = 86400): array
+    {
+        $now = $nowTs ?? time();
+        $horizon = $now + max(3600, $upcomingHorizonSeconds);
+        $active = [];
+        $upcoming = [];
+
+        foreach ($rows as $row) {
+            $startTs = ! empty($row['start']) ? strtotime((string) $row['start']) : false;
+            $endTs = ! empty($row['end']) ? strtotime((string) $row['end']) : false;
+            if ($startTs === false || $endTs === false || $endTs < $now) {
+                continue;
+            }
+            if ($startTs <= $now && $endTs >= $now) {
+                $active[] = $row;
+            } elseif ($startTs > $now && $startTs <= $horizon) {
+                $upcoming[] = $row;
+            }
+        }
+
+        usort($active, static fn (array $a, array $b): int => strcmp((string) ($a['end'] ?? ''), (string) ($b['end'] ?? '')));
+        usort($upcoming, static fn (array $a, array $b): int => strcmp((string) ($a['start'] ?? ''), (string) ($b['start'] ?? '')));
+
+        return ['active' => $active, 'upcoming' => $upcoming];
+    }
+
+    /**
+     * Fetch active and upcoming (next 24h) planned maintenance windows scoped to a specific site
+     * via LibreNMS `alert_schedule` + `alert_schedulables` (location, site devices, or their device groups).
+     *
+     * @param array<int, int> $deviceIds
+     * @return array{active:array<int, array<string, mixed>>, upcoming:array<int, array<string, mixed>>}
+     */
+    public function getMaintenanceWindowsForSite(int $locationId, array $deviceIds = []): array
+    {
+        $empty = ['active' => [], 'upcoming' => []];
+        if ($locationId <= 0) {
+            return $empty;
+        }
+
+        try {
+            if (! Schema::hasTable('alert_schedule')) {
+                return $empty;
+            }
+            $nowIso = gmdate('Y-m-d H:i:s');
+            $horizonIso = gmdate('Y-m-d H:i:s', time() + 86400);
+
+            $q = DB::table('alert_schedule as s')
+                ->where('s.end', '>=', $nowIso)
+                ->where('s.start', '<=', $horizonIso);
+
+            if (Schema::hasTable('alert_schedulables')) {
+                $groupIds = [];
+                if ($deviceIds !== [] && Schema::hasTable('device_group_device')) {
+                    $groupIds = DB::table('device_group_device')
+                        ->whereIn('device_id', $deviceIds)
+                        ->pluck('device_group_id')
+                        ->map(static fn ($id): int => (int) $id)
+                        ->unique()
+                        ->values()
+                        ->all();
+                }
+
+                $q->join('alert_schedulables as sc', 'sc.schedule_id', '=', 's.schedule_id')
+                    ->where(static function ($w) use ($locationId, $deviceIds, $groupIds): void {
+                        $w->where(static function ($lw) use ($locationId): void {
+                            $lw->where('sc.alert_schedulable_type', 'location')
+                                ->where('sc.alert_schedulable_id', $locationId);
+                        });
+                        if ($deviceIds !== []) {
+                            $w->orWhere(static function ($dw) use ($deviceIds): void {
+                                $dw->where('sc.alert_schedulable_type', 'device')
+                                    ->whereIn('sc.alert_schedulable_id', $deviceIds);
+                            });
+                        }
+                        if ($groupIds !== []) {
+                            $w->orWhere(static function ($gw) use ($groupIds): void {
+                                $gw->where('sc.alert_schedulable_type', 'device_group')
+                                    ->whereIn('sc.alert_schedulable_id', $groupIds);
+                            });
+                        }
+                    })
+                    ->distinct();
+            }
+
+            $rows = $q->orderBy('s.start')
+                ->limit(15)
+                ->get(['s.schedule_id', 's.title', 's.notes', 's.start', 's.end'])
+                ->map(static fn ($r): array => (array) $r)
+                ->all();
+
+            return self::classifyMaintenanceWindows($rows);
+        } catch (Throwable) {
+            return $empty;
+        }
+    }
+
     /** @param array<int, int>|null $allowedLocationIds @return array<int, array<string, mixed>> */
     public function listHandoverNotes(bool $onlyOpen = true, ?array $allowedLocationIds = null): array
     {
